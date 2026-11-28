@@ -1,0 +1,601 @@
+"""Queue & Job Creation View for Hyper Video Win."""
+
+from __future__ import annotations
+import os
+import math
+from typing import Optional, List
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QLineEdit, QFileDialog, QSpinBox, QDoubleSpinBox, QCheckBox,
+    QComboBox, QTableWidget, QTableWidgetItem, QHeaderView,
+    QScrollArea, QFrame, QMessageBox
+)
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+from core.database import JobDatabase
+from core.hardware import HardwareManager
+from core.forecaster import DiskForecaster
+from gui.components import FluentCard, StatusBadge, format_number_human, get_current_theme
+
+class VideoDropLineEdit(QLineEdit):
+    """File path input supporting drag-and-drop of video files."""
+    file_dropped = Signal(str)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self.setPlaceholderText("Select or drag & drop video file here (MP4, MKV, MOV, AVI)...")
+
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent):
+        urls = event.mimeData().urls()
+        if urls:
+            path = urls[0].toLocalFile()
+            if os.path.isfile(path):
+                self.setText(path)
+                self.file_dropped.emit(path)
+
+class TabQueue(QWidget):
+    job_created = Signal(str, bool)  # (job_id, start_immediately)
+    pause_requested = Signal(str)
+    resume_requested = Signal(str)
+    cancel_requested = Signal(str)
+    retry_requested = Signal(str)
+    delete_requested = Signal(str)
+    inspect_requested = Signal(str)
+
+    def __init__(
+        self,
+        db: JobDatabase,
+        hardware_mgr: HardwareManager,
+        parent: Optional[QWidget] = None
+    ):
+        super().__init__(parent)
+        self.db = db
+        self.hardware_mgr = hardware_mgr
+
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(20, 20, 20, 20)
+        main_layout.setSpacing(16)
+
+        # Scroll area for clean look on smaller screens
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll_content = QWidget()
+        self.scroll_layout = QVBoxLayout(scroll_content)
+        self.scroll_layout.setContentsMargins(0, 0, 0, 0)
+        self.scroll_layout.setSpacing(16)
+
+        self._build_job_creator_card()
+        self._build_queue_card()
+
+        scroll.setWidget(scroll_content)
+        main_layout.addWidget(scroll)
+
+        self.refresh_queue()
+        self._update_effective_multiplier()
+
+    def _build_job_creator_card(self) -> None:
+        card = FluentCard("⚡ New Speed-Up & Concat Job", "Configure multi-round recursive speedup, join multiplier, audio limiter, and GPU acceleration")
+
+        # 1. Input File Picker
+        file_layout = QHBoxLayout()
+        lbl_in = QLabel("Input Video:")
+        lbl_in.setStyleSheet("font-weight: 600; min-width: 95px;")
+        self.input_edit = VideoDropLineEdit()
+        self.input_edit.file_dropped.connect(self._on_file_selected)
+        self.input_edit.textChanged.connect(self._on_input_text_changed)
+
+        btn_browse = QPushButton("📁 Browse Video...")
+        btn_browse.clicked.connect(self._browse_file)
+        file_layout.addWidget(lbl_in)
+        file_layout.addWidget(self.input_edit, 1)
+        file_layout.addWidget(btn_browse)
+        card.add_layout(file_layout)
+
+        # 2. Output Folder Picker
+        out_layout = QHBoxLayout()
+        lbl_out = QLabel("Output Folder:")
+        lbl_out.setStyleSheet("font-weight: 600; min-width: 95px;")
+        self.output_edit = QLineEdit()
+        self.output_edit.setPlaceholderText("Select destination folder for final video (Defaults to input folder)...")
+        self.output_edit.textChanged.connect(self._on_output_text_changed)
+
+        btn_browse_out = QPushButton("📂 Browse Folder...")
+        btn_browse_out.clicked.connect(self._browse_output_dir)
+
+        btn_open_out = QPushButton("↗️ Open Folder")
+        btn_open_out.setToolTip("Open output directory in Windows Explorer")
+        btn_open_out.clicked.connect(self._open_output_dir)
+
+        out_layout.addWidget(lbl_out)
+        out_layout.addWidget(self.output_edit, 1)
+        out_layout.addWidget(btn_browse_out)
+        out_layout.addWidget(btn_open_out)
+        card.add_layout(out_layout)
+
+        def_out = self.db.get_setting("default_output_dir", "")
+        if def_out and os.path.isdir(def_out):
+            self.output_edit.setText(def_out)
+
+        # 2. Parameters Grid
+        params_row1 = QHBoxLayout()
+        params_row1.setSpacing(14)
+
+        # Speed factor
+        sp_layout = QVBoxLayout()
+        lbl_sp = QLabel("Speed-Up Factor (e.g. 1000x):")
+        lbl_sp.setStyleSheet("font-weight: 600;")
+        self.spin_speed = QDoubleSpinBox()
+        self.spin_speed.setRange(0.001, 1000000000000.0)
+        self.spin_speed.setValue(1000.0)
+        self.spin_speed.setDecimals(1)
+        self.spin_speed.valueChanged.connect(self._update_effective_multiplier)
+        sp_layout.addWidget(lbl_sp)
+        sp_layout.addWidget(self.spin_speed)
+        params_row1.addLayout(sp_layout)
+
+        # Join times
+        jn_layout = QVBoxLayout()
+        lbl_jn = QLabel("Join Times (Copies per round):")
+        lbl_jn.setStyleSheet("font-weight: 600;")
+        self.spin_join = QSpinBox()
+        self.spin_join.setRange(1, 2147483647)
+        self.spin_join.setValue(10)
+        self.spin_join.valueChanged.connect(self._update_effective_multiplier)
+        jn_layout.addWidget(lbl_jn)
+        jn_layout.addWidget(self.spin_join)
+        params_row1.addLayout(jn_layout)
+
+        # Full repeats
+        rp_layout = QVBoxLayout()
+        lbl_rp = QLabel("Full Repeats (Rounds):")
+        lbl_rp.setStyleSheet("font-weight: 600;")
+        self.spin_repeats = QSpinBox()
+        self.spin_repeats.setRange(1, 2147483647)
+        self.spin_repeats.setValue(2)
+        self.spin_repeats.valueChanged.connect(self._update_effective_multiplier)
+        rp_layout.addWidget(lbl_rp)
+        rp_layout.addWidget(self.spin_repeats)
+        params_row1.addLayout(rp_layout)
+
+        card.add_layout(params_row1)
+
+        # Effective calculation banner
+        self.lbl_effective = QLabel("📊 Effective Multiplier: 100 copies (1.000 × 10²)")
+        self.lbl_effective.setObjectName("EffectiveMultiplierBanner")
+        card.add_widget(self.lbl_effective)
+
+        # 3. Audio & GPU Options
+        options_row = QHBoxLayout()
+        options_row.setSpacing(14)
+
+        # Audio settings group
+        audio_frame = QFrame()
+        audio_frame.setObjectName("NestedOptionsFrame")
+        audio_vbox = QVBoxLayout(audio_frame)
+        audio_vbox.setSpacing(8)
+
+        lbl_audio_hdr = QLabel("🎵 Audio Processing & Limiter")
+        lbl_audio_hdr.setStyleSheet("font-weight: 700; color: #0078D4;")
+        audio_vbox.addWidget(lbl_audio_hdr)
+
+        self.chk_audio = QCheckBox("Include Audio Track")
+        self.chk_audio.setChecked(True)
+        audio_vbox.addWidget(self.chk_audio)
+
+        boost_hbox = QHBoxLayout()
+        lbl_boost = QLabel("Volume Boost:")
+        self.spin_boost = QSpinBox()
+        self.spin_boost.setRange(0, 2147483647)
+        self.spin_boost.setValue(150)
+        self.spin_boost.setSuffix("%")
+        boost_hbox.addWidget(lbl_boost)
+        boost_hbox.addWidget(self.spin_boost)
+        audio_vbox.addLayout(boost_hbox)
+
+        self.chk_limiter = QCheckBox("True-Peak Studio Limiter (0 dBFS Anti-Clip)")
+        self.chk_limiter.setChecked(True)
+        audio_vbox.addWidget(self.chk_limiter)
+
+        self.chk_loudnorm = QCheckBox("EBU R128 Dynamic Loudness Leveling")
+        self.chk_loudnorm.setChecked(False)
+        audio_vbox.addWidget(self.chk_loudnorm)
+
+        options_row.addWidget(audio_frame, 1)
+
+        # Hardware & Acceleration group
+        hw_frame = QFrame()
+        hw_frame.setObjectName("NestedOptionsFrame")
+        hw_vbox = QVBoxLayout(hw_frame)
+        hw_vbox.setSpacing(8)
+
+        lbl_hw_hdr = QLabel("🚀 Hardware Acceleration & Encoder")
+        lbl_hw_hdr.setStyleSheet("font-weight: 700; color: #0078D4;")
+        hw_vbox.addWidget(lbl_hw_hdr)
+
+        # Device selector
+        dev_hbox = QHBoxLayout()
+        lbl_dev = QLabel("Target GPU:")
+        self.combo_device = QComboBox()
+        self.combo_device.addItem("Auto (Load-Balanced Multi-GPU)")
+        for d in self.hardware_mgr.devices:
+            self.combo_device.addItem(d.display_name)
+        dev_hbox.addWidget(lbl_dev)
+        dev_hbox.addWidget(self.combo_device, 1)
+        hw_vbox.addLayout(dev_hbox)
+
+        # Codec selector
+        codec_hbox = QHBoxLayout()
+        lbl_codec = QLabel("Codec:")
+        self.combo_codec = QComboBox()
+        self.combo_codec.addItems(["auto", "h264_nvenc", "hevc_nvenc", "h264_amf", "hevc_amf", "h264_qsv", "libx264", "libx265"])
+        codec_hbox.addWidget(lbl_codec)
+        codec_hbox.addWidget(self.combo_codec, 1)
+        hw_vbox.addLayout(codec_hbox)
+
+        # Preset & Quality
+        preset_hbox = QHBoxLayout()
+        lbl_preset = QLabel("Preset:")
+        self.combo_preset = QComboBox()
+        self.combo_preset.addItems(["ultrafast", "fast", "medium", "slow"])
+        self.combo_preset.setCurrentText("fast")
+        preset_hbox.addWidget(lbl_preset)
+        preset_hbox.addWidget(self.combo_preset)
+
+        lbl_crf = QLabel("CRF/CQ:")
+        self.spin_crf = QSpinBox()
+        self.spin_crf.setRange(0, 63)
+        self.spin_crf.setValue(28)
+        preset_hbox.addWidget(lbl_crf)
+        preset_hbox.addWidget(self.spin_crf)
+        hw_vbox.addLayout(preset_hbox)
+
+        options_row.addWidget(hw_frame, 1)
+        card.add_layout(options_row)
+
+        # 4. Disk Space Forecasting Box
+        self.lbl_forecast = QLabel("💾 Disk Space Forecast: Select an input file to preview required storage.")
+        self.lbl_forecast.setStyleSheet("""
+            background-color: #202020;
+            border: 1px solid #3c3c3c;
+            border-radius: 6px;
+            color: #A6A6A6;
+            padding: 8px 12px;
+            font-size: 12px;
+        """)
+        card.add_widget(self.lbl_forecast)
+
+        # 5. Action Buttons
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+
+        self.btn_queue_only = QPushButton("➕ Add to Queue")
+        self.btn_queue_only.clicked.connect(lambda: self._create_job_clicked(start_now=False))
+        btn_row.addWidget(self.btn_queue_only)
+
+        self.btn_start_now = QPushButton("⚡ Start Processing Now")
+        self.btn_start_now.setObjectName("PrimaryBtn")
+        self.btn_start_now.setFixedHeight(34)
+        self.btn_start_now.clicked.connect(lambda: self._create_job_clicked(start_now=True))
+        btn_row.addWidget(self.btn_start_now)
+
+        card.add_layout(btn_row)
+        self.scroll_layout.addWidget(card)
+
+    def _build_queue_card(self) -> None:
+        card = FluentCard("📋 Processing Queue & Recent Jobs", "Active, queued, and historical job execution pipeline")
+
+        # Top controls row: Clear Finished Jobs & Refresh
+        tbl_ctrls = QHBoxLayout()
+        tbl_ctrls.addStretch()
+
+        btn_clear_finished = QPushButton("🗑️ Clear Finished Jobs")
+        btn_clear_finished.setObjectName("TableActionBtnDanger")
+        btn_clear_finished.setToolTip("Remove all completed, failed, and cancelled entries from the table")
+        btn_clear_finished.clicked.connect(self._clear_finished_jobs)
+        tbl_ctrls.addWidget(btn_clear_finished)
+
+        btn_refresh_q = QPushButton("🔄 Refresh")
+        btn_refresh_q.setObjectName("TableActionBtn")
+        btn_refresh_q.setToolTip("Refresh job queue list")
+        btn_refresh_q.clicked.connect(self.refresh_queue)
+        tbl_ctrls.addWidget(btn_refresh_q)
+        card.add_layout(tbl_ctrls)
+
+        self.table = QTableWidget()
+        self.table.setColumnCount(7)
+        self.table.setHorizontalHeaderLabels([
+            "Job Name", "Rounds", "Multiplier", "Assigned GPU", "Progress", "Status", "Actions"
+        ])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeToContents)
+        self.table.setMinimumHeight(240)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.itemDoubleClicked.connect(self._on_table_double_clicked)
+        card.add_widget(self.table)
+
+        self.scroll_layout.addWidget(card)
+
+    def _clear_finished_jobs(self) -> None:
+        self.db.clear_all_history()
+        self.refresh_queue()
+
+    def _on_table_double_clicked(self, item: QTableWidgetItem) -> None:
+        row = item.row()
+        jobs = self.db.get_all_jobs()
+        if 0 <= row < len(jobs):
+            self.inspect_requested.emit(jobs[row]["id"])
+
+    def _browse_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Video File",
+            "",
+            "Video Files (*.mp4 *.mkv *.mov *.avi *.webm *.ts *.flv);;All Files (*.*)"
+        )
+        if path:
+            self.input_edit.setText(path)
+            self._on_file_selected(path)
+
+    def _browse_output_dir(self) -> None:
+        start_dir = self.output_edit.text().strip()
+        if not start_dir or not os.path.isdir(start_dir):
+            in_file = self.input_edit.text().strip()
+            start_dir = os.path.dirname(in_file) if os.path.isfile(in_file) else ""
+
+        dir_path = QFileDialog.getExistingDirectory(self, "Select Output Directory", start_dir)
+        if dir_path:
+            self.output_edit.setText(dir_path)
+            self._update_forecast()
+
+    def _open_output_dir(self) -> None:
+        d = self.output_edit.text().strip()
+        if not d or not os.path.isdir(d):
+            in_file = self.input_edit.text().strip()
+            d = os.path.dirname(in_file) if os.path.isfile(in_file) else ""
+        if d and os.path.isdir(d):
+            os.startfile(d)
+        else:
+            QMessageBox.information(self, "Output Folder", "Output folder does not exist or has not been chosen yet.")
+
+    def _on_output_text_changed(self, text: str) -> None:
+        self._update_forecast()
+
+    def _on_file_selected(self, path: str) -> None:
+        if not self.output_edit.text().strip():
+            self.output_edit.setText(os.path.dirname(path))
+        self._update_forecast()
+
+    def _on_input_text_changed(self, text: str) -> None:
+        if os.path.isfile(text):
+            if not self.output_edit.text().strip():
+                self.output_edit.setText(os.path.dirname(text))
+            self._update_forecast()
+
+    def _update_effective_multiplier(self) -> None:
+        join_times = self.spin_join.value()
+        repeats = self.spin_repeats.value()
+        try:
+            if repeats <= 0 or join_times <= 1:
+                human_str = str(join_times)
+            else:
+                total_log = repeats * math.log10(join_times)
+                if total_log < 6:
+                    eff = join_times ** repeats
+                    human_str = f"{eff:,}"
+                else:
+                    exp = int(math.floor(total_log))
+                    mantissa = 10 ** (total_log - exp)
+                    human_str = f"{mantissa:.3f} × 10^{exp}"
+        except Exception:
+            human_str = "∞"
+        self.lbl_effective.setText(f"📊 Effective Repetition Multiplier: {human_str} total copies of original")
+        self._update_forecast()
+
+    def _update_forecast(self) -> None:
+        path = self.input_edit.text().strip()
+        if not path or not os.path.isfile(path):
+            self.lbl_forecast.setText("💾 Disk Space Forecast: Select an input file to preview required storage.")
+            is_dark = (get_current_theme() == "dark")
+            bg = "#202020" if is_dark else "#F8F8F8"
+            bd = "#3c3c3c" if is_dark else "#DCDCDC"
+            fg = "#A6A6A6" if is_dark else "#555555"
+            self.lbl_forecast.setStyleSheet(f"background-color: {bg}; border: 1px solid {bd}; color: {fg}; border-radius: 6px; padding: 8px 12px;")
+            return
+
+        size = os.path.getsize(path)
+        out_dir = self.output_edit.text().strip()
+        if not out_dir or not os.path.isdir(out_dir):
+            out_dir = os.path.dirname(path)
+        temp_dir = os.environ.get("TEMP", "C:\\Temp")
+
+        res = DiskForecaster.forecast(
+            input_size_bytes=size,
+            input_duration_sec=60.0,
+            speed_factor=self.spin_speed.value(),
+            join_times=self.spin_join.value(),
+            full_repeats=self.spin_repeats.value(),
+            temp_dir=temp_dir,
+            output_dir=out_dir
+        )
+
+        is_dark = (get_current_theme() == "dark")
+        if res.status == "SAFE":
+            color = "#6CCB5F" if is_dark else "#107C41"
+            bg = "#112616" if is_dark else "#DFF6DD"
+            border = "#1E4A25" if is_dark else "#B4E4B2"
+        elif res.status == "WARNING":
+            color = "#FFB900" if is_dark else "#8A6100"
+            bg = "#2a2415" if is_dark else "#FFF4CE"
+            border = "#4D3B00" if is_dark else "#FFDE8A"
+        else:
+            color = "#FF99A4" if is_dark else "#A80000"
+            bg = "#331619" if is_dark else "#FDE7E9"
+            border = "#5C1E23" if is_dark else "#F6AAB1"
+
+        self.lbl_forecast.setText(
+            f"💾 Storage Forecast: [{res.status}] Estimated Peak Temp: {res.peak_temp_gb:.2f} GB | "
+            f"Final File: {res.final_size_gb:.2f} GB | Free on Temp: {res.temp_free_gb:.1f} GB"
+        )
+        self.lbl_forecast.setStyleSheet(f"background-color: {bg}; border: 1px solid {border}; color: {color}; border-radius: 6px; padding: 8px 12px;")
+
+    def _create_job_clicked(self, start_now: bool) -> None:
+        path = self.input_edit.text().strip()
+        if not path or not os.path.isfile(path):
+            QMessageBox.warning(self, "Invalid Video", "Please select a valid input video file.")
+            return
+
+        out_dir = self.output_edit.text().strip()
+        if not out_dir:
+            out_dir = os.path.dirname(path)
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except Exception as e:
+            QMessageBox.critical(self, "Invalid Output Directory", f"Failed to access or create output folder:\n{e}")
+            return
+
+        base_name = os.path.splitext(os.path.basename(path))[0]
+        repeats = self.spin_repeats.value()
+        final_file = os.path.join(out_dir, f"{base_name}_final_{repeats}x.mp4")
+
+        params = {
+            "name": base_name,
+            "input_file": path,
+            "output_dir": out_dir,
+            "final_file": final_file,
+            "speed_factor": self.spin_speed.value(),
+            "join_times": self.spin_join.value(),
+            "full_repeats": repeats,
+            "include_audio": self.chk_audio.isChecked(),
+            "audio_boost_percent": float(self.spin_boost.value()),
+            "audio_limiter": self.chk_limiter.isChecked(),
+            "audio_loudnorm": self.chk_loudnorm.isChecked(),
+            "codec": self.combo_codec.currentText(),
+            "preset": self.combo_preset.currentText(),
+            "crf": self.spin_crf.value(),
+            "assigned_gpu": self.combo_device.currentText(),
+            "status": "queued"
+        }
+
+        job_id = self.db.create_job(params)
+        self.refresh_queue()
+        self.job_created.emit(job_id, start_now)
+
+    def refresh_queue(self) -> None:
+        jobs = self.db.get_all_jobs()
+        self.table.setRowCount(len(jobs))
+
+        for row_idx, j in enumerate(jobs):
+            jid = j["id"]
+            self.table.setItem(row_idx, 0, QTableWidgetItem(j["name"]))
+            self.table.setItem(row_idx, 1, QTableWidgetItem(f"{j['current_round']}/{j['total_rounds']}"))
+            self.table.setItem(row_idx, 2, QTableWidgetItem(format_number_human(j["effective_repeats"])))
+            self.table.setItem(row_idx, 3, QTableWidgetItem(j["assigned_gpu"].split(":")[0]))
+
+            # Progress item
+            pct = j["progress"]
+            self.table.setItem(row_idx, 4, QTableWidgetItem(f"{pct:.1f}%"))
+
+            # Status badge
+            badge = StatusBadge(j["status"])
+            self.table.setCellWidget(row_idx, 5, badge)
+
+            # Action buttons
+            actions_frame = QWidget()
+            act_layout = QHBoxLayout(actions_frame)
+            act_layout.setContentsMargins(4, 2, 4, 2)
+            act_layout.setSpacing(4)
+
+            status = j["status"]
+            if status in ("running", "queued"):
+                btn_p = QPushButton("⏸️ Pause")
+                btn_p.setObjectName("TableActionBtn")
+                btn_p.setToolTip("Pause current transcoding job")
+                btn_p.setFixedHeight(26)
+                btn_p.clicked.connect(lambda _, x=jid: self.pause_requested.emit(x))
+                act_layout.addWidget(btn_p)
+
+                btn_c = QPushButton("⏹️ Cancel")
+                btn_c.setObjectName("TableActionBtnDanger")
+                btn_c.setToolTip("Cancel and abort transcoding")
+                btn_c.setFixedHeight(26)
+                btn_c.clicked.connect(lambda _, x=jid: self.cancel_requested.emit(x))
+                act_layout.addWidget(btn_c)
+
+            elif status == "paused":
+                btn_r = QPushButton("▶️ Resume")
+                btn_r.setObjectName("TableActionBtnPrimary")
+                btn_r.setToolTip("Resume paused transcoding job")
+                btn_r.setFixedHeight(26)
+                btn_r.clicked.connect(lambda _, x=jid: self.resume_requested.emit(x))
+                act_layout.addWidget(btn_r)
+
+                btn_c = QPushButton("⏹️ Cancel")
+                btn_c.setObjectName("TableActionBtnDanger")
+                btn_c.setToolTip("Cancel and abort transcoding")
+                btn_c.setFixedHeight(26)
+                btn_c.clicked.connect(lambda _, x=jid: self.cancel_requested.emit(x))
+                act_layout.addWidget(btn_c)
+
+            elif status == "completed":
+                final_file = j.get("final_file")
+                btn_v = QPushButton("🎬 Open")
+                btn_v.setObjectName("TableActionBtnPrimary")
+                btn_v.setToolTip("Open & play output video in media player")
+                btn_v.setFixedHeight(26)
+                btn_v.clicked.connect(lambda _, f=final_file: self._open_file(f))
+                act_layout.addWidget(btn_v)
+
+                btn_f = QPushButton("📂 Folder")
+                btn_f.setObjectName("TableActionBtn")
+                btn_f.setToolTip("Open containing folder in File Explorer")
+                btn_f.setFixedHeight(26)
+                btn_f.clicked.connect(lambda _, f=final_file: self._open_folder(f))
+                act_layout.addWidget(btn_f)
+
+                btn_del = QPushButton("🗑️ Remove")
+                btn_del.setObjectName("TableActionBtnDanger")
+                btn_del.setToolTip("Remove this completed entry from the list")
+                btn_del.setFixedHeight(26)
+                btn_del.clicked.connect(lambda _, x=jid: self.delete_requested.emit(x))
+                act_layout.addWidget(btn_del)
+
+            elif status in ("failed", "cancelled"):
+                btn_retry = QPushButton("🔄 Retry")
+                btn_retry.setObjectName("TableActionBtn")
+                btn_retry.setToolTip("Retry & resume job from last valid round")
+                btn_retry.setFixedHeight(26)
+                btn_retry.clicked.connect(lambda _, x=jid: self.retry_requested.emit(x))
+                act_layout.addWidget(btn_retry)
+
+                btn_del = QPushButton("🗑️ Delete")
+                btn_del.setObjectName("TableActionBtnDanger")
+                btn_del.setToolTip("Delete job from queue and database")
+                btn_del.setFixedHeight(26)
+                btn_del.clicked.connect(lambda _, x=jid: self.delete_requested.emit(x))
+                act_layout.addWidget(btn_del)
+
+            self.table.setCellWidget(row_idx, 6, actions_frame)
+
+    def _open_file(self, path: Optional[str]) -> None:
+        if path and os.path.isfile(path):
+            os.startfile(path)
+        else:
+            QMessageBox.information(self, "Open Video", "Output video file does not exist or has been moved.")
+
+    def _open_folder(self, path: Optional[str]) -> None:
+        if path:
+            folder = os.path.dirname(path) if os.path.isfile(path) else path
+            if os.path.isdir(folder):
+                os.startfile(folder)
+                return
+        QMessageBox.information(self, "Open Folder", "Output folder does not exist.")

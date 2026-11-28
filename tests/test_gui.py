@@ -1,0 +1,308 @@
+import os
+import sys
+import tempfile
+import pytest
+from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtCore import Qt
+
+from core.database import JobDatabase
+from gui.main_window import MainWindow
+
+# Ensure offscreen platform for headless test execution
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+@pytest.fixture(scope="session")
+def qapp():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
+    return app
+
+def test_main_window_init(qapp):
+    temp_dir = tempfile.mkdtemp()
+    db_path = os.path.join(temp_dir, "gui_test.db")
+
+    win = MainWindow(db_path=db_path)
+    assert win is not None
+    assert win.windowTitle() == "Hyper Video Win - Production Edition"
+
+    # Test tab count
+    assert win.stack.count() == 5
+
+    # Test tab navigation
+    win._navigate_to(1)
+    assert win.stack.currentIndex() == 1
+    win._navigate_to(2)
+    assert win.stack.currentIndex() == 2
+    win._navigate_to(0)
+    assert win.stack.currentIndex() == 0
+
+    # Test effective multiplier calculation
+    win.tab_queue.spin_join.setValue(5)
+    win.tab_queue.spin_repeats.setValue(3)
+    assert "125" in win.tab_queue.lbl_effective.text()
+
+    # Test telemetry update
+    win._poll_telemetry()
+    metrics = win.db.get_recent_metrics(limit=5)
+    assert len(metrics) > 0
+
+    # Test crash recovery check banner trigger
+    jid = win.db.create_job({"name": "Interrupted_Test", "input_file": "dummy.mp4"})
+    win.db.update_job(jid, status="paused")
+    win._check_crash_recovery()
+    assert win.banner_area.count() > 0
+
+    win.db.close()
+    win.close()
+
+def test_scheduler_bridge_and_progress(qapp):
+    import time
+    import threading
+    from core.ffmpeg_engine import JobProgress
+
+    temp_dir = tempfile.mkdtemp()
+    db_path = os.path.join(temp_dir, "bridge_test.db")
+
+    win = MainWindow(db_path=db_path)
+    jid = win.db.create_job({"name": "Test_Progress_Video", "input_file": "test.mp4"})
+
+    win.tab_active.set_active_job(jid)
+    assert win.tab_active.lbl_speed.text() == "--"
+    assert win.tab_active.lbl_fps.text() == "--"
+    assert win.tab_active.lbl_eta.text() == "--:--"
+
+    # Emit progress from a separate background thread (simulating worker thread)
+    def worker_emit():
+        win.scheduler.on_job_started(jid)
+        time.sleep(0.02)
+        prog = JobProgress(
+            job_id=jid,
+            round_idx=1,
+            step="speedup",
+            percent=42.5,
+            fps=120.0,
+            speed="12.5x",
+            eta_sec=15.0,
+            current_time_sec=10.0,
+            target_duration_sec=25.0
+        )
+        win.scheduler.on_job_progress(prog)
+        win.scheduler.on_log(jid, "Transcoding chunk 1 with AMD AMF")
+
+    t = threading.Thread(target=worker_emit)
+    t.start()
+    t.join(timeout=2.0)
+
+    # Process Qt event queue
+    qapp.processEvents()
+
+    # Verify that the signal bridge correctly updated the UI in the main thread!
+    assert win.tab_active.lbl_speed.text() == "12.5x"
+    assert win.tab_active.lbl_fps.text() == "120.0"
+    assert win.tab_active.lbl_eta.text() == "00:15"
+    assert "Transcoding chunk 1 with AMD AMF" in win.tab_active.txt_log.toPlainText()
+    assert win.tab_active.badge_status.text().strip() == "RUNNING"
+
+    win.db.close()
+    win.close()
+
+def test_theme_switching(qapp):
+    temp_dir = tempfile.mkdtemp()
+    db_path = os.path.join(temp_dir, "theme_test.db")
+
+    win = MainWindow(db_path=db_path)
+    assert win.current_theme == "dark"
+    assert "☀️ Light Mode" in win.btn_theme_toggle.text()
+
+    # Switch to light mode
+    win.set_theme("light")
+    assert win.current_theme == "light"
+    assert win.db.get_setting("theme") == "light"
+    assert "🌙 Dark Mode" in win.btn_theme_toggle.text()
+    assert "#F3F3F3" in win.styleSheet()
+
+    # Toggle back to dark mode
+    win._toggle_theme()
+    assert win.current_theme == "dark"
+    assert win.db.get_setting("theme") == "dark"
+    assert "☀️ Light Mode" in win.btn_theme_toggle.text()
+    assert "#1e1e1e" in win.styleSheet()
+
+    win.db.close()
+    win.close()
+
+def test_button_lifecycle_and_actions(qapp):
+    temp_dir = tempfile.mkdtemp()
+    db_path = os.path.join(temp_dir, "lifecycle_test.db")
+    dummy_out = os.path.join(temp_dir, "output.mp4")
+    with open(dummy_out, "wb") as f:
+        f.write(b"dummy video data")
+
+    win = MainWindow(db_path=db_path)
+    win.show()
+    win._navigate_to(1)  # View Active tab
+    qapp.processEvents()
+
+    active = win.tab_active
+
+    # 1. Idle state
+    assert active.btn_pause.isHidden()
+    assert active.btn_cancel.isHidden()
+    assert active.btn_open_video.isHidden()
+    assert active.btn_retry.isHidden()
+    assert not active.btn_new_job.isHidden()
+
+    # 2. Running state
+    jid = win.db.create_job({"name": "Test_Job_Lifecycle", "input_file": "input.mp4", "status": "running"})
+    active.set_active_job(jid)
+    assert not active.btn_pause.isHidden()
+    assert not active.btn_cancel.isHidden()
+    assert active.btn_pause.isEnabled()
+    assert active.btn_cancel.isEnabled()
+    assert "Pause" in active.btn_pause.text()
+    assert active.btn_open_video.isHidden()
+    assert active.btn_retry.isHidden()
+
+    # 3. Paused state
+    win.db.update_job(jid, status="paused")
+    active.set_active_job(jid)
+    active._update_action_buttons("paused")
+    assert not active.btn_pause.isHidden()
+    assert "Resume" in active.btn_pause.text()
+    assert not active.btn_cancel.isHidden()
+
+    # 4. Completed state
+    active.set_job_completed(jid, dummy_out)
+    assert active.btn_pause.isHidden()
+    assert active.btn_cancel.isHidden()
+    assert not active.btn_open_video.isHidden()
+    assert active.btn_open_video.isEnabled()
+    assert not active.btn_open_folder.isHidden()
+    assert not active.btn_new_job.isHidden()
+    assert active.btn_retry.isHidden()
+
+    # 5. Failed state
+    win.db.update_job(jid, status="failed", error_message="Encoder crashed")
+    active.set_job_failed(jid, "Encoder crashed")
+    assert active.btn_pause.isHidden()
+    assert active.btn_cancel.isHidden()
+    assert active.btn_open_video.isHidden()
+    assert not active.btn_retry.isHidden()
+    assert not active.btn_new_job.isHidden()
+
+    # 6. Test New Job Clicked navigation
+    active.btn_new_job.click()
+    qapp.processEvents()
+    assert win.stack.currentIndex() == 0  # Navigates to Queue tab
+
+    # 7. Test Queue tab table action buttons for completed / failed
+    win.tab_queue.refresh_queue()
+    assert win.tab_queue.table.rowCount() == 1
+    actions_widget = win.tab_queue.table.cellWidget(0, 6)
+    assert actions_widget is not None
+    # For failed job, it should have clearly labeled retry and delete buttons
+    btns = actions_widget.findChildren(QPushButton)
+    assert len(btns) == 2
+    assert "Retry" in btns[0].text()
+    assert "Delete" in btns[1].text()
+    assert "Retry" in btns[0].toolTip()
+    assert "Delete" in btns[1].toolTip()
+
+    # Click retry
+    retried_jobs = []
+    win.tab_queue.retry_requested.connect(retried_jobs.append)
+    btns[0].click()
+    qapp.processEvents()
+    assert jid in retried_jobs
+
+    # Click delete
+    deleted_jobs = []
+    win.tab_queue.delete_requested.connect(deleted_jobs.append)
+    btns[1].click()
+    qapp.processEvents()
+    assert jid in deleted_jobs
+
+    # Create completed job and test queue buttons for completed job (Open, Folder, Remove)
+    jid_c = win.db.create_job({"name": "Completed_Job", "input_file": "input.mp4", "status": "completed", "final_file": dummy_out})
+    win.tab_queue.refresh_queue()
+    actions_widget_c = win.tab_queue.table.cellWidget(0, 6)
+    btns_c = actions_widget_c.findChildren(QPushButton)
+    assert len(btns_c) == 3
+    assert "Open" in btns_c[0].text()
+    assert "Folder" in btns_c[1].text()
+    assert "Remove" in btns_c[2].text()
+    assert "Open" in btns_c[0].toolTip()
+    assert "folder" in btns_c[1].toolTip().lower()
+    assert "Remove" in btns_c[2].toolTip()
+
+    # 8. Test failed banner dismiss using clean round cross button
+    win._handle_job_fail(jid_c, "Sample transcoding failure")
+    fail_banner = win.banner_area.itemAt(win.banner_area.count() - 1).widget()
+    assert fail_banner is not None
+    assert not hasattr(fail_banner, "btn_action")
+    assert fail_banner.btn_close is not None
+    fail_banner.btn_close.click()
+    qapp.processEvents()
+
+    # 9. Test Clear All History in TabHistory
+    win.tab_history.refresh_history()
+    assert win.tab_history.table_jobs.rowCount() >= 1
+    win.db.clear_all_history()
+    win.tab_history.refresh_history()
+    assert win.tab_history.table_jobs.rowCount() == 0
+
+    # 10. Test Clear Finished Jobs in TabQueue
+    win.tab_queue._clear_finished_jobs()
+    assert win.tab_queue.table.rowCount() == 0
+
+    win.db.close()
+    win.close()
+
+def test_uncapped_limits_and_scientific_notation(qapp):
+    from gui.components import format_number_human
+    temp_dir = tempfile.mkdtemp()
+    db_path = os.path.join(temp_dir, "limits_test.db")
+    win = MainWindow(db_path=db_path)
+
+    # 1. Verify uncapped spinbox limits
+    assert win.tab_queue.spin_repeats.maximum() >= 2_000_000_000
+    assert win.tab_queue.spin_join.maximum() >= 2_000_000_000
+    assert win.tab_queue.spin_speed.maximum() >= 1_000_000_000_000.0
+    assert win.tab_queue.spin_boost.maximum() >= 2_000_000_000
+    assert win.tab_queue.spin_crf.maximum() >= 63
+
+    # 2. Verify large value handling in UI without overflow
+    win.tab_queue.spin_join.setValue(100)
+    win.tab_queue.spin_repeats.setValue(50)
+    qapp.processEvents()
+    text = win.tab_queue.lbl_effective.text()
+    assert "10^100" in text
+
+    # Extreme value: 1000^500 = 10^1500
+    win.tab_queue.spin_join.setValue(1000)
+    win.tab_queue.spin_repeats.setValue(500)
+    qapp.processEvents()
+    text_extreme = win.tab_queue.lbl_effective.text()
+    assert "10^1500" in text_extreme
+
+    # 3. Verify format_number_human function directly
+    assert format_number_human(500) == "500"
+    assert format_number_human(1_000_000) == "1.000 × 10^6"
+    assert "10^100" in format_number_human(10**100)
+    assert format_number_human(float("inf")) == "∞"
+
+    # 4. Verify DB job creation with extreme repeats does not raise OverflowError
+    jid = win.db.create_job({
+        "name": "Extreme_Repeats_Job",
+        "input_file": "sample.mp4",
+        "join_times": 1000,
+        "full_repeats": 500
+    })
+    job = win.db.get_job(jid)
+    assert job is not None
+    assert job["join_times"] == 1000
+    assert job["full_repeats"] == 500
+
+    win.db.close()
+    win.close()

@@ -1,0 +1,502 @@
+"""FFmpeg and FFprobe execution pipeline engine for Hyper Video Win.
+Manages multi-round speedup, concatenation, real-time progress parsing,
+hardware encoder configuration, process pause/resume, and crash recovery.
+"""
+
+from __future__ import annotations
+import os
+import subprocess
+import shutil
+import tempfile
+import time
+import math
+import ctypes
+import re
+import threading
+from typing import Dict, Any, Optional, Callable, List
+from dataclasses import dataclass
+
+from core.audio import AudioEngine
+from core.verifier import OutputVerifier, VerificationReport
+from core.process_utils import get_silent_flags
+
+@dataclass
+class JobProgress:
+    job_id: str
+    round_idx: int
+    step: str  # 'speedup', 'joining', 'verifying'
+    percent: float
+    fps: float
+    speed: str
+    eta_sec: float
+    current_time_sec: float
+    target_duration_sec: float
+
+class FFmpegProcessController:
+    """Manages an active FFmpeg subprocess with Windows NtSuspend/NtResume support."""
+    def __init__(self, process: subprocess.Popen):
+        self.process = process
+        self.pid = process.pid
+        self.is_paused = False
+        self._lock = threading.Lock()
+        self._handle = None
+        self._init_handle()
+
+    def _init_handle(self) -> None:
+        try:
+            # 0x1F0FFF = PROCESS_ALL_ACCESS
+            self._handle = ctypes.windll.kernel32.OpenProcess(0x1F0FFF, False, self.pid)
+        except Exception:
+            self._handle = None
+
+    def pause(self) -> bool:
+        with self._lock:
+            if self.is_paused or not self._handle:
+                return False
+            try:
+                res = ctypes.windll.ntdll.NtSuspendProcess(self._handle)
+                self.is_paused = (res == 0)
+                return self.is_paused
+            except Exception:
+                return False
+
+    def resume(self) -> bool:
+        with self._lock:
+            if not self.is_paused or not self._handle:
+                return False
+            try:
+                res = ctypes.windll.ntdll.NtResumeProcess(self._handle)
+                if res == 0:
+                    self.is_paused = False
+                    return True
+                return False
+            except Exception:
+                return False
+
+    def kill(self) -> None:
+        with self._lock:
+            if self.is_paused:
+                self.resume()
+            try:
+                self.process.kill()
+            except Exception:
+                pass
+            self.close()
+
+    def close(self) -> None:
+        if self._handle:
+            try:
+                ctypes.windll.kernel32.CloseHandle(self._handle)
+            except Exception:
+                pass
+            self._handle = None
+
+class VideoEngine:
+    def __init__(self, ffmpeg_bin: str = "ffmpeg", ffprobe_bin: str = "ffprobe"):
+        self.ffmpeg_bin = ffmpeg_bin
+        self.ffprobe_bin = ffprobe_bin
+        self.verifier = OutputVerifier(ffprobe_bin, ffmpeg_bin)
+
+    def probe_video_duration(self, file_path: str) -> float:
+        """Return video duration in seconds."""
+        meta = self.verifier.probe_media(file_path)
+        fmt = meta.get("format", {})
+        if "duration" in fmt:
+            return float(fmt["duration"])
+        for s in meta.get("streams", []):
+            if s.get("codec_type") == "video" and "duration" in s:
+                return float(s["duration"])
+        return 0.0
+
+    def probe_video_details(self, file_path: str) -> Dict[str, Any]:
+        """Return full stream details."""
+        meta = self.verifier.probe_media(file_path)
+        fmt = meta.get("format", {})
+        streams = meta.get("streams", [])
+        v_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
+        a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+
+        return {
+            "duration": float(fmt.get("duration", v_stream.get("duration", 0.0))),
+            "size_bytes": int(fmt.get("size", os.path.getsize(file_path))),
+            "bitrate": int(fmt.get("bit_rate", 0)),
+            "width": int(v_stream.get("width", 0)),
+            "height": int(v_stream.get("height", 0)),
+            "video_codec": v_stream.get("codec_name", "unknown"),
+            "audio_codec": a_stream.get("codec_name") if a_stream else None,
+            "has_audio": a_stream is not None,
+            "fps": self._parse_fps(v_stream.get("r_frame_rate", "30/1")),
+        }
+
+    @staticmethod
+    def build_encoder_options(codec: str, preset: str, crf: int, gpu_index: Optional[int] = None) -> List[str]:
+        """Build vendor-compatible options for NVENC, AMF, QSV, and CPU encoders."""
+        opts = ["-c:v", codec]
+        if "nvenc" in codec:
+            if gpu_index is not None and gpu_index >= 0:
+                opts += ["-gpu", str(gpu_index)]
+            opts += ["-preset", preset, "-cq", str(crf)]
+        elif "amf" in codec:
+            # AMF quality options: speed, balanced, quality
+            amf_quality = "speed" if preset in ("ultrafast", "fast") else ("balanced" if preset == "medium" else "quality")
+            opts += ["-usage", "transcoding", "-quality", amf_quality, "-rc", "cqp", "-qp_i", str(crf), "-qp_p", str(crf)]
+        elif "qsv" in codec:
+            opts += ["-preset", preset, "-global_quality", str(crf)]
+        else:
+            opts += ["-preset", preset, "-crf", str(crf), "-threads", "0"]
+        return opts
+
+    @staticmethod
+    def _parse_fps(fps_str: str) -> float:
+        try:
+            if "/" in fps_str:
+                num, den = fps_str.split("/")
+                return float(num) / float(den) if float(den) != 0 else 30.0
+            return float(fps_str)
+        except Exception:
+            return 30.0
+
+    def run_ffmpeg_with_progress(
+        self,
+        cmd: List[str],
+        expected_duration_sec: float,
+        job_id: str,
+        round_idx: int,
+        step_name: str,
+        on_progress: Optional[Callable[[JobProgress], None]] = None,
+        on_log: Optional[Callable[[str], None]] = None,
+        process_holder: Optional[List[Optional[FFmpegProcessController]]] = None,
+        cancel_event: Optional[threading.Event] = None
+    ) -> bool:
+        """
+        Execute FFmpeg process with real-time pipe progress tracking.
+        """
+        # Inject progress pipe options
+        full_cmd = [cmd[0]] + ["-hide_banner", "-nostats", "-progress", "pipe:1"] + cmd[1:]
+
+        if on_log:
+            on_log(f"Executing: {' '.join(full_cmd)}\n")
+
+        # Windows silent flags to prevent console window flashing
+        creationflags, startupinfo = get_silent_flags()
+
+        proc = subprocess.Popen(
+            full_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            creationflags=creationflags,
+            startupinfo=startupinfo
+        )
+
+        controller = FFmpegProcessController(proc)
+        if process_holder is not None:
+            process_holder[0] = controller
+
+        cur_time_sec = 0.0
+        cur_fps = 0.0
+        cur_speed = "0.0x"
+        start_time = time.time()
+
+        # Thread to drain stderr
+        stderr_lines: List[str] = []
+        def read_stderr():
+            try:
+                for line in proc.stderr:
+                    stderr_lines.append(line)
+                    if on_log:
+                        on_log(f"[FFmpeg] {line.strip()}")
+            except Exception:
+                pass
+
+        err_thread = threading.Thread(target=read_stderr, daemon=True)
+        err_thread.start()
+
+        try:
+            for line in proc.stdout:
+                if cancel_event and cancel_event.is_set():
+                    controller.kill()
+                    return False
+
+                line = line.strip()
+                if not line:
+                    continue
+
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip()
+
+                    if k == "out_time_us":
+                        try:
+                            cur_time_sec = float(v) / 1_000_000.0
+                        except ValueError:
+                            pass
+                    elif k == "out_time":
+                        try:
+                            parts = v.split(":")
+                            if len(parts) == 3:
+                                cur_time_sec = float(parts[0]) * 3600.0 + float(parts[1]) * 60.0 + float(parts[2])
+                        except Exception:
+                            pass
+                    elif k == "out_time_ms":
+                        # Note: In modern FFmpeg builds, out_time_ms is in microseconds identical to out_time_us.
+                        # Only use if cur_time_sec hasn't been set yet, and divide by 1_000_000.
+                        try:
+                            if cur_time_sec == 0.0:
+                                cur_time_sec = float(v) / 1_000_000.0
+                        except ValueError:
+                            pass
+                    elif k == "fps":
+                        try:
+                            cur_fps = float(v)
+                        except ValueError:
+                            pass
+                    elif k == "speed":
+                        cur_speed = v
+                    elif k == "progress":
+                        # Calculate progress and ETA accurately
+                        elapsed = time.time() - start_time
+                        if expected_duration_sec > 0:
+                            pct = min(99.9, max(0.0, (cur_time_sec / expected_duration_sec) * 100.0))
+                            remaining_sec = max(0.0, expected_duration_sec - cur_time_sec)
+
+                            speed_val = 0.0
+                            try:
+                                speed_val = float(cur_speed.replace("x", "").strip())
+                            except Exception:
+                                speed_val = 0.0
+
+                            if speed_val > 0.05 and remaining_sec > 0:
+                                eta_sec = remaining_sec / speed_val
+                            elif pct > 1.0 and elapsed > 0.5:
+                                rate = cur_time_sec / elapsed
+                                eta_sec = (remaining_sec / rate) if rate > 0 else 0.0
+                            else:
+                                eta_sec = 0.0
+                        else:
+                            pct = 50.0
+                            eta_sec = 0.0
+
+                        if v == "end":
+                            pct = 100.0
+                            eta_sec = 0.0
+
+                        if on_progress:
+                            on_progress(JobProgress(
+                                job_id=job_id,
+                                round_idx=round_idx,
+                                step=step_name,
+                                percent=pct,
+                                fps=cur_fps,
+                                speed=cur_speed,
+                                eta_sec=eta_sec,
+                                current_time_sec=cur_time_sec,
+                                target_duration_sec=expected_duration_sec
+                            ))
+
+            proc.wait()
+            err_thread.join(timeout=2.0)
+            controller.close()
+
+            if proc.returncode != 0:
+                err_text = "".join(stderr_lines[-20:])
+                raise RuntimeError(f"FFmpeg process returned error code {proc.returncode}:\n{err_text}")
+
+            return True
+
+        except Exception as e:
+            controller.kill()
+            err_thread.join(timeout=1.0)
+            controller.close()
+            raise e
+
+    def execute_speedup_round(
+        self,
+        input_file: str,
+        output_file: str,
+        speed_factor: float,
+        codec: str,
+        preset: str = "fast",
+        crf: int = 28,
+        include_audio: bool = True,
+        audio_boost_percent: float = 150.0,
+        audio_limiter: bool = True,
+        audio_loudnorm: bool = False,
+        gpu_index: Optional[int] = None,
+        job_id: str = "",
+        round_idx: int = 1,
+        on_progress: Optional[Callable[[JobProgress], None]] = None,
+        on_log: Optional[Callable[[str], None]] = None,
+        process_holder: Optional[List[Optional[FFmpegProcessController]]] = None,
+        cancel_event: Optional[threading.Event] = None
+    ) -> VerificationReport:
+        """
+        Step 1: Speed up video and audio.
+        """
+        input_duration = self.probe_video_duration(input_file)
+        expected_duration = input_duration / speed_factor if speed_factor > 0 else input_duration
+
+        # Video filter
+        video_filter = f"setpts=PTS/{speed_factor}"
+
+        # Audio filter
+        audio_filter_str = None
+        if include_audio:
+            audio_filter_str = AudioEngine.build_audio_filter(
+                speed_factor=speed_factor,
+                boost_percent=audio_boost_percent,
+                enable_limiter=audio_limiter,
+                enable_loudnorm=audio_loudnorm
+            )
+
+        cmd = [
+            self.ffmpeg_bin, "-y",
+            "-threads", "0",
+            "-filter_threads", "0",
+            "-i", input_file,
+            "-filter:v", video_filter
+        ]
+
+        if audio_filter_str:
+            cmd += ["-filter:a", audio_filter_str, "-c:a", "aac", "-b:a", "192k"]
+        else:
+            cmd += ["-an"]
+
+        cmd += self.build_encoder_options(codec, preset, crf, gpu_index)
+        cmd.append(output_file)
+
+        self.run_ffmpeg_with_progress(
+            cmd=cmd,
+            expected_duration_sec=input_duration,
+            job_id=job_id,
+            round_idx=round_idx,
+            step_name="speedup",
+            on_progress=on_progress,
+            on_log=on_log,
+            process_holder=process_holder,
+            cancel_event=cancel_event
+        )
+
+        # Verification pass
+        report = self.verifier.verify(
+            file_path=output_file,
+            expected_duration_sec=expected_duration,
+            duration_tolerance_pct=35.0,
+            require_audio=include_audio
+        )
+        return report
+
+    def execute_join_round(
+        self,
+        speedup_file: str,
+        concat_txt_file: str,
+        output_file: str,
+        join_times: int,
+        codec: str,
+        preset: str = "fast",
+        crf: int = 28,
+        include_audio: bool = True,
+        gpu_index: Optional[int] = None,
+        job_id: str = "",
+        round_idx: int = 1,
+        on_progress: Optional[Callable[[JobProgress], None]] = None,
+        on_log: Optional[Callable[[str], None]] = None,
+        process_holder: Optional[List[Optional[FFmpegProcessController]]] = None,
+        cancel_event: Optional[threading.Event] = None
+    ) -> VerificationReport:
+        """
+        Step 2: Join multiple copies of the sped-up file via concat demuxer.
+        """
+        single_duration = self.probe_video_duration(speedup_file)
+        expected_duration = single_duration * join_times
+
+        # Write concat list with safe escaped paths
+        clean_path = speedup_file.replace("\\", "/")
+        with open(concat_txt_file, "w", encoding="utf-8") as f:
+            for _ in range(join_times):
+                f.write(f"file '{clean_path}'\n")
+
+        # PERFORMANCE OPTIMIZATION:
+        # Since all entries in concat_txt_file are identical copies of speedup_file,
+        # stream-copying (-c copy) operates at pure disk bus speed (e.g. 500x-2000x)
+        # without redundant re-encoding, reducing join time from minutes to under 1 second.
+        try:
+            cmd_copy = [
+                self.ffmpeg_bin, "-y",
+                "-f", "concat",
+                "-safe", "0",
+                "-i", concat_txt_file,
+                "-c", "copy",
+                output_file
+            ]
+            if on_log:
+                on_log(f"⚡ Ultra-fast stream-copy join pass (-c copy)...\n")
+
+            self.run_ffmpeg_with_progress(
+                cmd=cmd_copy,
+                expected_duration_sec=expected_duration,
+                job_id=job_id,
+                round_idx=round_idx,
+                step_name="joining",
+                on_progress=on_progress,
+                on_log=on_log,
+                process_holder=process_holder,
+                cancel_event=cancel_event
+            )
+
+            report = self.verifier.verify(
+                file_path=output_file,
+                expected_duration_sec=expected_duration,
+                duration_tolerance_pct=35.0,
+                require_audio=include_audio
+            )
+            if report.is_valid:
+                return report
+            elif on_log:
+                on_log(f"Stream-copy verify warning: {report.error_message}. Falling back to multithreaded transcode...\n")
+        except Exception as e:
+            if cancel_event and cancel_event.is_set():
+                raise e
+            if on_log:
+                on_log(f"Stream copy fallback to full multithreaded transcode: {e}\n")
+
+        # Fallback to full multithreaded re-encoding if stream copy is not supported
+        cmd = [
+            self.ffmpeg_bin, "-y",
+            "-threads", "0",
+            "-filter_threads", "0",
+            "-f", "concat",
+            "-safe", "0",
+            "-i", concat_txt_file,
+        ]
+        cmd += self.build_encoder_options(codec, preset, crf, gpu_index)
+
+        if include_audio:
+            cmd += ["-c:a", "aac", "-b:a", "192k"]
+        else:
+            cmd += ["-an"]
+
+        cmd.append(output_file)
+
+        self.run_ffmpeg_with_progress(
+            cmd=cmd,
+            expected_duration_sec=expected_duration,
+            job_id=job_id,
+            round_idx=round_idx,
+            step_name="joining",
+            on_progress=on_progress,
+            on_log=on_log,
+            process_holder=process_holder,
+            cancel_event=cancel_event
+        )
+
+        # Verification pass
+        report = self.verifier.verify(
+            file_path=output_file,
+            expected_duration_sec=expected_duration,
+            duration_tolerance_pct=35.0,
+            require_audio=include_audio
+        )
+        return report

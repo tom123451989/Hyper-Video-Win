@@ -1,0 +1,25 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# PyInstaller / Build outputs (intermediate cache)
+build/
+dist/
+installer/
+*.manifest
+*.spec.bak
+
+# Pytest & testing caches
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local databases & logs
+*.db-shm
+*.db-wal
+*.log
+
+# Temporary directories
+temp/
+tmp/

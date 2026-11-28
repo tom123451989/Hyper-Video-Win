@@ -1,0 +1,124 @@
+"""Multi-GPU & Real-Time Hardware Telemetry dashboard for Hyper Video Win."""
+
+from __future__ import annotations
+from typing import Optional, List
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QTableWidget, QTableWidgetItem, QHeaderView, QFrame
+)
+from PySide6.QtCore import Qt, Signal
+
+from core.hardware import HardwareManager, HardwareTelemetry, GPUDevice
+from core.database import JobDatabase
+from gui.components import FluentCard, MetricGauge, StatusBadge
+
+class TabHardware(QWidget):
+    refresh_requested = Signal()
+
+    def __init__(
+        self,
+        hardware_mgr: HardwareManager,
+        db: JobDatabase,
+        parent: Optional[QWidget] = None
+    ):
+        super().__init__(parent)
+        self.hardware_mgr = hardware_mgr
+        self.db = db
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(16)
+
+        # 1. Telemetry Gauges Card
+        card_gauges = FluentCard("🎛️ Real-Time Hardware Telemetry", "Encoder load, VRAM allocation, CPU and system memory consumption")
+
+        gauges_row = QHBoxLayout()
+        gauges_row.setSpacing(12)
+
+        self.gauge_enc = MetricGauge("GPU Encoder", "%")
+        self.gauge_gpu = MetricGauge("GPU 3D Engine", "%")
+        self.gauge_vram = MetricGauge("GPU VRAM", "MB")
+        self.gauge_cpu = MetricGauge("Host CPU", "%")
+        self.gauge_ram = MetricGauge("System RAM", "GB")
+
+        gauges_row.addWidget(self.gauge_enc)
+        gauges_row.addWidget(self.gauge_gpu)
+        gauges_row.addWidget(self.gauge_vram)
+        gauges_row.addWidget(self.gauge_cpu)
+        gauges_row.addWidget(self.gauge_ram)
+
+        card_gauges.add_layout(gauges_row)
+        layout.addWidget(card_gauges)
+
+        # 2. Detected Compute Devices Card
+        card_devices = FluentCard("🖥️ Detected Acceleration Devices", "Hardware encoders and multi-GPU scheduling targets")
+
+        top_act_row = QHBoxLayout()
+        top_act_row.addStretch()
+
+        btn_rescan = QPushButton("🔄 Re-Scan Hardware & Test Encoders")
+        btn_rescan.clicked.connect(self._on_rescan_clicked)
+        top_act_row.addWidget(btn_rescan)
+        card_devices.add_layout(top_act_row)
+
+        self.table_devs = QTableWidget()
+        self.table_devs.setColumnCount(6)
+        self.table_devs.setHorizontalHeaderLabels([
+            "Device ID", "Name", "Vendor", "Supported Encoders", "Preferred", "Active Jobs"
+        ])
+        self.table_devs.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.table_devs.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.table_devs.setMinimumHeight(220)
+        card_devices.add_widget(self.table_devs)
+
+        layout.addWidget(card_devices, 1)
+
+        self.refresh_devices_table()
+
+    def update_telemetry(self, telem: HardwareTelemetry) -> None:
+        """Update live gauge values from telemetry poll."""
+        self.gauge_cpu.set_value(telem.cpu_util, 100.0, f"Load: {telem.cpu_util:.1f}%")
+        ram_gb = telem.ram_used_mb / 1024.0
+        total_ram_gb = telem.ram_total_mb / 1024.0
+        self.gauge_ram.set_value(ram_gb, total_ram_gb, f"{telem.ram_percent:.0f}% of {total_ram_gb:.1f} GB")
+
+        # GPU metrics
+        if telem.gpu_devices:
+            first_gpu = telem.gpu_devices[0]
+            enc = first_gpu.get("enc_util", 0.0)
+            gpu_3d = first_gpu.get("gpu_util", 0.0)
+            vram_used = first_gpu.get("vram_used_mb", 0.0)
+            vram_tot = first_gpu.get("vram_total_mb", 1.0)
+            temp = first_gpu.get("temp_c", 0.0)
+
+            temp_str = f" | {temp:.0f}°C" if temp > 0 else ""
+            vendor = first_gpu.get("vendor", "")
+            enc_label = "AMF Activity" if vendor == "AMD" else ("QSV Activity" if vendor == "Intel" else "Encoder Activity")
+            self.gauge_enc.set_value(enc, 100.0, f"{enc_label}{temp_str}")
+            self.gauge_gpu.set_value(gpu_3d, 100.0, "Compute Activity")
+            self.gauge_vram.set_value(vram_used, max(1.0, vram_tot), f"{vram_used:.0f} / {vram_tot:.0f} MB")
+        else:
+            self.gauge_enc.set_value(0.0, 100.0, "Inactive")
+            self.gauge_gpu.set_value(0.0, 100.0, "Inactive")
+            self.gauge_vram.set_value(0.0, 1.0, "N/A")
+
+    def refresh_devices_table(self) -> None:
+        devs = self.hardware_mgr.devices
+        self.table_devs.setRowCount(len(devs))
+
+        for row, d in enumerate(devs):
+            self.table_devs.setItem(row, 0, QTableWidgetItem(f"Device {d.index}"))
+            self.table_devs.setItem(row, 1, QTableWidgetItem(d.name))
+
+            badge_vendor = StatusBadge(d.vendor.lower())
+            self.table_devs.setCellWidget(row, 2, badge_vendor)
+
+            codecs_str = ", ".join(d.supported_codecs) if d.supported_codecs else "None"
+            self.table_devs.setItem(row, 3, QTableWidgetItem(codecs_str))
+            self.table_devs.setItem(row, 4, QTableWidgetItem(d.preferred_codec))
+            self.table_devs.setItem(row, 5, QTableWidgetItem(str(d.active_jobs)))
+
+    def _on_rescan_clicked(self) -> None:
+        self.hardware_mgr.refresh_devices()
+        self.refresh_devices_table()
+        self.refresh_requested.emit()
