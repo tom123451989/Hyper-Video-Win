@@ -43,3 +43,42 @@ def run_silent(
         startupinfo=si,
         **kwargs
     )
+
+def find_ffmpeg_binary(bin_name: str = "ffmpeg") -> str:
+    """Find the best available ffmpeg or ffprobe binary path across system PATH, app dir, and winget."""
+    import shutil
+    import sys
+    
+    # 1. Check system PATH
+    found = shutil.which(bin_name)
+    if found and os.path.exists(found):
+        return found
+        
+    exe_name = f"{bin_name}.exe" if not bin_name.endswith(".exe") else bin_name
+    
+    # 2. Check directory of current running executable or script
+    app_dirs = [
+        os.path.dirname(os.path.abspath(sys.argv[0])),
+        os.path.dirname(os.path.abspath(__file__)),
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ]
+    if hasattr(sys, "_MEIPASS"):
+        app_dirs.insert(0, sys._MEIPASS)
+        
+    for d in app_dirs:
+        candidate = os.path.join(d, exe_name)
+        if os.path.isfile(candidate):
+            return candidate
+        candidate_bin = os.path.join(d, "ffmpeg", "bin", exe_name)
+        if os.path.isfile(candidate_bin):
+            return candidate_bin
+
+    # 3. Check standard WinGet link location
+    local_app_data = os.environ.get("LOCALAPPDATA", "")
+    if local_app_data:
+        winget_path = os.path.join(local_app_data, "Microsoft", "WinGet", "Links", exe_name)
+        if os.path.isfile(winget_path):
+            return winget_path
+
+    # Fallback to bare command name
+    return bin_name

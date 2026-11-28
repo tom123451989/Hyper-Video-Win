@@ -9,7 +9,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Dict, Any, Optional, Tuple
 
-from core.process_utils import run_silent
+from core.process_utils import run_silent, find_ffmpeg_binary
 
 @dataclass
 class VerificationReport:
@@ -26,9 +26,9 @@ class VerificationReport:
     stream_info: Dict[str, Any] = field(default_factory=dict)
 
 class OutputVerifier:
-    def __init__(self, ffprobe_bin: str = "ffprobe", ffmpeg_bin: str = "ffmpeg"):
-        self.ffprobe_bin = ffprobe_bin
-        self.ffmpeg_bin = ffmpeg_bin
+    def __init__(self, ffprobe_bin: Optional[str] = None, ffmpeg_bin: Optional[str] = None):
+        self.ffprobe_bin = ffprobe_bin or find_ffmpeg_binary("ffprobe")
+        self.ffmpeg_bin = ffmpeg_bin or find_ffmpeg_binary("ffmpeg")
 
     def probe_media(self, file_path: str) -> Dict[str, Any]:
         """Probe media file and return JSON stream/format metadata."""

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from core.audio import AudioEngine
 from core.verifier import OutputVerifier, VerificationReport
-from core.process_utils import get_silent_flags
+from core.process_utils import get_silent_flags, find_ffmpeg_binary
 
 @dataclass
 class JobProgress:
@@ -92,10 +92,10 @@ class FFmpegProcessController:
             self._handle = None
 
 class VideoEngine:
-    def __init__(self, ffmpeg_bin: str = "ffmpeg", ffprobe_bin: str = "ffprobe"):
-        self.ffmpeg_bin = ffmpeg_bin
-        self.ffprobe_bin = ffprobe_bin
-        self.verifier = OutputVerifier(ffprobe_bin, ffmpeg_bin)
+    def __init__(self, ffmpeg_bin: Optional[str] = None, ffprobe_bin: Optional[str] = None):
+        self.ffmpeg_bin = ffmpeg_bin or find_ffmpeg_binary("ffmpeg")
+        self.ffprobe_bin = ffprobe_bin or find_ffmpeg_binary("ffprobe")
+        self.verifier = OutputVerifier(self.ffprobe_bin, self.ffmpeg_bin)
 
     def probe_video_duration(self, file_path: str) -> float:
         """Return video duration in seconds."""

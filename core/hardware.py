@@ -12,7 +12,7 @@ import time
 from typing import Dict, List, Optional, Any, Set
 from dataclasses import dataclass, field
 
-from core.process_utils import run_silent
+from core.process_utils import run_silent, find_ffmpeg_binary
 
 def get_windows_video_adapters() -> List[Dict[str, Any]]:
     """Query Windows registry for physical video display adapters."""
@@ -103,8 +103,8 @@ class HardwareTelemetry:
     gpu_devices: List[Dict[str, Any]] = field(default_factory=list)
 
 class HardwareManager:
-    def __init__(self, ffmpeg_bin: str = "ffmpeg"):
-        self.ffmpeg_bin = ffmpeg_bin
+    def __init__(self, ffmpeg_bin: Optional[str] = None):
+        self.ffmpeg_bin = ffmpeg_bin or find_ffmpeg_binary("ffmpeg")
         self.nvidia_smi_path = self._find_nvidia_smi()
         self._compiled_encoders: Optional[Set[str]] = None
         self._probe_cache: Dict[str, bool] = {}

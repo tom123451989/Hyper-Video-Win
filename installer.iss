@@ -42,11 +42,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "startmenuicon"; Description: "Create a Start Menu shortcut"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "taskbaricon"; Description: "Create a Taskbar / Quick Launch shortcut"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "installffmpeg"; Description: "Check and automatically install FFmpeg (Required for video encoding if not detected)"; GroupDescription: "System Prerequisites:"; Flags: checkedonce
+Name: "installdev"; Description: "Install Python 3, PySide6, pytest, and psutil (Optional: for development & testing)"; GroupDescription: "System Prerequisites:"; Flags: unchecked
 
 [Files]
 Source: "HyperVideoWin.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "resources\icon.ico"; DestDir: "{app}\resources"; Flags: ignoreversion
 Source: "resources\icon.png"; DestDir: "{app}\resources"; Flags: ignoreversion
+Source: "setup_environment.bat"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startmenuicon; IconFilename: "{app}\resources\icon.ico"
@@ -125,7 +128,54 @@ begin
   if FileExists(DbFile + '-shm') then DeleteFile(DbFile + '-shm');
 end;
 
-// 4. Hook into installation lifecycle
+// 4. Automated Prerequisites Check and Installation
+procedure InstallFFmpegPrerequisite;
+var
+  ResultCode: Integer;
+  PsCmd: String;
+begin
+  // Check if ffmpeg is already available in PATH
+  if Exec('cmd.exe', '/c ffmpeg -version', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+  begin
+    Exit;
+  end;
+
+  // Check if already in standard winget link path or app path
+  if FileExists(ExpandConstant('{localappdata}\Microsoft\WinGet\Links\ffmpeg.exe')) or
+     FileExists(ExpandConstant('{app}\ffmpeg.exe')) then
+  begin
+    Exit;
+  end;
+
+  // Execute silent winget install with powershell fallback
+  PsCmd := '-NoProfile -ExecutionPolicy Bypass -Command ' +
+           '"try { & winget install Gyan.FFmpeg --accept-package-agreements --accept-source-agreements --silent } ' +
+           'catch { ' +
+           '$u = ''https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip''; ' +
+           '$z = Join-Path $env:TEMP ''ffmpeg_setup.zip''; ' +
+           'Invoke-WebRequest -Uri $u -OutFile $z; ' +
+           'Expand-Archive -Path $z -DestinationPath $env:TEMP -Force; ' +
+           '$f = Get-ChildItem -Path $env:TEMP -Filter ''ffmpeg.exe'' -Recurse | Select-Object -First 1; ' +
+           'if ($f) { Copy-Item $f.DirectoryName\* ''' + ExpandConstant('{app}') + ''' -Force } ' +
+           '}"';
+
+  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+procedure InstallDevPrerequisites;
+var
+  ResultCode: Integer;
+  PsCmd: String;
+begin
+  PsCmd := '-NoProfile -ExecutionPolicy Bypass -Command ' +
+           '"try { & winget install Python.Python.3.13 --accept-package-agreements --accept-source-agreements --silent } catch {}; ' +
+           '& python -m pip install --upgrade pip; ' +
+           '& python -m pip install PySide6 pytest psutil;"';
+
+  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+// 5. Hook into installation lifecycle
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
@@ -138,10 +188,24 @@ begin
     begin
       DeleteUserDatabase;
     end;
+  end
+  else if CurStep = ssPostInstall then
+  begin
+    // Check and install FFmpeg if user enabled task and missing
+    if WizardIsTaskSelected('installffmpeg') then
+    begin
+      InstallFFmpegPrerequisite;
+    end;
+
+    // Check and install Dev tools (Python, PySide6, pytest, psutil) if requested
+    if WizardIsTaskSelected('installdev') then
+    begin
+      InstallDevPrerequisites;
+    end;
   end;
 end;
 
-// 5. Uninstaller prompt: ask whether to delete or retain database
+// 6. Uninstaller prompt: ask whether to delete or retain database
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DbDir, DbFile: String;
