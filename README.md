@@ -1,156 +1,163 @@
-# Hyper Video Win — Production Edition
+# Hyper Set Tools v2.0.0
 
-A high-performance Windows 11 desktop application for recursive multi-round video speed-up, concatenation, audio limiting, and multi-GPU acceleration, ported from `Multi_Round_Video_Speed_Up_+_Join.ipynb`.
+**Cross-Platform Media & Productivity Automation Suite** — by **Chotu TPP**
 
----
-
-## ✨ Features & Capabilities
-
-- **Welcome Screen & Tri-App Suite (Hyper Set Tools by Chotu TPP)**:
-  - **HyperVideo Win**: Recursive multi-round speed-up, stream-copy concatenation, batch queue, SQLite history & crash recovery.
-  - **MP4Auto Processor**: Native Windows 11 Fluent UI port of cumulative prefix MP4 merging (`SSH1 + SSH2 -> SSH3`), folder scanning, exact target duration matching (`sec`, `MM:SS`, `HH:MM:SS`), folder retention (`1–1000`), and multi-GPU / multi-core CPU encoding.
-  - **HyperBatch Renamer**: Native Windows 11 Fluent UI port of safe bulk file renaming with live preview, conflict detection, custom templates, two-phase swap-safe renaming, persistent undo history, and CSV export.
-  - **Switch App / Home**, **About & Docs**, and **Source Code** access directly from the suite.
-
-- **Modern Windows 11 Fluent GUI**:
-  - Dark Mode & Light Mode with seamless 1-click live toggle.
-  - Mica-inspired palettes, elevated card surfaces, Segoe UI Variable typography, rounded corners, and animated status badges.
-  - Smooth sidebar navigation: **Queue & Create Job**, **Active Processing**, **Multi-GPU & Hardware**, **History & Analytics**, and **Settings & Diagnostics**.
-  - Drag-and-Drop file picker, output directory chooser, and live effective multiplier calculator.
-  - Clean alert management with one-click dismissible cards and history clearing.
-
-- **Uncapped Ranges & Scientific Notation**:
-  - Uncapped full repeats, join multiplier, speed factor (up to 1,000,000,000,000x), audio volume boost, and CRF/CQ.
-  - Logarithmic calculation avoiding memory and integer string limits for astronomical numbers ($10^{100}$, $10^{1500}+$ copies).
-
-- **Performance & Concatenation Optimization**:
-  - Multi-round speedup using FFmpeg hardware acceleration (`h264_nvenc`, `hevc_nvenc`, `h264_amf`, `hevc_amf`, `h264_qsv`, or CPU fallback).
-  - High-speed stream-copy join (`-c copy`) reducing concatenation time by over 99% (sub-second joins).
-  - Multi-core CPU multithreading (`-threads 0`, `-filter_threads 0`) on audio and video chains.
-
-- **SQLite Job Database & Crash Recovery**:
-  - Persistent SQLite engine with Write-Ahead Logging (`WAL`) mode.
-  - Full tracking of jobs, sequential rounds, file sizes, and hardware telemetry.
-  - **Automatic Pause, Resume, and Crash Recovery**: If interrupted mid-render (e.g. system reboot or app crash), the app detects incomplete jobs on startup and allows seamless 1-click resumption from the exact round checkpoint without re-encoding completed rounds.
-
-- **FFmpeg & FFprobe Integration**:
-  - Real-time `-progress pipe:1` parsing for instantaneous speed multiplier, encoder FPS, elapsed time, and ETA calculations.
-  - Non-blocking execution with live stdout/stderr log streaming.
-  - True process pause/resume on Windows via `NtSuspendProcess` and `NtResumeProcess`.
-
-- **Audio Processing & True-Peak Limiter**:
-  - Multi-stage `atempo` cascading and hybrid high-speed resampling (`asetrate` + `aresample`) to handle extreme speedups.
-  - Configurable volume boost with **True-Peak Limiter** (`alimiter`) to prevent clipping and distortion.
-  - Optional EBU R128 dynamic loudness leveling.
-
-- **Deployment & Distribution (Cross-Platform)**:
-  - **Windows**: Standalone portable `HyperVideoWin.exe` + all-in-one Inno Setup installer `HyperSetTools_Setup.exe` (bundles Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, Desktop/Start Menu icons, source code, and DB retention options).
-  - **Ubuntu / Linux**: One-command installer `./install_linux.sh` (auto-installs Python 3, isolated venv, PySide6 + XCB libraries, FFmpeg, desktop/menu shortcuts, bundled source, and DB retention/uninstall support) + native `.deb` (`HyperSetTools_2.0.0_linux_amd64.deb`) and portable `.tar.gz` packager (`linux/build_deb.sh`).
-  - **macOS (Apple Silicon & Intel)**: Double-clickable `install_macos.command` + `.app`/`.dmg` packager (`macos/build_macos.sh`) with Homebrew Python/FFmpeg setup, Apple VideoToolbox acceleration, Application/Desktop icon, bundled source, and DB retention/uninstall support.
-  - **GitHub Actions CI**: Automated `.github/workflows/build_installers.yml` builds native Ubuntu `.deb`/`.tar.gz` and macOS `.dmg` packages alongside cross-platform tests.
+Available natively for **Windows 11/10**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** with hardware-accelerated FFmpeg encoding, dark & light Fluent UI themes, bundled source code, offline HTML documentation, and persistent user data across upgrades and uninstalls.
 
 ---
 
-## 🚀 Quick Start
+## 📦 Download Installers
 
-### Windows
-- **Setup Installer (Recommended)**: Run `HyperSetTools_Setup.exe` and follow the setup wizard.
-- **Portable Executable**: Run `HyperVideoWin.exe` directly.
-- **From Source**: Double-click `setup_environment.bat`, then run `python main.py` or `run_app.bat`.
+Download the latest installers for your operating system from the **[GitHub Releases](https://github.com/tom123451989/Hyper-Video-Win/releases)** page (or automated CI builds on **[GitHub Actions](https://github.com/tom123451989/Hyper-Video-Win/actions)**):
+
+| Operating System | Recommended Installer | Alternative / Portable | What's Included |
+| :--- | :--- | :--- | :--- |
+| **Windows (10/11)** | `HyperSetTools_Setup.exe` | `HyperVideoWin.exe` | Offline all-in-one installer (Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, shortcuts, docs & source) |
+| **Ubuntu / Debian / Linux** | `HyperSetTools_2.0.0_linux_amd64.deb` | `HyperSetTools_2.0.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB libs, FFmpeg integration, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_2.0.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+
+---
+
+## 🚀 Suite Applications
+
+All three applications open from a unified **Welcome Screen** featuring quick switching (**Switch App / Home**), **Dark / Light Mode** toggle, **About & Docs**, and a built-in **Source Code** developer portal:
+
+1. **⚡ HyperVideo Win (Multi-Round Speed & Concat)**
+   - High-speed recursive video speedup (`0.001x` to `1,000,000,000,000x`), stream-copy joining (`-c copy`), and uncapped repeat rounds using scientific notation math.
+   - Multi-GPU scheduling (`NVIDIA NVENC`, `AMD AMF`, `Intel QSV`, `Apple VideoToolbox`) + all-core CPU (`libx264` / `libx265`) encoding.
+   - Audio speed-up chains (`atempo` + `asetrate`), volume boost, **True-Peak Studio Limiter**, and EBU R128 loudness leveling.
+   - Real-time telemetry gauges, live `-progress pipe:1` speed/FPS/ETA, process **Pause / Resume** (`NtSuspendProcess` on Windows, `SIGSTOP`/`SIGCONT` on Linux/macOS), disk-space forecasting, and SQLite WAL **Crash Recovery**.
+
+2. **🎬 MP4Auto Processor (Cumulative Prefix MP4 Merger)**
+   - Automatically scans local or synced folders (e.g. Google Drive) by filename prefix (`SSH1.mp4`, `SSH2.mp4`, ...).
+   - Merges clips across cumulative cycles (`SSH1 + SSH2 -> SSH3.mp4`) and computes the exact speedup factor to match any target duration (`sec`, `MM:SS`, `HH:MM:SS`).
+   - Built-in **Folder Retention Policy (`1–1000` latest MP4s)**: e.g., set to `100` so when 101+ files exist, only the latest 100 MP4s are kept and older ones are pruned automatically.
+
+3. **📝 HyperBatch Renamer (Safe Bulk File Renamer)**
+   - Fast bulk file/folder renaming with **Sequential (`prefix_0001.ext`)** and **Template** token modes (`{name}`, `{num}`, `{ext}`, `{date}`, `{parent}`), plus live conflict detection.
+   - Two-phase atomic rename engine (swap-safe for case changes or swaps like `A <-> B`), persistent **Undo** history across restarts, and CSV mapping export.
+
+---
+
+## 🛠️ Installation & Setup Guides
+
+### Windows 10 / 11
+- **Setup Installer (Recommended):** Run `HyperSetTools_Setup.exe` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases). Includes all dependencies offline, optional Desktop/Start Menu/Taskbar shortcuts, bundled source (`{app}\source`), and a wizard option to retain or reset existing user data across all 3 apps.
+- **Portable Executable:** Run `HyperVideoWin.exe` directly with zero setup.
+- **From Source:**
+  ```powershell
+  setup_environment.bat
+  python main.py
+  ```
 
 ### Ubuntu / Debian / Linux
-- **One-Step Installer (Install Python, PySide6, FFmpeg, Shortcuts & Source)**:
-  ```bash
-  chmod +x install_linux.sh
-  ./install_linux.sh          # Per-user (~/.local/share/HyperSetTools)
-  # Or system-wide:
-  ./install_linux.sh --system
-  ```
-- **Or install native `.deb` package** (download from GitHub Actions / Releases, or build with `bash linux/build_deb.sh`):
+- **Option A — Native `.deb` Package (Ubuntu / Debian):**
   ```bash
   sudo apt install ./HyperSetTools_2.0.0_linux_amd64.deb
   hypersettools
   ```
-- **Uninstall cleanly (prompts to keep/delete `hyper_video.db`)**:
+- **Option B — One-Command Universal Linux Installer** *(Ubuntu, Debian, Mint, Pop!\_OS, Fedora, Arch, openSUSE)*:
+  ```bash
+  git clone https://github.com/tom123451989/Hyper-Video-Win.git
+  cd Hyper-Video-Win
+  chmod +x install_linux.sh
+  ./install_linux.sh          # User install (~/.local/share/HyperSetTools)
+  # Or system-wide:
+  ./install_linux.sh --system
+  ```
+  Automatically configures Python 3 `venv`, `PySide6`, Qt XCB runtime libraries, `FFmpeg`, menu/desktop icons, bundled source, HTML guide, and prompts to retain or reset `hyper_video.db`.
+- **Uninstall (prompts whether to keep/remove user data):**
   ```bash
   ./install_linux.sh --uninstall
   ```
 
 ### macOS (Apple Silicon & Intel)
-- **Double-Click / Terminal Installer (Homebrew, Python 3, FFmpeg, `.app` Bundle & Source)**:
+- **Option A — `.dmg` Installer:**
+  Open `HyperSetTools_2.0.0_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
+  *(If macOS Gatekeeper prompts on first launch of an unsigned open-source app: Right-click **Hyper Set Tools.app** → **Open**.)*
+- **Option B — Double-Click / Terminal Installer (auto-installs Homebrew, Python 3 & FFmpeg):**
   Double-click `install_macos.command` in Finder, or run:
   ```bash
   chmod +x install_macos.command
   ./install_macos.command
   ```
-- **Or install from `.dmg`** (download from GitHub Actions / Releases, or build on macOS with `bash macos/build_macos.sh`):
-  Drag `Hyper Set Tools.app` into `Applications`.
-- **Uninstall cleanly (prompts to keep/delete `hyper_video.db`)**:
+- **Uninstall (prompts whether to keep/remove user data):**
   ```bash
   ./install_macos.command --uninstall
   ```
 
-### Probe Hardware & Run Tests
-```bash
-python main.py --test-hardware
-python -m pytest tests/ -v
-```
+---
+
+## 💾 User Data Persistence
+
+All job history, MP4Auto folder/retention preferences, HyperBatch undo logs/templates, and UI themes are stored in a single unified SQLite database (`hyper_video.db`) and retained automatically across upgrades:
+
+| OS | Default Database Path |
+| :--- | :--- |
+| **Windows** | `%LOCALAPPDATA%\HyperVideoWin\hyper_video.db` |
+| **Ubuntu / Linux** | `~/.local/share/HyperVideoWin/hyper_video.db` |
+| **macOS** | `~/Library/Application Support/HyperVideoWin/hyper_video.db` |
 
 ---
 
-## 🛠️ Building Installers
+## 🧪 Testing & Building from Source
 
-### Windows Executable & Inno Setup Installer:
-```powershell
-python -m PyInstaller HyperVideoWin.spec --noconfirm
-Copy-Item dist\HyperVideoWin.exe .\HyperVideoWin.exe -Force
-& "C:\Program Files\Inno Setup 7\ISCC.exe" installer.iss
-```
-
-### Ubuntu `.deb` & Portable Linux `.tar.gz`:
 ```bash
-bash linux/build_deb.sh
+# Hardware & FFmpeg probe check
+python main.py --test-hardware
+
+# Run automated test suite (39 tests)
+python -m pytest tests/ -v
 ```
 
-### macOS `.app` Bundle & `.dmg`:
-```bash
-bash macos/build_macos.sh
-```
+### Build Native Packages Locally
+- **Windows:** `python -m PyInstaller HyperVideoWin.spec --noconfirm` and compile `installer.iss` with Inno Setup 7.
+- **Ubuntu / Debian (`.deb` + `.tar.gz`):** `bash linux/build_deb.sh`
+- **macOS (`.app` + `.dmg`):** `bash macos/build_macos.sh`
 
 ---
 
 ## 📁 Project Structure
 
-```
-Hyper Video Win/
+```text
+Hyper-Video-Win/
+├── main.py                      # Application bootloader (Windows / Linux / macOS)
+├── requirements.txt             # Python dependencies (PySide6, psutil, pytest)
+├── HyperVideoWin.spec           # OS-aware PyInstaller build spec
+├── installer.iss                # Windows Inno Setup 7 all-in-one installer script
+├── setup_environment.bat        # Windows developer setup
+├── install_linux.sh             # Universal Linux / Ubuntu installer & uninstaller
+├── install_macos.command        # macOS .app + Homebrew/FFmpeg installer & uninstaller
 ├── core/
-│   ├── __init__.py
-│   ├── database.py         # SQLite WAL job storage, rounds, telemetry, recovery
-│   ├── hardware.py         # NVIDIA / AMD / Intel / CPU detection, NVENC multi-GPU, metrics
-│   ├── audio.py            # atempo chaining, True-Peak limiter, loudnorm, volume boost
-│   ├── forecaster.py       # Disk space forecasting & drive capacity checking
-│   ├── ffmpeg_engine.py    # FFmpeg multi-round pipeline, pipe progress, NtSuspend/Resume
-│   ├── verifier.py         # FFprobe stream verification, duration auditing, error analysis
-│   └── scheduler.py        # Multi-worker queue, multi-GPU load balancing, crash recovery
+│   ├── database.py              # Unified cross-platform SQLite WAL database
+│   ├── hardware.py              # NVIDIA / AMD / Intel / Apple VideoToolbox / CPU telemetry
+│   ├── audio.py                 # atempo chaining, True-Peak limiter, loudnorm
+│   ├── forecaster.py            # Disk-space headroom forecasting
+│   ├── ffmpeg_engine.py         # Multi-round pipeline & Windows/POSIX Pause/Resume
+│   ├── verifier.py              # FFprobe media verification
+│   ├── scheduler.py             # Multi-worker queue & crash recovery
+│   ├── process_utils.py         # Silent execution, FFmpeg discovery & OS file/folder opener
+│   ├── mp4auto_engine.py        # Cumulative prefix MP4 merger + folder retention
+│   └── renamer_engine.py        # Atomic batch renamer + swap-safe two-phase undo
 ├── gui/
-│   ├── __init__.py
-│   ├── theme.py            # Windows 11 Fluent dark mode QSS stylesheets & palette
-│   ├── components.py       # FluentCard, MetricGauge, StatusBadge, BannerAlert widgets
-│   ├── tab_queue.py        # New job creator, drag-drop input, parameter sliders, queue table
-│   ├── tab_active.py       # Active transcoding monitor, progress bar, live speed/FPS/ETA chips
-│   ├── tab_hardware.py     # Real-time hardware telemetry gauges & compute device list
-│   ├── tab_history.py      # Per-video & per-round history table, inspector, video launcher
-│   ├── tab_settings.py     # Concurrency limit, safety margin, binary paths, DB maintenance
-│   └── main_window.py      # Fluent sidebar navigation, recovery banner, telemetry poller
-├── tests/
-│   ├── test_audio.py
-│   ├── test_backend_e2e.py
-│   ├── test_forecaster.py
-│   ├── test_gui.py
-│   ├── test_hardware.py
-│   ├── test_recovery.py
-│   └── test_verifier.py
-├── main.py                 # Application bootloader with High-DPI & Windows App ID setup
-├── run_app.bat             # 1-click Windows desktop launcher
-└── README.md
+│   ├── main_window.py           # Welcome switcher & multi-app host window
+│   ├── welcome_screen.py        # 3-app launcher cards, About/Docs & Source Code portal
+│   ├── about_dialog.py          # App details, quick guide & HTML docs links
+│   ├── theme.py                 # Fluent Dark & Light QSS palettes
+│   ├── components.py            # FluentCard, MetricGauge, StatusBadge, BannerAlert
+│   ├── tab_queue.py / tab_active.py / tab_hardware.py / tab_history.py / tab_settings.py
+│   ├── tab_mp4auto.py           # MP4Auto Processor workspace UI
+│   └── tab_renamer.py           # HyperBatch Renamer workspace UI
+├── linux/                       # .deb/.tar.gz packager & Linux dev setup
+├── macos/                       # .app/.dmg packager & macOS dev setup
+├── docs/USER_GUIDE.html         # Complete offline HTML documentation
+├── resources/                   # App icons (icon.ico, icon.png)
+├── tests/                       # 39 automated unit, E2E, GUI & cross-platform tests
+└── .github/workflows/           # CI builds for Ubuntu, macOS, Windows & GitHub Releases
 ```
+
+---
+
+## 👤 Developer
+
+Developed by **Chotu TPP** — https://github.com/tom123451989/Hyper-Video-Win
