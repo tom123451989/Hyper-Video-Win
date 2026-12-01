@@ -20,10 +20,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install FFmpeg, dpkg-deb & Qt6 XCB runtime libraries
+      - name: Install FFmpeg, dpkg-deb, binutils & Qt6 XCB runtime libraries
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y ffmpeg dpkg-dev libxcb-cursor0 libxcb-xinerama0 \
+          sudo apt-get install -y ffmpeg dpkg-dev binutils libxcb-cursor0 libxcb-xinerama0 \
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxkbcommon-x11-0 libegl1 libgl1 libdbus-1-3
 

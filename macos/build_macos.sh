@@ -14,16 +14,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "$ROOT_DIR"
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH}"
+export PATH="${PATH}:/opt/homebrew/bin:/usr/local/bin"
 ARCH="$(uname -m)"
+PYTHON_BIN="${PYTHON:-$(command -v python || command -v python3)}"
 
 echo "============================================================"
 echo "  Building ${APP_NAME} v${VERSION} macOS .app & .dmg (${ARCH})"
+echo "  Using Python: ${PYTHON_BIN}"
 echo "============================================================"
 
-rm -rf build dist macos/stage macos/AppIcon.icns
+rm -rf build dist "${ROOT_DIR}"/HyperSetTools_*.dmg
+mkdir -p build
 
-# 1. Convert PNG -> Apple AppIcon.icns
+# 1. Convert PNG -> Apple AppIcon.icns inside build/
 if [[ -f "${ROOT_DIR}/resources/icon.png" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
     ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"
     mkdir -p "$ICONSET_DIR"
@@ -36,14 +39,14 @@ if [[ -f "${ROOT_DIR}/resources/icon.png" ]] && command -v sips >/dev/null 2>&1 
     sips -z 256 256   "$SRC_PNG" --out "${ICONSET_DIR}/icon_128x128@2x.png" >/dev/null 2>&1 || true
     sips -z 256 256   "$SRC_PNG" --out "${ICONSET_DIR}/icon_256x256.png"    >/dev/null 2>&1 || true
     sips -z 512 512   "$SRC_PNG" --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null 2>&1 || true
-    iconutil -c icns "$ICONSET_DIR" -o "${ROOT_DIR}/macos/AppIcon.icns" || true
+    iconutil -c icns "$ICONSET_DIR" -o "${ROOT_DIR}/build/AppIcon.icns" || true
     rm -rf "$(dirname "$ICONSET_DIR")"
 fi
 
 # 2. Build standalone .app via PyInstaller
-python3 -m pip install --upgrade pip pyinstaller
-pip install -r requirements.txt
-pyinstaller --clean -y HyperVideoWin.spec
+"$PYTHON_BIN" -m pip install --upgrade pip pyinstaller
+"$PYTHON_BIN" -m pip install -r requirements.txt
+"$PYTHON_BIN" -m PyInstaller --clean -y HyperVideoWin.spec
 
 APP_BUNDLE="${ROOT_DIR}/dist/${APP_NAME}.app"
 if [[ ! -d "$APP_BUNDLE" ]]; then
@@ -101,7 +104,7 @@ if command -v codesign >/dev/null 2>&1; then
 fi
 
 # 4. Stage and create compressed .dmg disk image with Applications symlink
-DMG_STAGE="${ROOT_DIR}/macos/stage"
+DMG_STAGE="${ROOT_DIR}/build/macos_stage"
 mkdir -p "${DMG_STAGE}"
 cp -R "${APP_BUNDLE}" "${DMG_STAGE}/"
 ln -sf "/Applications" "${DMG_STAGE}/Applications"
@@ -124,11 +127,20 @@ EOF
 
 DMG_OUT="${ROOT_DIR}/HyperSetTools_${VERSION}_macOS_${ARCH}.dmg"
 rm -f "${DMG_OUT}"
-hdiutil create \
-    -volname "Hyper Set Tools ${VERSION}" \
-    -srcfolder "${DMG_STAGE}" \
-    -ov \
-    -format UDZO \
-    "${DMG_OUT}"
+for attempt in 1 2 3; do
+    if hdiutil create \
+        -volname "Hyper Set Tools ${VERSION}" \
+        -srcfolder "${DMG_STAGE}" \
+        -ov \
+        -format UDZO \
+        "${DMG_OUT}"; then
+        break
+    fi
+    sleep 3
+    if [[ "$attempt" -eq 3 ]]; then
+        echo "[ERROR] hdiutil create failed after 3 attempts."
+        exit 1
+    fi
+done
 
 echo "[OK] Built native macOS DMG installer: ${DMG_OUT}"

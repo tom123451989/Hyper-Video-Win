@@ -48,7 +48,9 @@ if sys.platform == 'win32':
     icon_file = 'resources/icon.ico' if os.path.exists('resources/icon.ico') else None
 elif sys.platform == 'darwin':
     app_name = 'HyperSetTools'
-    if os.path.exists('macos/AppIcon.icns'):
+    if os.path.exists('build/AppIcon.icns'):
+        icon_file = 'build/AppIcon.icns'
+    elif os.path.exists('macos/AppIcon.icns'):
         icon_file = 'macos/AppIcon.icns'
     elif os.path.exists('resources/icon.png'):
         icon_file = 'resources/icon.png'

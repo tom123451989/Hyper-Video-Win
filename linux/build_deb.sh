@@ -24,13 +24,15 @@ echo "============================================================"
 echo "  Building ${APP_NAME} v${VERSION} (${ARCH}) .deb & .tar.gz"
 echo "============================================================"
 
-# 1. Clean previous artifacts
-rm -rf build dist linux/pkg_root linux/tar_stage
+# 1. Clean previous artifacts (stage inside build/ so linux/ never copies into itself)
+rm -rf build dist "${ROOT_DIR}"/HyperSetTools_*.deb "${ROOT_DIR}"/HyperSetTools_*.tar.gz
+
+PYTHON_BIN="${PYTHON:-$(command -v python || command -v python3)}"
 
 # 2. Build standalone binary with PyInstaller
-python3 -m pip install --upgrade pip pyinstaller
-pip install -r requirements.txt
-pyinstaller --clean -y HyperVideoWin.spec
+"$PYTHON_BIN" -m pip install --upgrade pip pyinstaller
+"$PYTHON_BIN" -m pip install -r requirements.txt
+"$PYTHON_BIN" -m PyInstaller --clean -y HyperVideoWin.spec
 
 BIN_PATH="${ROOT_DIR}/dist/HyperSetTools"
 if [[ ! -f "$BIN_PATH" ]]; then
@@ -39,8 +41,8 @@ if [[ ! -f "$BIN_PATH" ]]; then
 fi
 chmod 755 "$BIN_PATH"
 
-# 3. Stage .deb package layout
-PKG_ROOT="${ROOT_DIR}/linux/pkg_root"
+# 3. Stage .deb package layout inside build/deb_pkg_root
+PKG_ROOT="${ROOT_DIR}/build/deb_pkg_root"
 mkdir -p \
     "${PKG_ROOT}/DEBIAN" \
     "${PKG_ROOT}/opt/HyperSetTools/source" \
@@ -138,12 +140,12 @@ dpkg-deb --root-owner-group --build "${PKG_ROOT}" "${DEB_OUT}"
 echo "[OK] Built native Ubuntu/Debian package: ${DEB_OUT}"
 
 # 4. Also create Portable Tarball for Fedora, Arch, openSUSE, Ubuntu
-TAR_STAGE="${ROOT_DIR}/linux/tar_stage/HyperSetTools-${VERSION}-Linux-${ARCH}"
+TAR_STAGE="${ROOT_DIR}/build/tar_stage/HyperSetTools-${VERSION}-Linux-${ARCH}"
 mkdir -p "${TAR_STAGE}"
 cp -a "${PKG_ROOT}/opt/HyperSetTools/." "${TAR_STAGE}/"
 cp "${ROOT_DIR}/install_linux.sh" "${TAR_STAGE}/"
 chmod +x "${TAR_STAGE}/install_linux.sh" "${TAR_STAGE}/HyperSetTools"
 
 TAR_OUT="${ROOT_DIR}/HyperSetTools_${VERSION}_linux_${ARCH}.tar.gz"
-tar -C "${ROOT_DIR}/linux/tar_stage" -czf "${TAR_OUT}" "HyperSetTools-${VERSION}-Linux-${ARCH}"
+tar -C "${ROOT_DIR}/build/tar_stage" -czf "${TAR_OUT}" "HyperSetTools-${VERSION}-Linux-${ARCH}"
 echo "[OK] Built portable Linux tarball: ${TAR_OUT}"
