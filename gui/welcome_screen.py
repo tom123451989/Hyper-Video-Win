@@ -219,7 +219,7 @@ class WelcomeScreen(QWidget):
         hero_box = QVBoxLayout()
         hero_box.setSpacing(10)
 
-        lbl_hero = QLabel("Choose Your Video Processing Workspace")
+        lbl_hero = QLabel("Choose Your Application Workspace")
         lbl_hero.setObjectName("WelcomeHeroTitle")
         lbl_hero.setAlignment(Qt.AlignCenter)
         lbl_hero.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -239,17 +239,17 @@ class WelcomeScreen(QWidget):
         root.addLayout(hero_box)
         root.addSpacing(12)
 
-        # Two Side-by-Side Workspace Cards
+        # Three Side-by-Side Workspace Cards
         cards_row = QHBoxLayout()
-        cards_row.setSpacing(24)
-        cards_row.setContentsMargins(20, 0, 20, 0)
+        cards_row.setSpacing(18)
+        cards_row.setContentsMargins(12, 0, 12, 0)
 
         # --- Card 1: HyperVideo Win ---
         self.card_hypervideo = ClickableAppCard()
-        self.card_hypervideo.setMinimumWidth(360)
-        self.card_hypervideo.setMaximumWidth(540)
+        self.card_hypervideo.setMinimumWidth(280)
+        self.card_hypervideo.setMaximumWidth(400)
         c1_layout = QVBoxLayout(self.card_hypervideo)
-        c1_layout.setSpacing(12)
+        c1_layout.setSpacing(10)
 
         lbl_c1_tag = QLabel("⚡  MULTI-ROUND SPEED & CONCAT")
         lbl_c1_tag.setObjectName("WelcomeCardTag")
@@ -287,10 +287,10 @@ class WelcomeScreen(QWidget):
 
         # --- Card 2: MP4Auto Processor ---
         self.card_mp4auto = ClickableAppCard()
-        self.card_mp4auto.setMinimumWidth(360)
-        self.card_mp4auto.setMaximumWidth(540)
+        self.card_mp4auto.setMinimumWidth(280)
+        self.card_mp4auto.setMaximumWidth(400)
         c2_layout = QVBoxLayout(self.card_mp4auto)
-        c2_layout.setSpacing(12)
+        c2_layout.setSpacing(10)
 
         lbl_c2_tag = QLabel("🎬  CUMULATIVE PREFIX MP4 MERGER")
         lbl_c2_tag.setObjectName("WelcomeCardTag")
@@ -307,7 +307,7 @@ class WelcomeScreen(QWidget):
             "clips into an exact target duration with summed suffix naming.\n\n"
             "• Scan any local or synced Google Drive folder by filename prefix (e.g. SSH)\n"
             "• Cumulative cycles: merges originals + earlier outputs (SSH1+SSH2 → SSH3)\n"
-            "• Automatic speed calculation to hit target duration (sec, MM:SS, HH:MM:SS)\n"
+            "• Auto-Keep Latest MP4s retention (1–1000) to prune older clips\n"
             "• Hardware GPU (NVENC/AMF/QSV) & all-core CPU encoding + True-Peak limiter"
         )
         lbl_c2_desc.setObjectName("WelcomeCardDesc")
@@ -326,12 +326,53 @@ class WelcomeScreen(QWidget):
         self.card_mp4auto.clicked.connect(lambda: self.app_selected.emit("mp4auto"))
         cards_row.addWidget(self.card_mp4auto)
 
+        # --- Card 3: HyperBatch Renamer ---
+        self.card_renamer = ClickableAppCard()
+        self.card_renamer.setMinimumWidth(280)
+        self.card_renamer.setMaximumWidth(400)
+        c3_layout = QVBoxLayout(self.card_renamer)
+        c3_layout.setSpacing(10)
+
+        lbl_c3_tag = QLabel("📝  SAFE BULK FILE RENAMER")
+        lbl_c3_tag.setObjectName("WelcomeCardTag")
+        lbl_c3_tag.setStyleSheet("background: transparent; border: none;")
+        c3_layout.addWidget(lbl_c3_tag)
+
+        lbl_c3_title = QLabel("HyperBatch Renamer")
+        lbl_c3_title.setObjectName("WelcomeCardTitle")
+        lbl_c3_title.setStyleSheet("background: transparent; border: none;")
+        c3_layout.addWidget(lbl_c3_title)
+
+        lbl_c3_desc = QLabel(
+            "Safe batch file renaming utility with live table preview, conflict prevention, "
+            "and instant multi-level undo support.\n\n"
+            "• Sequential numbering (prefix, suffix, start, step, zero-padding 1–20)\n"
+            "• Custom Templates ({prefix} {suffix} {number} {name} {ext}) & subfolder scan\n"
+            "• Two-phase atomic renaming prevents collisions & handles swap cycles safely\n"
+            "• Persistent Undo History across sessions & 1-click CSV preview export"
+        )
+        lbl_c3_desc.setObjectName("WelcomeCardDesc")
+        lbl_c3_desc.setWordWrap(True)
+        lbl_c3_desc.setStyleSheet("background: transparent; border: none;")
+        c3_layout.addWidget(lbl_c3_desc, 1)
+
+        c3_layout.addSpacing(8)
+        self.btn_open_renamer = QPushButton("Open HyperBatch Renamer  →")
+        self.btn_open_renamer.setObjectName("PrimaryBtn")
+        self.btn_open_renamer.setMinimumHeight(40)
+        self.btn_open_renamer.setCursor(Qt.PointingHandCursor)
+        self.btn_open_renamer.clicked.connect(lambda: self.app_selected.emit("renamer"))
+        c3_layout.addWidget(self.btn_open_renamer)
+
+        self.card_renamer.clicked.connect(lambda: self.app_selected.emit("renamer"))
+        cards_row.addWidget(self.card_renamer)
+
         root.addLayout(cards_row)
         root.addStretch(2)
 
         # Subtle footer note
         lbl_footer = QLabel(
-            "Hyper Set Tools v2.0 • Developed by Chotu TPP • Both workspaces share FFmpeg hardware acceleration & Dark/Light themes."
+            "Hyper Set Tools v2.0 • Developed by Chotu TPP • All 3 workspaces share unified database retention & Dark/Light themes."
         )
         lbl_footer.setObjectName("WelcomeHeroSub")
         lbl_footer.setAlignment(Qt.AlignCenter)

@@ -1,0 +1,105 @@
+import os
+import json
+import tempfile
+import pytest
+
+from core.database import JobDatabase
+from core.renamer_engine import RenamerEngine
+
+
+def test_renamer_sequential_and_template_preview():
+    temp_dir = tempfile.mkdtemp()
+    f1 = os.path.join(temp_dir, "b_clip.mp4")
+    f2 = os.path.join(temp_dir, "a_clip.mp4")
+    for p in (f1, f2):
+        with open(p, "wb") as f:
+            f.write(b"123")
+
+    rows = RenamerEngine.build_preview(
+        files=[f1, f2],
+        mode="Sequential",
+        prefix="CLIP_",
+        suffix="_HD",
+        start_num=10,
+        step_num=5,
+        digits=3,
+        sort_mode="Name (A-Z)",
+    )
+    assert len(rows) == 2
+    assert rows[0].old_name == "a_clip.mp4"
+    assert rows[0].new_name == "CLIP_010_HD.mp4"
+    assert rows[0].status == "Ready"
+    assert rows[1].old_name == "b_clip.mp4"
+    assert rows[1].new_name == "CLIP_015_HD.mp4"
+
+    # Custom template test
+    tpl_rows = RenamerEngine.build_preview(
+        files=[f2],
+        mode="Custom Template",
+        prefix="NEW_",
+        suffix="",
+        start_num=1,
+        step_num=1,
+        digits=2,
+        template="{prefix}{name}_{number}_{ext}",
+    )
+    assert tpl_rows[0].new_name == "NEW_a_clip_01_mp4.mp4"
+
+
+def test_renamer_conflict_detection_and_two_phase_swap_undo():
+    temp_dir = tempfile.mkdtemp()
+    fa = os.path.join(temp_dir, "A.txt")
+    fb = os.path.join(temp_dir, "B.txt")
+    fc = os.path.join(temp_dir, "EXTERNAL.txt")
+    with open(fa, "w") as f:
+        f.write("content_A")
+    with open(fb, "w") as f:
+        f.write("content_B")
+    with open(fc, "w") as f:
+        f.write("content_EXT")
+
+    # 1. Swap cycle: A.txt -> B.txt and B.txt -> A.txt cleanly!
+    completed = RenamerEngine.execute_rename([(fa, fb), (fb, fa)])
+    assert len(completed) == 2
+    assert open(fa).read() == "content_B"
+    assert open(fb).read() == "content_A"
+
+    # 2. Undo swap cleanly restores original contents!
+    RenamerEngine.execute_undo(completed)
+    assert open(fa).read() == "content_A"
+    assert open(fb).read() == "content_B"
+
+    # 3. External collision raises FileExistsError
+    with pytest.raises(FileExistsError):
+        RenamerEngine.execute_rename([(fa, fc)])
+
+    # 4. Duplicate target collision marks CONFLICT in preview and raises ValueError on execute
+    dup_rows = RenamerEngine.build_preview(
+        files=[fa, fb],
+        mode="Custom Template",
+        template="SAME",
+    )
+    assert all(r.status == "CONFLICT" for r in dup_rows)
+    with pytest.raises(ValueError):
+        RenamerEngine.execute_rename([(r.old_path, r.new_path) for r in dup_rows])
+
+
+def test_renamer_db_history_and_csv_export():
+    temp_dir = tempfile.mkdtemp()
+    db = JobDatabase(os.path.join(temp_dir, "renamer.db"))
+    history = [{"timestamp": "2026-12-01T12:00:00", "pairs": [["a.mp4", "b.mp4"]]}]
+    RenamerEngine.save_history(history, db=db)
+
+    loaded = RenamerEngine.load_history(db=db)
+    assert loaded == history
+
+    csv_path = os.path.join(temp_dir, "preview.csv")
+    rows = [
+        type("R", (), {"old_path": "old.mp4", "new_path": "new.mp4"})()
+    ]
+    RenamerEngine.export_csv(rows, csv_path)
+    assert os.path.isfile(csv_path)
+    content = open(csv_path, encoding="utf-8-sig").read()
+    assert "Current Path,New Path" in content
+    assert "old.mp4,new.mp4" in content
+    db.close()

@@ -395,5 +395,35 @@ def test_welcome_screen_and_mp4auto_switcher(qapp):
     assert win2.mp4auto_workspace.target_edit.text() == "01:15"
     assert win2.mp4auto_workspace.chk_max_keep.isChecked()
     assert win2.mp4auto_workspace.spin_max_keep.value() == 250
+
+    # 10. Verify HyperBatch Renamer card & workspace integration + persistence
+    assert win2.renamer_workspace is not None
+    assert win2.renamer_workspace.btn_about is not None
+    win2.welcome_screen.btn_open_renamer.click()
+    qapp.processEvents()
+    assert win2.app_stack.currentIndex() == 3
+
+    ren_dir = tempfile.mkdtemp()
+    for name in ("z.txt", "a.txt"):
+        with open(os.path.join(ren_dir, name), "w") as f:
+            f.write(name)
+    win2.renamer_workspace.folder = ren_dir
+    win2.renamer_workspace.folder_edit.setText(ren_dir)
+    win2.renamer_workspace.edit_prefix.setText("HB_")
+    win2.renamer_workspace.reload_folder()
+    assert win2.renamer_workspace.table_preview.rowCount() == 2
+    assert win2.renamer_workspace.table_preview.item(0, 1).text() == "HB_0001.txt"
+
+    win2.renamer_workspace.btn_home.click()
+    qapp.processEvents()
+    assert win2.app_stack.currentIndex() == 0
+
+    win2.renamer_workspace._save_settings()
     win2.db.close()
     win2.close()
+
+    win3 = MainWindow(db_path=db_path)
+    assert win3.renamer_workspace.edit_prefix.text() == "HB_"
+    assert win3.renamer_workspace.folder == ren_dir
+    win3.db.close()
+    win3.close()

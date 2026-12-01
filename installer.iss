@@ -90,17 +90,18 @@ begin
   DataChoicePage := CreateInputOptionPage(
     wpSelectDir,
     'User Data & Database Configuration (All Apps)',
-    'Choose whether to keep or reset saved user data across HyperVideo Win & MP4Auto Processor.',
-    'Hyper Set Tools stores all user data across both apps (HyperVideo Win job queues,' + #13#10 +
-    'round history, crash recovery checkpoints, MP4Auto Processor folders/prefixes/limits,' + #13#10 +
-    'and hardware/theme preferences) in your unified profile database (hyper_video.db).' + #13#10#13#10 +
-    'Note: Python 3.13, PySide6, Qt6, FFmpeg, and FFprobe are bundled offline inside this installer.' + #13#10#13#10 +
+    'Choose whether to keep or reset saved user data across all 3 apps.',
+    'Hyper Set Tools stores all user data across HyperVideo Win, MP4Auto Processor,' + #13#10 +
+    'and HyperBatch Renamer (job queues, round history, MP4Auto prefixes/limits,' + #13#10 +
+    'HyperBatch Renamer undo history & templates, and theme/hardware settings)' + #13#10 +
+    'in your unified profile database (hyper_video.db).' + #13#10#13#10 +
+    'Note: Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, and source code are bundled offline.' + #13#10#13#10 +
     'Please choose your preferred installation mode:',
     True, False
   );
 
   DataChoicePage.Add('Keep existing user data & database across all apps (Recommended)' + #13#10 +
-                     '   Preserves all HyperVideo Win history, MP4Auto settings, and app preferences.');
+                     '   Preserves all HyperVideo Win history, MP4Auto settings, HyperBatch undo history, and preferences.');
   DataChoicePage.Add('Fresh start (Delete existing user database)' + #13#10 +
                      '   Cleans previous database files for a completely fresh start across all apps.');
 
@@ -233,7 +234,7 @@ begin
     DbFile := DbDir + '\hyper_video.db';
     if (not UninstallSilent()) and FileExists(DbFile) then
     begin
-      if MsgBox('Do you also want to delete all saved user data (HyperVideo Win history & MP4Auto settings in hyper_video.db)?' + #13#10 +
+      if MsgBox('Do you also want to delete all saved user data (HyperVideo Win, MP4Auto, & HyperBatch Renamer in hyper_video.db)?' + #13#10 +
                 'Select "Yes" to remove all user data across all apps, or "No" to keep it for future reinstalls.',
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       begin

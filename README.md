@@ -6,10 +6,11 @@ A high-performance Windows 11 desktop application for recursive multi-round vide
 
 ## ✨ Features & Capabilities
 
-- **Welcome Screen & Dual-App Suite**:
+- **Welcome Screen & Tri-App Suite (Hyper Set Tools by Chotu TPP)**:
   - **HyperVideo Win**: Recursive multi-round speed-up, stream-copy concatenation, batch queue, SQLite history & crash recovery.
-  - **MP4Auto Processor**: Native Windows 11 Fluent UI port of cumulative prefix MP4 merging (`SSH1 + SSH2 -> SSH3`), folder scanning, exact target duration matching (`sec`, `MM:SS`, `HH:MM:SS`), and multi-GPU / multi-core CPU encoding.
-  - **Switch App / Home** button in both workspaces to switch tools at any time.
+  - **MP4Auto Processor**: Native Windows 11 Fluent UI port of cumulative prefix MP4 merging (`SSH1 + SSH2 -> SSH3`), folder scanning, exact target duration matching (`sec`, `MM:SS`, `HH:MM:SS`), folder retention (`1–1000`), and multi-GPU / multi-core CPU encoding.
+  - **HyperBatch Renamer**: Native Windows 11 Fluent UI port of safe bulk file renaming with live preview, conflict detection, custom templates, two-phase swap-safe renaming, persistent undo history, and CSV export.
+  - **Switch App / Home**, **About & Docs**, and **Source Code** access directly from the suite.
 
 - **Modern Windows 11 Fluent GUI**:
   - Dark Mode & Light Mode with seamless 1-click live toggle.

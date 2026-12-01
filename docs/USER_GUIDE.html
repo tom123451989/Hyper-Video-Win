@@ -152,21 +152,23 @@
       <a href="#overview">1. Overview &amp; Welcome Screen</a>
       <a href="#hypervideo">2. HyperVideo Win Guide</a>
       <a href="#mp4auto">3. MP4Auto Processor Guide</a>
-      <a href="#hardware">4. GPU &amp; Audio Engine</a>
-      <a href="#troubleshooting">5. Troubleshooting &amp; Backup</a>
+      <a href="#renamer">4. HyperBatch Renamer Guide</a>
+      <a href="#hardware">5. GPU &amp; Audio Engine</a>
+      <a href="#troubleshooting">6. Troubleshooting &amp; Backup</a>
     </nav>
 
     <section id="overview">
       <h2>1. Overview &amp; Welcome Screen</h2>
       <p>
-        <strong>Hyper Set Tools</strong> combines two specialized high-speed FFmpeg video automation tools inside a single Windows 11 desktop suite created by <strong>Chotu TPP</strong>:
+        <strong>Hyper Set Tools</strong> combines three specialized Windows 11 media &amp; file automation apps inside one suite created by <strong>Chotu TPP</strong>:
       </p>
       <ul>
-        <li><strong>HyperVideo Win</strong>: Designed for recursive multi-round video speed-up (up to 1 Trillion &times;), lossless stream-copy joining, concurrent batch queues, crash recovery, and detailed round history analytics.</li>
-        <li><strong>MP4Auto Processor</strong>: Designed for folder-wide cumulative MP4 merging based on filename prefixes (e.g., <code>SSH1.mp4</code>, <code>SSH2.mp4</code> &rarr; <code>SSH3.mp4</code>), hitting an exact target duration automatically with optional folder retention limits.</li>
+        <li><strong>HyperVideo Win</strong>: Recursive multi-round video speed-up (up to 1 Trillion &times;), lossless stream-copy joining, concurrent batch queues, crash recovery, and detailed round history analytics.</li>
+        <li><strong>MP4Auto Processor</strong>: Folder-wide cumulative MP4 merging based on filename prefixes (e.g., <code>SSH1.mp4</code>, <code>SSH2.mp4</code> &rarr; <code>SSH3.mp4</code>), hitting an exact target duration automatically with optional folder retention limits (1–1000).</li>
+        <li><strong>HyperBatch Renamer</strong>: Safe bulk file renaming utility with live preview table, conflict detection, custom templates, two-phase swap-safe renaming, persistent undo history, and CSV export.</li>
       </ul>
       <div class="callout">
-        <strong>Switching Workspaces Anytime:</strong> Both apps feature a <strong>🏠 Switch App / Home</strong> button at the top of the sidebar and a <strong>☀️ Light Mode / 🌙 Dark Mode</strong> toggle that syncs across the entire suite.
+        <strong>Switching Workspaces &amp; Source Access Anytime:</strong> All three apps share a <strong>🏠 Switch App / Home</strong> button at the top of the sidebar, a <strong>☀️ Light Mode / 🌙 Dark Mode</strong> toggle, and a unified database. On the Welcome Screen, click <strong>💻 Source Code</strong> to access the bundled source code for development.
       </div>
     </section>
 
@@ -231,8 +233,27 @@ Cycle 2 merges [SSH1, SSH2, SSH3]   -> Output = SSH(1+2+3) = SSH6.mp4 (target du
       </div>
     </section>
 
+    <section id="renamer">
+      <h2>4. How to Use HyperBatch Renamer</h2>
+      <p>
+        <strong>HyperBatch Renamer</strong> lets you safely rename hundreds or thousands of files in a single pass with live preview, collision blocking, and two-phase temporary file renaming (which even handles filename swap cycles like <code>A &rarr; B</code> and <code>B &rarr; A</code> without data loss).
+      </p>
+      <ol>
+        <li>Open <strong>HyperBatch Renamer</strong> from the Welcome Screen.</li>
+        <li><strong>Choose Source:</strong> Click <em>Choose Folder...</em> or <em>Add Files...</em> (optionally check <em>Include subfolders</em>).</li>
+        <li><strong>Configure Naming Mode:</strong>
+          <ul>
+            <li><strong>Sequential Mode:</strong> Generates <code>{prefix}{number}{suffix}</code> with customizable Start Number, Step, and Zero-Padding Digits (1–20).</li>
+            <li><strong>Custom Template Mode:</strong> Uses placeholders <code>{prefix}</code>, <code>{suffix}</code>, <code>{number}</code>, <code>{name}</code> (original stem), and <code>{ext}</code>.</li>
+          </ul>
+        </li>
+        <li><strong>Preview &amp; Execute:</strong> Choose Sort Order, review the live preview table (green <code>Ready</code>, red <code>CONFLICT</code>, gray <code>UNCHANGED</code>), and click <strong>✅ RENAME FILES</strong>.</li>
+        <li><strong>Undo &amp; CSV Export:</strong> Click <strong>↩️ Undo Last Rename</strong> anytime to restore original filenames cleanly (undo history persists in your unified database), or export the preview plan to Excel-friendly CSV.</li>
+      </ol>
+    </section>
+
     <section id="hardware">
-      <h2>4. Hardware Acceleration &amp; Audio Engine</h2>
+      <h2>5. Hardware Acceleration &amp; Audio Engine</h2>
       <ul>
         <li><strong>NVIDIA NVENC:</strong> Supports <code>h264_nvenc</code>, <code>hevc_nvenc</code>, and <code>av1_nvenc</code> with multi-GPU load balancing.</li>
         <li><strong>AMD AMF:</strong> Probes and targets <code>h264_amf</code>, <code>hevc_amf</code>, and <code>av1_amf</code> on Radeon GPUs.</li>

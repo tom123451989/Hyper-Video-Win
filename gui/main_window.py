@@ -25,6 +25,7 @@ from gui.tab_history import TabHistory
 from gui.tab_settings import TabSettings
 from gui.welcome_screen import WelcomeScreen
 from gui.tab_mp4auto import MP4AutoWorkspace
+from gui.tab_renamer import RenamerWorkspace
 from gui.about_dialog import AboutDialog
 
 class SchedulerBridge(QObject):
@@ -86,6 +87,13 @@ class MainWindow(QMainWindow):
         self.mp4auto_workspace.theme_toggle_requested.connect(self._toggle_theme)
         self.mp4auto_workspace.about_requested.connect(lambda: self.show_about_dialog("MP4Auto Processor"))
         self.app_stack.addWidget(self.mp4auto_workspace)
+
+        # Page 3: HyperBatch Renamer Workspace
+        self.renamer_workspace = RenamerWorkspace(db=self.db)
+        self.renamer_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
+        self.renamer_workspace.theme_toggle_requested.connect(self._toggle_theme)
+        self.renamer_workspace.about_requested.connect(lambda: self.show_about_dialog("HyperBatch Renamer"))
+        self.app_stack.addWidget(self.renamer_workspace)
 
         # Always show Welcome Screen on startup
         self.app_stack.setCurrentIndex(0)
@@ -311,6 +319,8 @@ class MainWindow(QMainWindow):
             self.welcome_screen.update_theme_ui(self.current_theme)
         if hasattr(self, "mp4auto_workspace"):
             self.mp4auto_workspace.update_theme_ui(self.current_theme)
+        if hasattr(self, "renamer_workspace"):
+            self.renamer_workspace.update_theme_ui(self.current_theme)
         if hasattr(self, "tab_queue"):
             self.tab_queue.refresh_queue()
             self.tab_queue._update_forecast()
@@ -337,6 +347,8 @@ class MainWindow(QMainWindow):
             self.app_stack.setCurrentIndex(1)
         elif key == "mp4auto":
             self.app_stack.setCurrentIndex(2)
+        elif key == "renamer":
+            self.app_stack.setCurrentIndex(3)
 
     def _navigate_to(self, index: int) -> None:
         if hasattr(self, "app_stack"):
@@ -519,6 +531,8 @@ class MainWindow(QMainWindow):
                 )
                 if ctrl:
                     ctrl.kill()
+            if hasattr(self, "renamer_workspace"):
+                self.renamer_workspace._save_settings()
             if hasattr(self, "scheduler"):
                 self.scheduler.shutdown()
             if hasattr(self, "db"):

@@ -71,7 +71,7 @@ class AboutDialog(QDialog):
         info_col.addWidget(lbl_dev)
 
         lbl_apps = QLabel(
-            f"Active Workspace: {self.active_app}  |  Includes: HyperVideo Win & MP4Auto Processor"
+            f"Active Workspace: {self.active_app}  |  Includes: HyperVideo Win, MP4Auto Processor & HyperBatch Renamer"
         )
         lbl_apps.setObjectName("CardSub")
         info_col.addWidget(lbl_apps)
@@ -155,6 +155,14 @@ class AboutDialog(QDialog):
             <li><b>Step 5:</b> Click <b>START CUMULATIVE PROCESSING</b> — each cycle outputs <code>Prefix + Sum(Suffixes).mp4</code> and feeds it into the next cycle.</li>
           </ul>
 
+          <h3 style="color: #3aa0ff;">📝 3. HyperBatch Renamer (Safe Bulk File Renamer)</h3>
+          <ul>
+            <li><b>Step 1:</b> Click <b>Choose Folder...</b> or <b>Add Files...</b> (optionally check <i>Include subfolders</i>).</li>
+            <li><b>Step 2:</b> Pick <i>Sequential</i> or <i>Custom Template</i> (<code>{prefix} {suffix} {number} {name} {ext}</code>), start/step/padding, and sort order.</li>
+            <li><b>Step 3:</b> Inspect the live Preview Table (highlights <code>Ready</code>, <code>UNCHANGED</code>, or <code>CONFLICT</code>), then click <b>RENAME FILES</b>.</li>
+            <li><b>Step 4:</b> Click <b>Undo Last Rename</b> anytime to safely restore original filenames (history saved across sessions), or export a CSV plan.</li>
+          </ul>
+
           <p style="margin-top: 10px;">
             👉 Click <b>"Open Complete Offline User Guide"</b> below for detailed formulas, screenshots workflow, and troubleshooting!
           </p>
@@ -179,7 +187,7 @@ class AboutDialog(QDialog):
             <li><b>Suite Name:</b> Hyper Set Tools</li>
             <li><b>Version:</b> 2.0.0 Production Edition</li>
             <li><b>Developer:</b> Chotu TPP</li>
-            <li><b>Included Modules:</b> HyperVideo Win &amp; MP4Auto Processor</li>
+            <li><b>Included Modules:</b> HyperVideo Win, MP4Auto Processor &amp; HyperBatch Renamer</li>
             <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Fluent UI)</li>
           </ul>
 
