@@ -23,6 +23,9 @@ from gui.tab_active import TabActive
 from gui.tab_hardware import TabHardware
 from gui.tab_history import TabHistory
 from gui.tab_settings import TabSettings
+from gui.welcome_screen import WelcomeScreen
+from gui.tab_mp4auto import MP4AutoWorkspace
+from gui.about_dialog import AboutDialog
 
 class SchedulerBridge(QObject):
     """Thread-safe Qt signal bridge to marshal callbacks from background workers to the GUI thread."""
@@ -35,28 +38,57 @@ class SchedulerBridge(QObject):
 class MainWindow(QMainWindow):
     def __init__(self, db_path: Optional[str] = None):
         super().__init__()
-        self.setWindowTitle("Hyper Video Win - Production Edition")
+        self.setWindowTitle("Hyper Set Tools - Production Edition")
         self.resize(1180, 780)
         self.setMinimumSize(960, 640)
 
         # Initialize core managers
         self.db = JobDatabase(db_path)
-        self.hardware_mgr = HardwareManager()
-        self.video_engine = VideoEngine()
+        saved_ff = (self.db.get_setting("ffmpeg_path", "") or "").strip() or None
+        saved_fp = (self.db.get_setting("ffprobe_path", "") or "").strip() or None
+        self.hardware_mgr = HardwareManager(ffmpeg_bin=saved_ff)
+        self.video_engine = VideoEngine(ffmpeg_bin=saved_ff, ffprobe_bin=saved_fp)
         concurrency = int(self.db.get_setting("max_concurrent_jobs", "2") or "2")
         self.scheduler = JobScheduler(self.db, self.hardware_mgr, self.video_engine, max_concurrent_jobs=concurrency)
 
         self.current_theme = (self.db.get_setting("theme", "dark") or "dark").lower()
 
-        # Build UI layout
+        # Build UI layout with App Switcher Stack (0: Welcome, 1: HyperVideo Win, 2: MP4Auto)
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
-        self.root_layout = QHBoxLayout(central_widget)
+        outer_layout = QVBoxLayout(central_widget)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        self.app_stack = QStackedWidget()
+        outer_layout.addWidget(self.app_stack)
+
+        # Page 0: Welcome Screen
+        self.welcome_screen = WelcomeScreen(self.hardware_mgr)
+        self.welcome_screen.app_selected.connect(self.switch_app)
+        self.welcome_screen.theme_toggle_requested.connect(self._toggle_theme)
+        self.welcome_screen.about_requested.connect(lambda: self.show_about_dialog("Hyper Set Tools"))
+        self.app_stack.addWidget(self.welcome_screen)
+
+        # Page 1: HyperVideo Win Workspace
+        self.hypervideo_container = QWidget()
+        self.root_layout = QHBoxLayout(self.hypervideo_container)
         self.root_layout.setContentsMargins(0, 0, 0, 0)
         self.root_layout.setSpacing(0)
 
         self._build_sidebar()
         self._build_content_area()
+        self.app_stack.addWidget(self.hypervideo_container)
+
+        # Page 2: MP4Auto Processor Workspace
+        self.mp4auto_workspace = MP4AutoWorkspace(self.hardware_mgr)
+        self.mp4auto_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
+        self.mp4auto_workspace.theme_toggle_requested.connect(self._toggle_theme)
+        self.mp4auto_workspace.about_requested.connect(lambda: self.show_about_dialog("MP4Auto Processor"))
+        self.app_stack.addWidget(self.mp4auto_workspace)
+
+        # Always show Welcome Screen on startup
+        self.app_stack.setCurrentIndex(0)
 
         # Apply initial theme
         self.set_theme(self.current_theme)
@@ -81,9 +113,17 @@ class MainWindow(QMainWindow):
         s_layout.setContentsMargins(8, 14, 8, 14)
         s_layout.setSpacing(4)
 
+        # Switch App / Home Button
+        self.btn_home = QPushButton("🏠  Switch App / Home")
+        self.btn_home.setObjectName("HomeSwitchBtn")
+        self.btn_home.setCursor(Qt.PointingHandCursor)
+        self.btn_home.setToolTip("Return to Welcome Screen to choose HyperVideo Win or MP4Auto Processor")
+        self.btn_home.clicked.connect(lambda: self.switch_app("welcome"))
+        s_layout.addWidget(self.btn_home)
+
         # Title / Branding with Icon
         brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(12, 10, 12, 4)
+        brand_row.setContentsMargins(12, 6, 12, 4)
         brand_row.setSpacing(10)
 
         # Locate icon
@@ -99,7 +139,7 @@ class MainWindow(QMainWindow):
 
         lbl_brand = QLabel("Hyper Video")
         lbl_brand.setObjectName("SidebarTitle")
-        lbl_brand.setStyleSheet("padding: 0px; font-size: 17px; font-weight: 700; color: #FFFFFF;")
+        lbl_brand.setStyleSheet("padding: 0px; font-size: 17px; font-weight: 700;")
         brand_row.addWidget(lbl_brand, 1)
         s_layout.addLayout(brand_row)
 
@@ -129,6 +169,13 @@ class MainWindow(QMainWindow):
 
         s_layout.addStretch()
 
+        # About & Docs button
+        self.btn_about = QPushButton("ℹ️  About & Docs")
+        self.btn_about.setObjectName("ThemeToggleBtn")
+        self.btn_about.setCursor(Qt.PointingHandCursor)
+        self.btn_about.clicked.connect(lambda: self.show_about_dialog("HyperVideo Win"))
+        s_layout.addWidget(self.btn_about)
+
         # Theme toggle button
         self.btn_theme_toggle = QPushButton("☀️ Light Mode")
         self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
@@ -153,8 +200,8 @@ class MainWindow(QMainWindow):
 
         s_layout.addWidget(lbl_hw_badge)
 
-        lbl_version = QLabel("v2.0 Production • Windows 11 Fluent")
-        lbl_version.setStyleSheet("color: #555555; font-size: 10px; padding-left: 12px; padding-bottom: 4px;")
+        lbl_version = QLabel("v2.0 • Hyper Set Tools • By Chotu TPP")
+        lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px;")
         s_layout.addWidget(lbl_version)
 
         self.root_layout.addWidget(sidebar)
@@ -207,6 +254,33 @@ class MainWindow(QMainWindow):
         self.tab_history.history_cleared.connect(self._on_history_cleared)
 
         self.tab_settings.theme_changed.connect(self.set_theme)
+        self.tab_settings.settings_saved.connect(self._apply_saved_settings)
+
+    def _apply_saved_settings(self) -> None:
+        """Apply updated settings dynamically across scheduler, engines, and UI."""
+        from core.process_utils import find_ffmpeg_binary
+        ff = (self.db.get_setting("ffmpeg_path", "") or "").strip() or find_ffmpeg_binary("ffmpeg")
+        fp = (self.db.get_setting("ffprobe_path", "") or "").strip() or find_ffmpeg_binary("ffprobe")
+        conc = int(self.db.get_setting("max_concurrent_jobs", "2") or "2")
+        def_out = (self.db.get_setting("default_output_dir", "") or "").strip()
+
+        self.video_engine.ffmpeg_bin = ff
+        self.video_engine.ffprobe_bin = fp
+        self.video_engine.verifier.ffmpeg_bin = ff
+        self.video_engine.verifier.ffprobe_bin = fp
+        self.hardware_mgr.ffmpeg_bin = ff
+        self.scheduler.set_max_concurrent_jobs(conc)
+
+        if hasattr(self, "mp4auto_workspace"):
+            self.mp4auto_workspace.engine.ffmpeg_bin = ff
+            self.mp4auto_workspace.engine.ffprobe_bin = fp
+            self.mp4auto_workspace.engine.video_engine.ffmpeg_bin = ff
+            self.mp4auto_workspace.engine.video_engine.ffprobe_bin = fp
+            self.mp4auto_workspace.engine.video_engine.verifier.ffmpeg_bin = ff
+            self.mp4auto_workspace.engine.video_engine.verifier.ffprobe_bin = fp
+
+        if def_out and os.path.isdir(def_out) and not self.tab_queue.output_edit.text().strip():
+            self.tab_queue.output_edit.setText(def_out)
 
     def _toggle_theme(self) -> None:
         new_theme = "light" if self.current_theme == "dark" else "dark"
@@ -233,6 +307,10 @@ class MainWindow(QMainWindow):
                 self.tab_settings.combo_theme.blockSignals(False)
 
         # Update badges and gauges
+        if hasattr(self, "welcome_screen"):
+            self.welcome_screen.update_theme_ui(self.current_theme)
+        if hasattr(self, "mp4auto_workspace"):
+            self.mp4auto_workspace.update_theme_ui(self.current_theme)
         if hasattr(self, "tab_queue"):
             self.tab_queue.refresh_queue()
             self.tab_queue._update_forecast()
@@ -246,7 +324,23 @@ class MainWindow(QMainWindow):
         if hasattr(self, "tab_history"):
             self.tab_history.refresh_history()
 
+    def show_about_dialog(self, active_app: str = "Hyper Set Tools") -> None:
+        dlg = AboutDialog(self.hardware_mgr, active_app=active_app, parent=self)
+        dlg.setStyleSheet(self.styleSheet())
+        dlg.exec()
+
+    def switch_app(self, app_key: str) -> None:
+        key = (app_key or "").lower()
+        if key in ("welcome", "home"):
+            self.app_stack.setCurrentIndex(0)
+        elif key == "hypervideo":
+            self.app_stack.setCurrentIndex(1)
+        elif key == "mp4auto":
+            self.app_stack.setCurrentIndex(2)
+
     def _navigate_to(self, index: int) -> None:
+        if hasattr(self, "app_stack"):
+            self.app_stack.setCurrentIndex(1)
         for idx, btn in enumerate(self.nav_buttons):
             btn.setChecked(idx == index)
         self.stack.setCurrentIndex(index)
@@ -408,3 +502,26 @@ class MainWindow(QMainWindow):
         self.scheduler.resume_job(job_id)
         self._navigate_to(1)
         self.tab_active.set_active_job(job_id)
+
+    def closeEvent(self, event) -> None:
+        try:
+            if hasattr(self, "telemetry_timer"):
+                self.telemetry_timer.stop()
+            if hasattr(self, "mp4auto_workspace"):
+                self.mp4auto_workspace._elapsed_timer.stop()
+                if self.mp4auto_workspace._cancel_event:
+                    self.mp4auto_workspace._cancel_event.set()
+                ctrl = (
+                    self.mp4auto_workspace._process_holder[0]
+                    if self.mp4auto_workspace._process_holder
+                    else None
+                )
+                if ctrl:
+                    ctrl.kill()
+            if hasattr(self, "scheduler"):
+                self.scheduler.shutdown()
+            if hasattr(self, "db"):
+                self.db.close()
+        except Exception:
+            pass
+        super().closeEvent(event)

@@ -1,9 +1,9 @@
-; Inno Setup 7 Script for Hyper Video Win - Production Edition
-; Windows 11 Fluent UI Video Speed-Up & Concat Suite
+; Inno Setup 7 Script for Hyper Set Tools - Production Edition
+; Windows 11 Fluent UI Suite (HyperVideo Win & MP4Auto Processor)
 
-#define MyAppName "Hyper Video Win"
+#define MyAppName "Hyper Set Tools"
 #define MyAppVersion "2.0.0"
-#define MyAppPublisher "Hyper Video Win"
+#define MyAppPublisher "Chotu TPP"
 #define MyAppExeName "HyperVideoWin.exe"
 #define MyAppAssocName MyAppName + " Video Project"
 #define MyAppAssocExt ".hvproj"
@@ -20,7 +20,7 @@ DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=installer
-OutputBaseFilename=HyperVideoWin_Setup_v{#MyAppVersion}
+OutputBaseFilename=HyperSetTools_Setup_v{#MyAppVersion}
 SetupIconFile=resources\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/ultra64
@@ -34,6 +34,7 @@ RestartApplications=no
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableDirPage=no
 DisableProgramGroupPage=no
+ChangesEnvironment=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -42,17 +43,21 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "startmenuicon"; Description: "Create a Start Menu shortcut"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "taskbaricon"; Description: "Create a Taskbar / Quick Launch shortcut"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "installffmpeg"; Description: "Check and automatically install FFmpeg (Required for video encoding if not detected)"; GroupDescription: "System Prerequisites:"; Flags: checkedonce
-Name: "installdev"; Description: "Install Python 3, PySide6, pytest, and psutil (Optional: for development & testing)"; GroupDescription: "System Prerequisites:"; Flags: unchecked
+Name: "addtopath"; Description: "Add Hyper Set Tools & bundled FFmpeg to User PATH (Recommended)"; GroupDescription: "System Integration:"; Flags: checkedonce
+Name: "installdev"; Description: "Also install standalone Python 3.13, PySide6, pytest, and psutil (Optional: for source development)"; GroupDescription: "System Integration:"; Flags: unchecked
 
 [Files]
 Source: "HyperVideoWin.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "vendor\ffmpeg\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "vendor\ffmpeg\ffprobe.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "resources\icon.ico"; DestDir: "{app}\resources"; Flags: ignoreversion
 Source: "resources\icon.png"; DestDir: "{app}\resources"; Flags: ignoreversion
+Source: "docs\USER_GUIDE.html"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "setup_environment.bat"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startmenuicon; IconFilename: "{app}\resources\icon.ico"
+Name: "{autoprograms}\{#MyAppName} User Guide"; Filename: "{app}\docs\USER_GUIDE.html"; Tasks: startmenuicon
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; IconFilename: "{app}\resources\icon.ico"
 Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: taskbaricon; IconFilename: "{app}\resources\icon.ico"
 
@@ -70,8 +75,9 @@ begin
     wpSelectDir,
     'Database & User Data Configuration',
     'Choose whether to keep or reset your video transcoding history database.',
-    'Hyper Video Win stores job queues, round history, crash recovery checkpoints,' + #13#10 +
+    'Hyper Set Tools stores job queues, round history, crash recovery checkpoints,' + #13#10 +
     'and hardware settings in your user profile database (hyper_video.db).' + #13#10#13#10 +
+    'Note: Python 3.13, PySide6, Qt6, FFmpeg, and FFprobe are bundled offline inside this installer.' + #13#10#13#10 +
     'Please choose your preferred installation mode:',
     True, False
   );
@@ -128,38 +134,21 @@ begin
   if FileExists(DbFile + '-shm') then DeleteFile(DbFile + '-shm');
 end;
 
-// 4. Automated Prerequisites Check and Installation
-procedure InstallFFmpegPrerequisite;
+// 4. Add App/FFmpeg Folder to User PATH safely and install optional Dev Tools
+procedure AddAppDirToUserPath;
 var
-  ResultCode: Integer;
-  PsCmd: String;
+  Paths, AppDir: String;
 begin
-  // Check if ffmpeg is already available in PATH
-  if Exec('cmd.exe', '/c ffmpeg -version', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+  AppDir := ExpandConstant('{app}');
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Paths) then
+    Paths := '';
+  if Pos(Lowercase(AppDir), Lowercase(Paths)) = 0 then
   begin
-    Exit;
+    if (Paths <> '') and (Paths[Length(Paths)] <> ';') then
+      Paths := Paths + ';';
+    Paths := Paths + AppDir;
+    RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Paths);
   end;
-
-  // Check if already in standard winget link path or app path
-  if FileExists(ExpandConstant('{localappdata}\Microsoft\WinGet\Links\ffmpeg.exe')) or
-     FileExists(ExpandConstant('{app}\ffmpeg.exe')) then
-  begin
-    Exit;
-  end;
-
-  // Execute silent winget install with powershell fallback
-  PsCmd := '-NoProfile -ExecutionPolicy Bypass -Command ' +
-           '"try { & winget install Gyan.FFmpeg --accept-package-agreements --accept-source-agreements --silent } ' +
-           'catch { ' +
-           '$u = ''https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip''; ' +
-           '$z = Join-Path $env:TEMP ''ffmpeg_setup.zip''; ' +
-           'Invoke-WebRequest -Uri $u -OutFile $z; ' +
-           'Expand-Archive -Path $z -DestinationPath $env:TEMP -Force; ' +
-           '$f = Get-ChildItem -Path $env:TEMP -Filter ''ffmpeg.exe'' -Recurse | Select-Object -First 1; ' +
-           'if ($f) { Copy-Item $f.DirectoryName\* ''' + ExpandConstant('{app}') + ''' -Force } ' +
-           '}"';
-
-  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 procedure InstallDevPrerequisites;
@@ -168,9 +157,18 @@ var
   PsCmd: String;
 begin
   PsCmd := '-NoProfile -ExecutionPolicy Bypass -Command ' +
-           '"try { & winget install Python.Python.3.13 --accept-package-agreements --accept-source-agreements --silent } catch {}; ' +
-           '& python -m pip install --upgrade pip; ' +
-           '& python -m pip install PySide6 pytest psutil;"';
+           '"$py = Get-Command python -ErrorAction SilentlyContinue; ' +
+           'if (-not $py) { ' +
+           '  & winget install Python.Python.3.13 --accept-package-agreements --accept-source-agreements --silent; ' +
+           '  $env:Path = [System.Environment]::GetEnvironmentVariable(''Path'',''Machine'') + '';'' + [System.Environment]::GetEnvironmentVariable(''Path'',''User''); ' +
+           '}; ' +
+           '$pyExe = ''python''; ' +
+           'if (-not (Get-Command python -ErrorAction SilentlyContinue)) { ' +
+           '  $cand = Join-Path $env:LOCALAPPDATA ''Programs\Python\Python313\python.exe''; ' +
+           '  if (Test-Path $cand) { $pyExe = $cand } ' +
+           '}; ' +
+           '& $pyExe -m pip install --upgrade pip; ' +
+           '& $pyExe -m pip install PySide6 pytest psutil;"';
 
   Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
@@ -191,13 +189,13 @@ begin
   end
   else if CurStep = ssPostInstall then
   begin
-    // Check and install FFmpeg if user enabled task and missing
-    if WizardIsTaskSelected('installffmpeg') then
+    // Add bundled FFmpeg & App dir to User PATH
+    if WizardIsTaskSelected('addtopath') then
     begin
-      InstallFFmpegPrerequisite;
+      AddAppDirToUserPath;
     end;
 
-    // Check and install Dev tools (Python, PySide6, pytest, psutil) if requested
+    // Check and install standalone Dev tools (Python, PySide6, pytest, psutil) if requested
     if WizardIsTaskSelected('installdev') then
     begin
       InstallDevPrerequisites;
@@ -214,7 +212,7 @@ begin
   begin
     DbDir := ExpandConstant('{localappdata}\HyperVideoWin');
     DbFile := DbDir + '\hyper_video.db';
-    if FileExists(DbFile) then
+    if (not UninstallSilent()) and FileExists(DbFile) then
     begin
       if MsgBox('Do you also want to delete your job history database (hyper_video.db)?' + #13#10 +
                 'Select "Yes" to remove all history, or "No" to keep it for future reinstalls.',

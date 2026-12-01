@@ -62,6 +62,27 @@ class JobScheduler:
             self._workers.append(t)
             t.start()
 
+    def set_max_concurrent_jobs(self, count: int) -> None:
+        """Dynamically add worker threads if concurrency limit increases."""
+        count = max(1, min(8, int(count)))
+        with self._lock:
+            current = len(self._workers)
+            self.max_concurrent_jobs = count
+            for i in range(current, count):
+                t = threading.Thread(target=self._worker_loop, name=f"Worker-{i}", daemon=True)
+                self._workers.append(t)
+                t.start()
+
+    def shutdown(self) -> None:
+        """Stop scheduler worker threads and terminate active child processes cleanly."""
+        self._stop_workers.set()
+        with self._lock:
+            for handle in list(self._active_jobs.values()):
+                handle.cancel_event.set()
+                ctrl = handle.process_holder[0] if handle.process_holder else None
+                if ctrl:
+                    ctrl.kill()
+
     def _worker_loop(self) -> None:
         while not self._stop_workers.is_set():
             try:

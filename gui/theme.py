@@ -428,6 +428,99 @@ QPlainTextEdit#LogView {
     font-size: 11px;
     padding: 8px;
 }
+
+/* Welcome Screen & App Switcher */
+QFrame#WelcomeCard {
+    background-color: #252526;
+    border: 1px solid #3c3c3c;
+    border-radius: 12px;
+    padding: 22px;
+}
+
+QFrame#WelcomeCard:hover {
+    background-color: #2b2b2e;
+    border: 1px solid #0078D4;
+}
+
+QLabel#WelcomeHeroTitle {
+    font-size: 26px;
+    font-weight: 700;
+    color: #FFFFFF;
+}
+
+QLabel#WelcomeHeroSub {
+    font-size: 14px;
+    color: #A6A6A6;
+}
+
+QLabel#WelcomeCardTitle {
+    font-size: 18px;
+    font-weight: 700;
+    color: #FFFFFF;
+}
+
+QLabel#WelcomeCardTag {
+    font-size: 12px;
+    font-weight: 600;
+    color: #60CDFF;
+}
+
+QLabel#WelcomeCardDesc {
+    font-size: 13px;
+    color: #CCCCCC;
+    line-height: 1.4;
+}
+
+QPushButton#HomeSwitchBtn {
+    text-align: left;
+    padding: 8px 14px;
+    background-color: #252525;
+    border: 1px solid #3c3c3c;
+    border-radius: 6px;
+    color: #60CDFF;
+    font-size: 12px;
+    font-weight: 600;
+    margin: 4px 8px 10px 8px;
+}
+
+QPushButton#HomeSwitchBtn:hover {
+    background-color: #303030;
+    border-color: #60CDFF;
+    color: #FFFFFF;
+}
+
+/* Tabs & Browsers (About / Documentation) */
+QTabWidget::pane {
+    border: 1px solid #383838;
+    border-radius: 6px;
+    background-color: #202020;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background-color: #272727;
+    border: 1px solid #383838;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 7px 14px;
+    margin-right: 4px;
+    color: #B8B8B8;
+    font-weight: 600;
+}
+
+QTabBar::tab:selected {
+    background-color: #202020;
+    color: #60CDFF;
+    border-bottom: 2px solid #60CDFF;
+}
+
+QTextBrowser {
+    background-color: #202020;
+    border: none;
+    color: #EAEAEA;
+    padding: 10px;
+}
 """
 
 # ==============================================================================
@@ -856,6 +949,99 @@ QPlainTextEdit#LogView {
     font-family: 'Consolas', 'Courier New', monospace;
     font-size: 11px;
     padding: 8px;
+}
+
+/* Welcome Screen & App Switcher */
+QFrame#WelcomeCard {
+    background-color: #FFFFFF;
+    border: 1px solid #DCDCDC;
+    border-radius: 12px;
+    padding: 22px;
+}
+
+QFrame#WelcomeCard:hover {
+    background-color: #F8FBFF;
+    border: 1px solid #0067B8;
+}
+
+QLabel#WelcomeHeroTitle {
+    font-size: 26px;
+    font-weight: 700;
+    color: #111111;
+}
+
+QLabel#WelcomeHeroSub {
+    font-size: 14px;
+    color: #555555;
+}
+
+QLabel#WelcomeCardTitle {
+    font-size: 18px;
+    font-weight: 700;
+    color: #111111;
+}
+
+QLabel#WelcomeCardTag {
+    font-size: 12px;
+    font-weight: 600;
+    color: #0067B8;
+}
+
+QLabel#WelcomeCardDesc {
+    font-size: 13px;
+    color: #333333;
+    line-height: 1.4;
+}
+
+QPushButton#HomeSwitchBtn {
+    text-align: left;
+    padding: 8px 14px;
+    background-color: #FFFFFF;
+    border: 1px solid #C8C8C8;
+    border-radius: 6px;
+    color: #0067B8;
+    font-size: 12px;
+    font-weight: 600;
+    margin: 4px 8px 10px 8px;
+}
+
+QPushButton#HomeSwitchBtn:hover {
+    background-color: #EBF3FC;
+    border-color: #0067B8;
+    color: #004E8C;
+}
+
+/* Tabs & Browsers (About / Documentation) */
+QTabWidget::pane {
+    border: 1px solid #DCDCDC;
+    border-radius: 6px;
+    background-color: #FFFFFF;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background-color: #EAEAEA;
+    border: 1px solid #DCDCDC;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 7px 14px;
+    margin-right: 4px;
+    color: #555555;
+    font-weight: 600;
+}
+
+QTabBar::tab:selected {
+    background-color: #FFFFFF;
+    color: #0067B8;
+    border-bottom: 2px solid #0067B8;
+}
+
+QTextBrowser {
+    background-color: #FFFFFF;
+    border: none;
+    color: #1C1C1C;
+    padding: 10px;
 }
 """
 

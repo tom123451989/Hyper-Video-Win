@@ -1,46 +1,54 @@
 @echo off
-title Hyper Video Win - Dependencies Setup
+title Hyper Set Tools (By Chotu TPP) - Environment Setup
 echo ========================================================
-echo   Hyper Video Win - Automated Prerequisites Installer
+echo   Hyper Set Tools - Developer Environment Setup
 echo ========================================================
 echo.
 
 echo [1/3] Checking FFmpeg installation...
-ffmpeg -version >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   [OK] FFmpeg is already installed and in PATH.
+if exist "%~dp0ffmpeg.exe" (
+    echo   [OK] Bundled FFmpeg found in application folder.
 ) else (
-    echo   [!] FFmpeg not detected. Installing via winget...
-    winget install Gyan.FFmpeg --accept-package-agreements --accept-source-agreements
-    if %errorlevel% neq 0 (
-        echo   [!] winget failed or unavailable. Please install FFmpeg from https://gyan.dev/ffmpeg/builds/
+    ffmpeg -version >nul 2>&1
+    if %errorlevel% equ 0 (
+        echo   [OK] FFmpeg is already installed in PATH.
     ) else (
-        echo   [OK] FFmpeg installed successfully.
+        echo   [!] FFmpeg not detected. Installing via winget...
+        winget install Gyan.FFmpeg --accept-package-agreements --accept-source-agreements
     )
 )
 echo.
 
-echo [2/3] Checking Python installation...
+echo [2/3] Checking Python 3.13 installation...
+set "PY_CMD=python"
 python --version >nul 2>&1
 if %errorlevel% equ 0 (
     echo   [OK] Python is installed.
 ) else (
-    echo   [!] Python not detected. Installing Python 3.13 via winget...
-    winget install Python.Python.3.13 --accept-package-agreements --accept-source-agreements
+    if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" (
+        set "PY_CMD=%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+        echo   [OK] Found Python 3.13 at %LOCALAPPDATA%\Programs\Python\Python313
+    ) else (
+        echo   [!] Python not detected. Installing Python 3.13 via winget...
+        winget install Python.Python.3.13 --accept-package-agreements --accept-source-agreements
+        if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" (
+            set "PY_CMD=%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+        )
+    )
 )
 echo.
 
 echo [3/3] Installing Python dependencies (PySide6, pytest, psutil)...
-python -m pip install --upgrade pip
-python -m pip install PySide6 pytest psutil
+"%PY_CMD%" -m pip install --upgrade pip
+"%PY_CMD%" -m pip install PySide6 pytest psutil
 echo.
 
 echo ========================================================
 echo   Verification: Running automated test suite...
 echo ========================================================
-python -m pytest tests\ -v
+"%PY_CMD%" -m pytest tests\ -v
 echo.
 echo ========================================================
-echo   Setup completed! You can now run "python main.py".
+echo   Setup completed! You can run "%PY_CMD%" main.py
 echo ========================================================
 pause

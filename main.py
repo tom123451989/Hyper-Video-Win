@@ -37,11 +37,16 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.test_hardware:
+        if sys.stdout and hasattr(sys.stdout, "reconfigure"):
+            try:
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
         from core.hardware import HardwareManager
         mgr = HardwareManager()
         print("=== Detected Hardware Acceleration Devices ===")
         for d in mgr.devices:
-            print(f" • {d.display_name}")
+            print(f" - {d.display_name}")
         sys.exit(0)
 
     set_windows_app_id()
@@ -52,8 +57,8 @@ def main() -> None:
     )
 
     app = QApplication(sys.argv)
-    app.setApplicationName("Hyper Video Win")
-    app.setOrganizationName("HyperVideo")
+    app.setApplicationName("Hyper Set Tools")
+    app.setOrganizationName("Chotu TPP")
 
     # Set Application Icon
     icon_path = get_resource_path(os.path.join("resources", "icon.ico"))

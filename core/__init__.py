@@ -8,6 +8,7 @@ from core.verifier import OutputVerifier, VerificationReport
 from core.ffmpeg_engine import VideoEngine, JobProgress
 from core.scheduler import JobScheduler
 from core.process_utils import run_silent, get_silent_flags
+from core.mp4auto_engine import MP4AutoEngine, MP4ScanResult, MP4CycleResult
 
 __all__ = [
     "JobDatabase",
@@ -22,6 +23,9 @@ __all__ = [
     "VideoEngine",
     "JobProgress",
     "JobScheduler",
+    "MP4AutoEngine",
+    "MP4ScanResult",
+    "MP4CycleResult",
     "run_silent",
     "get_silent_flags"
 ]

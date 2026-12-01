@@ -7,6 +7,7 @@ block_cipher = None
 
 added_files = [
     ('resources', 'resources'),
+    ('docs', 'docs'),
 ]
 
 hidden_imports = [
@@ -25,9 +26,13 @@ hidden_imports = [
     'core.verifier',
     'core.scheduler',
     'core.process_utils',
+    'core.mp4auto_engine',
     'gui',
     'gui.theme',
     'gui.components',
+    'gui.welcome_screen',
+    'gui.tab_mp4auto',
+    'gui.about_dialog',
     'gui.tab_queue',
     'gui.tab_active',
     'gui.tab_hardware',

@@ -24,7 +24,7 @@ def test_main_window_init(qapp):
 
     win = MainWindow(db_path=db_path)
     assert win is not None
-    assert win.windowTitle() == "Hyper Video Win - Production Edition"
+    assert win.windowTitle() == "Hyper Set Tools - Production Edition"
 
     # Test tab count
     assert win.stack.count() == 5
@@ -303,6 +303,72 @@ def test_uncapped_limits_and_scientific_notation(qapp):
     assert job is not None
     assert job["join_times"] == 1000
     assert job["full_repeats"] == 500
+
+    win.db.close()
+    win.close()
+
+
+def test_welcome_screen_and_mp4auto_switcher(qapp):
+    temp_dir = tempfile.mkdtemp()
+    db_path = os.path.join(temp_dir, "welcome_test.db")
+    win = MainWindow(db_path=db_path)
+
+    # 1. Verify Welcome Screen is displayed by default on launch
+    assert win.app_stack.currentIndex() == 0
+    assert win.welcome_screen is not None
+    assert win.mp4auto_workspace is not None
+
+    # 2. Click "Open HyperVideo Win" CTA -> switches to HyperVideo Win (index 1)
+    win.welcome_screen.btn_open_hypervideo.click()
+    qapp.processEvents()
+    assert win.app_stack.currentIndex() == 1
+
+    # 3. Click "Switch App / Home" button inside HyperVideo sidebar -> returns to Welcome Screen (index 0)
+    win.btn_home.click()
+    qapp.processEvents()
+    assert win.app_stack.currentIndex() == 0
+
+    # 4. Click "Open MP4Auto Processor" CTA -> switches to MP4Auto workspace (index 2)
+    win.welcome_screen.btn_open_mp4auto.click()
+    qapp.processEvents()
+    assert win.app_stack.currentIndex() == 2
+
+    # 5. Verify theme sync across Welcome Screen and MP4Auto workspace
+    win.mp4auto_workspace.btn_theme_toggle.click()
+    qapp.processEvents()
+    assert win.current_theme == "light"
+    assert "Dark Mode" in win.mp4auto_workspace.btn_theme_toggle.text()
+    assert "Dark Mode" in win.welcome_screen.btn_theme.text()
+
+    # 6. Click "Switch App / Home" from MP4Auto workspace -> returns to Welcome Screen
+    win.mp4auto_workspace.btn_home.click()
+    qapp.processEvents()
+    assert win.app_stack.currentIndex() == 0
+
+    # 7. Verify MP4Auto spinboxes & max latest MP4 retention controls
+    assert win.mp4auto_workspace.spin_cycles.maximum() >= 2_000_000_000
+    assert win.mp4auto_workspace.spin_audio_boost.maximum() >= 1_000_000_000.0
+    assert win.mp4auto_workspace.spin_crf.maximum() >= 63
+
+    assert win.mp4auto_workspace.spin_max_keep.minimum() == 1
+    assert win.mp4auto_workspace.spin_max_keep.maximum() == 1000
+    assert win.mp4auto_workspace.spin_max_keep.value() == 100
+    assert not win.mp4auto_workspace.chk_max_keep.isChecked()
+    assert not win.mp4auto_workspace.spin_max_keep.isEnabled()
+    win.mp4auto_workspace.chk_max_keep.setChecked(True)
+    assert win.mp4auto_workspace.spin_max_keep.isEnabled()
+
+    # 8. Verify About buttons & AboutDialog across apps + Chotu TPP branding + offline docs
+    from gui.about_dialog import AboutDialog, get_resource_file
+    assert win.welcome_screen.btn_about is not None
+    assert win.btn_about is not None
+    assert win.mp4auto_workspace.btn_about is not None
+
+    dlg = AboutDialog(win.hardware_mgr, active_app="MP4Auto Processor", parent=win)
+    assert "Hyper Set Tools" in dlg.windowTitle()
+    assert os.path.isfile(get_resource_file(os.path.join("docs", "USER_GUIDE.html")))
+    assert "Chotu TPP" in dlg._build_system_details_html()
+    dlg.close()
 
     win.db.close()
     win.close()

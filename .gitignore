@@ -20,6 +20,7 @@ htmlcov/
 *.db-wal
 *.log
 
-# Temporary directories
+# Temporary directories & vendored build staging
 temp/
 tmp/
+vendor/

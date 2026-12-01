@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hyper Set Tools — Complete User Documentation</title>
+  <style>
+    :root {
+      --bg: #141416;
+      --surface: #1e1e22;
+      --border: #32323a;
+      --text: #f0f0f4;
+      --muted: #a6a6b2;
+      --accent: #3aa0ff;
+      --accent-soft: rgba(58, 160, 255, 0.14);
+      --warn: #ffb900;
+      --danger: #ff5f5f;
+      --ok: #3cd070;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 36px 24px 64px;
+    }
+    header {
+      background: linear-gradient(135deg, #1b2838, #1e1e22);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 32px;
+      margin-bottom: 28px;
+    }
+    header h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      letter-spacing: -0.3px;
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+      font-size: 12px;
+      margin-right: 8px;
+    }
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 28px;
+    }
+    nav a {
+      text-decoration: none;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    nav a:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px 28px;
+      margin-bottom: 22px;
+    }
+    h2 {
+      margin-top: 0;
+      color: var(--accent);
+      font-size: 20px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    h3 {
+      margin-top: 20px;
+      margin-bottom: 8px;
+      font-size: 16px;
+      color: #ffffff;
+    }
+    code, pre {
+      font-family: Consolas, 'Courier New', monospace;
+      background: #121215;
+      border: 1px solid #2a2a32;
+      border-radius: 6px;
+    }
+    code { padding: 2px 6px; font-size: 13px; color: #7cc4ff; }
+    pre { padding: 14px; overflow-x: auto; font-size: 13px; color: #b8dcff; }
+    .callout {
+      border-left: 4px solid var(--accent);
+      background: var(--accent-soft);
+      padding: 12px 16px;
+      border-radius: 0 8px 8px 0;
+      margin: 14px 0;
+      font-size: 14px;
+    }
+    .callout.warn {
+      border-left-color: var(--warn);
+      background: rgba(255, 185, 0, 0.12);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0;
+      font-size: 14px;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 700; }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      margin-top: 32px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Hyper Set Tools — Complete Documentation</h1>
+      <div class="meta">
+        <span class="badge">v2.0 Production</span>
+        <span class="badge">Developer: Chotu TPP</span>
+        <span>Windows 11 Video Speed-Up, Batch Queue &amp; Cumulative MP4 Processing Suite</span>
+      </div>
+    </header>
+
+    <nav>
+      <a href="#overview">1. Overview &amp; Welcome Screen</a>
+      <a href="#hypervideo">2. HyperVideo Win Guide</a>
+      <a href="#mp4auto">3. MP4Auto Processor Guide</a>
+      <a href="#hardware">4. GPU &amp; Audio Engine</a>
+      <a href="#troubleshooting">5. Troubleshooting &amp; Backup</a>
+    </nav>
+
+    <section id="overview">
+      <h2>1. Overview &amp; Welcome Screen</h2>
+      <p>
+        <strong>Hyper Set Tools</strong> combines two specialized high-speed FFmpeg video automation tools inside a single Windows 11 desktop suite created by <strong>Chotu TPP</strong>:
+      </p>
+      <ul>
+        <li><strong>HyperVideo Win</strong>: Designed for recursive multi-round video speed-up (up to 1 Trillion &times;), lossless stream-copy joining, concurrent batch queues, crash recovery, and detailed round history analytics.</li>
+        <li><strong>MP4Auto Processor</strong>: Designed for folder-wide cumulative MP4 merging based on filename prefixes (e.g., <code>SSH1.mp4</code>, <code>SSH2.mp4</code> &rarr; <code>SSH3.mp4</code>), hitting an exact target duration automatically with optional folder retention limits.</li>
+      </ul>
+      <div class="callout">
+        <strong>Switching Workspaces Anytime:</strong> Both apps feature a <strong>🏠 Switch App / Home</strong> button at the top of the sidebar and a <strong>☀️ Light Mode / 🌙 Dark Mode</strong> toggle that syncs across the entire suite.
+      </div>
+    </section>
+
+    <section id="hypervideo">
+      <h2>2. How to Use HyperVideo Win</h2>
+      <h3>Step-by-Step Workflow</h3>
+      <ol>
+        <li>Open <strong>HyperVideo Win</strong> from the Welcome Screen.</li>
+        <li><strong>Select Input Video:</strong> Browse or drag-and-drop any MP4, MKV, MOV, or AVI file into the input box.</li>
+        <li><strong>Select Output Folder:</strong> Defaults to the input video's folder, or click <em>Browse Folder...</em> to pick any custom destination.</li>
+        <li><strong>Configure Speed &amp; Repetition Parameters (Uncapped):</strong>
+          <ul>
+            <li><strong>Speed-Up Factor:</strong> From <code>0.001x</code> (slow motion) up to <code>1,000,000,000,000x</code>.</li>
+            <li><strong>Join Times:</strong> Number of copies concatenated in each round (<code>1</code> to <code>2,147,483,647</code>).</li>
+            <li><strong>Full Repeats (Rounds):</strong> Number of recursive rounds (<code>1</code> to <code>2,147,483,647</code>). Total effective copies = <code>Join_Times ^ Full_Repeats</code> (displayed in scientific notation for astronomical totals).</li>
+          </ul>
+        </li>
+        <li><strong>Audio &amp; Hardware Encoder:</strong> Choose Volume Boost %, True-Peak Studio Limiter (prevents clipping distortion), EBU R128 loudness normalization, Target GPU (Auto Load-Balanced, NVIDIA NVENC, AMD AMF, Intel QSV, or CPU), Preset, and CRF/CQ (<code>0–63</code>).</li>
+        <li><strong>Run or Queue:</strong> Click <em>Add to Queue</em> to batch multiple videos or <em>Start Processing Now</em> to begin immediately and jump to the live monitor.</li>
+      </ol>
+      <h3>Batch Queue, Crash Recovery &amp; History</h3>
+      <ul>
+        <li><strong>Active Processing Tab:</strong> View real-time Speed, Encoder FPS, ETA, Elapsed time, live FFmpeg logs, Pause/Resume (true OS process suspension), or Cancel.</li>
+        <li><strong>Crash Recovery:</strong> If your PC restarts mid-job, reopen HyperVideo Win and click <em>Resume Job</em> on the yellow checkpoint banner to resume from the last completed round.</li>
+        <li><strong>History &amp; Analytics:</strong> Inspect per-round logs, file sizes, or click <em>Clear All History</em> anytime.</li>
+      </ul>
+    </section>
+
+    <section id="mp4auto">
+      <h2>3. How to Use MP4Auto Processor</h2>
+      <p>
+        <strong>MP4Auto Processor</strong> scans a folder for numbered MP4 clips matching an exact prefix, calculates the exact speed multiplier needed to match your target duration, and merges them across one or more cumulative cycles.
+      </p>
+      <h3>Cumulative Suffix Naming Formula</h3>
+      <pre>Initial folder files:  SSH1.mp4 (20s), SSH2.mp4 (25s)
+Cycle 1 merges [SSH1, SSH2]         -> Output = SSH(1+2)   = SSH3.mp4 (target duration)
+Cycle 2 merges [SSH1, SSH2, SSH3]   -> Output = SSH(1+2+3) = SSH6.mp4 (target duration)</pre>
+
+      <h3>Step-by-Step Workflow</h3>
+      <ol>
+        <li>Open <strong>MP4Auto Processor</strong> from the Welcome Screen.</li>
+        <li><strong>Target Folder &amp; Prefix:</strong> Select a local folder (or Google Drive synced folder on PC) and enter your exact prefix (e.g., <code>SSH</code>).</li>
+        <li>Click <strong>🔍 Scan MP4 Files</strong> to verify matched files, durations, and numeric suffixes. Corrupted files are safely skipped with a warning.</li>
+        <li><strong>Configure Processing Settings:</strong>
+          <table>
+            <thead>
+              <tr><th>Setting</th><th>Description &amp; Accepted Values</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Target Duration</strong></td><td>Exact desired duration of each output video. Accepts seconds (<code>30</code>), <code>MM:SS</code> (<code>01:30</code>), or <code>HH:MM:SS</code> (<code>00:05:00</code>).</td></tr>
+              <tr><td><strong>Auto Process Count</strong></td><td>Number of cumulative merging cycles to execute sequentially (uncapped).</td></tr>
+              <tr><td><strong>Audio Boost Multiplier</strong></td><td>Audio gain multiplier (<code>1.00x</code> = original volume). Protected by FFmpeg True-Peak Limiter.</td></tr>
+              <tr><td><strong>Keep Latest MP4s (1–1000)</strong></td><td>Optional auto-retention guard. When enabled (e.g., set to <code>100</code>), once the folder has 101+ MP4 files, only the latest 100 MP4 files are kept and older ones are automatically deleted before &amp; between cycles.</td></tr>
+              <tr><td><strong>Encoder / Quality / Preset</strong></td><td>Supports Auto Best GPU/CPU, NVIDIA NVENC, AMD AMF, Intel QSV, or multi-core CPU (<code>CRF/CQ 0–63</code>).</td></tr>
+            </tbody>
+          </table>
+        </li>
+        <li>Click <strong>▶ START CUMULATIVE PROCESSING</strong>. Watch cycle progress, live FPS/speed/ETA, and open finished files directly from the <em>Generated Cycle Outputs</em> table.</li>
+      </ol>
+      <div class="callout warn">
+        <strong>Auto-Delete Retention Safety Note:</strong> The <em>Keep Latest MP4s</em> option only removes older <code>.mp4</code> files when checked AND you click <em>Start Cumulative Processing</em>. Scanning a folder never deletes any files.
+      </div>
+    </section>
+
+    <section id="hardware">
+      <h2>4. Hardware Acceleration &amp; Audio Engine</h2>
+      <ul>
+        <li><strong>NVIDIA NVENC:</strong> Supports <code>h264_nvenc</code>, <code>hevc_nvenc</code>, and <code>av1_nvenc</code> with multi-GPU load balancing.</li>
+        <li><strong>AMD AMF:</strong> Probes and targets <code>h264_amf</code>, <code>hevc_amf</code>, and <code>av1_amf</code> on Radeon GPUs.</li>
+        <li><strong>Intel Quick Sync (QSV):</strong> Supports <code>h264_qsv</code> and <code>hevc_qsv</code>.</li>
+        <li><strong>CPU Multi-Threading:</strong> Automatically passes <code>-threads 0</code> and <code>-filter_complex_threads 0</code> to saturate all CPU cores when CPU encoding or filtering runs.</li>
+        <li><strong>High-Speed Audio Engine:</strong> Automatically cascades <code>atempo</code> filters (and hybrid <code>asetrate</code> + <code>aresample</code> above 64&times; speed) with 0 dBFS peak limiting.</li>
+      </ul>
+    </section>
+
+    <section id="troubleshooting">
+      <h2>5. Troubleshooting &amp; Installation Tips</h2>
+      <ul>
+        <li><strong>FFmpeg Not Found?</strong> The Hyper Set Tools installer checks for FFmpeg automatically and installs it silently if missing. You can also set custom paths in HyperVideo Win &rarr; <em>Settings &amp; Diagnostics</em>.</li>
+        <li><strong>Database Location:</strong> Job queues and history are stored locally in <code>%LOCALAPPDATA%\HyperVideoWin\hyper_video.db</code>. During setup or uninstall, you can choose whether to preserve or reset your database.</li>
+        <li><strong>Corrupted MP4s in Folder:</strong> MP4Auto Processor skips unreadable/incomplete MP4s automatically so long batch jobs never stall on one bad file.</li>
+      </ul>
+    </section>
+
+    <footer>
+      <strong>Hyper Set Tools v2.0 Production</strong> &bull; Developed by <strong>Chotu TPP</strong>
+    </footer>
+  </div>
+</body>
+</html>

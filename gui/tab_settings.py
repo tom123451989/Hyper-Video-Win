@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal
 
 from core.database import JobDatabase
+from core.process_utils import find_ffmpeg_binary
 from gui.components import FluentCard
 
 class TabSettings(QWidget):
@@ -105,7 +106,7 @@ class TabSettings(QWidget):
         card_ffmpeg = FluentCard("🎬 FFmpeg & FFprobe Integration", "Verify or specify custom paths to transcoding binaries")
 
         ff_row = QHBoxLayout()
-        self.edit_ffmpeg = QLineEdit(self.db.get_setting("ffmpeg_path", shutil.which("ffmpeg") or "ffmpeg"))
+        self.edit_ffmpeg = QLineEdit(self.db.get_setting("ffmpeg_path", "") or find_ffmpeg_binary("ffmpeg"))
         btn_ff_browse = QPushButton("Browse...")
         btn_ff_browse.clicked.connect(self._browse_ffmpeg)
         ff_row.addWidget(QLabel("FFmpeg:"))
@@ -114,7 +115,7 @@ class TabSettings(QWidget):
         card_ffmpeg.add_layout(ff_row)
 
         probe_row = QHBoxLayout()
-        self.edit_probe = QLineEdit(self.db.get_setting("ffprobe_path", shutil.which("ffprobe") or "ffprobe"))
+        self.edit_probe = QLineEdit(self.db.get_setting("ffprobe_path", "") or find_ffmpeg_binary("ffprobe"))
         btn_pr_browse = QPushButton("Browse...")
         btn_pr_browse.clicked.connect(self._browse_ffprobe)
         probe_row.addWidget(QLabel("FFprobe:"))
@@ -128,7 +129,7 @@ class TabSettings(QWidget):
         card_db = FluentCard("🗄️ Database & Storage Maintenance", "SQLite job history database management")
 
         lbl_db_path = QLabel(f"Database File: {self.db.db_path}")
-        lbl_db_path.setStyleSheet("color: #A6A6A6; font-size: 12px;")
+        lbl_db_path.setObjectName("CardSub")
         card_db.add_widget(lbl_db_path)
 
         db_btn_row = QHBoxLayout()
@@ -152,13 +153,13 @@ class TabSettings(QWidget):
         # 4. System Diagnostics Card
         card_diag = FluentCard("ℹ️ System Runtime Information", "Environment versions and system architecture")
         diag_lines = [
-            f"• Application: Hyper Video Win v2.0 (Production Edition)",
+            f"• Suite: Hyper Set Tools v2.0 (by Chotu TPP)",
             f"• Python Runtime: {sys.version.split()[0]} ({sys.platform})",
             f"• Operating System: Windows 11 Fluent UI Shell",
             f"• Database Engine: SQLite 3 (WAL Mode Active)",
         ]
         lbl_diag = QLabel("\n".join(diag_lines))
-        lbl_diag.setStyleSheet("color: #CCCCCC; font-size: 12px; line-height: 1.4;")
+        lbl_diag.setObjectName("CardSub")
         card_diag.add_widget(lbl_diag)
         scroll_layout.addWidget(card_diag)
 

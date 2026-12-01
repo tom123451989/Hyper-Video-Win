@@ -1,0 +1,725 @@
+"""MP4Auto Processor Workspace View for Hyper Video Win Suite.
+Native Windows 11 Fluent UI implementation of Cumulative Prefix MP4 Merging.
+"""
+
+from __future__ import annotations
+import os
+import sys
+import time
+import threading
+from typing import Optional, List
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QLineEdit, QFileDialog, QSpinBox, QDoubleSpinBox, QComboBox,
+    QTableWidget, QTableWidgetItem, QHeaderView, QScrollArea,
+    QFrame, QProgressBar, QPlainTextEdit, QMessageBox, QCheckBox
+)
+from PySide6.QtCore import Qt, Signal, QObject, QTimer
+from PySide6.QtGui import QPixmap
+
+from core.hardware import HardwareManager
+from core.ffmpeg_engine import JobProgress, FFmpegProcessController
+from core.mp4auto_engine import MP4AutoEngine, MP4ScanResult, MP4CycleResult
+from gui.components import FluentCard, StatusBadge, BannerAlert, get_current_theme
+
+
+class MP4AutoBridge(QObject):
+    """Thread-safe Qt signal bridge for background scanning and cumulative processing."""
+    scan_finished = Signal(object)       # MP4ScanResult
+    scan_failed = Signal(str)
+    log_received = Signal(str)
+    progress_updated = Signal(int, int, object)  # cycle, total_cycles, JobProgress
+    cycle_completed = Signal(object)     # MP4CycleResult
+    run_finished = Signal(list)          # List[MP4CycleResult]
+    run_failed = Signal(str)
+
+
+class MP4AutoWorkspace(QWidget):
+    """Complete Windows 11 Fluent Workspace for MP4Auto Processor."""
+    switch_home_requested = Signal()
+    theme_toggle_requested = Signal()
+    about_requested = Signal()
+
+    def __init__(self, hardware_mgr: HardwareManager, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.hardware_mgr = hardware_mgr
+        self.engine = MP4AutoEngine(hardware_mgr=hardware_mgr)
+
+        self.bridge = MP4AutoBridge(self)
+        self.bridge.scan_finished.connect(self._on_scan_finished)
+        self.bridge.scan_failed.connect(self._on_scan_failed)
+        self.bridge.log_received.connect(self._append_log)
+        self.bridge.progress_updated.connect(self._on_progress_updated)
+        self.bridge.cycle_completed.connect(self._on_cycle_completed)
+        self.bridge.run_finished.connect(self._on_run_finished)
+        self.bridge.run_failed.connect(self._on_run_failed)
+
+        self._is_running = False
+        self._cancel_event: Optional[threading.Event] = None
+        self._process_holder: List[Optional[FFmpegProcessController]] = [None]
+        self._start_time: Optional[float] = None
+
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(1000)
+        self._elapsed_timer.timeout.connect(self._tick_elapsed)
+
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # 1. Left Sidebar (consistent with HyperVideo Win)
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(240)
+        s_layout = QVBoxLayout(sidebar)
+        s_layout.setContentsMargins(8, 14, 8, 14)
+        s_layout.setSpacing(4)
+
+        # Switch App / Home Button
+        self.btn_home = QPushButton("🏠  Switch App / Home")
+        self.btn_home.setObjectName("HomeSwitchBtn")
+        self.btn_home.setCursor(Qt.PointingHandCursor)
+        self.btn_home.setToolTip("Return to Welcome Screen to choose HyperVideo Win or MP4Auto Processor")
+        self.btn_home.clicked.connect(self.switch_home_requested.emit)
+        s_layout.addWidget(self.btn_home)
+
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(12, 6, 12, 4)
+        brand_row.setSpacing(10)
+
+        icon_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "resources",
+            "icon.png",
+        )
+        if hasattr(sys, "_MEIPASS"):
+            icon_path = os.path.join(sys._MEIPASS, "resources", "icon.png")
+
+        if os.path.exists(icon_path):
+            lbl_icon = QLabel()
+            pix = QPixmap(icon_path).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            lbl_icon.setPixmap(pix)
+            brand_row.addWidget(lbl_icon)
+
+        lbl_brand = QLabel("MP4Auto")
+        lbl_brand.setObjectName("SidebarTitle")
+        brand_row.addWidget(lbl_brand, 1)
+        s_layout.addLayout(brand_row)
+
+        lbl_sub = QLabel("Cumulative Prefix Merger")
+        lbl_sub.setObjectName("SidebarSub")
+        s_layout.addWidget(lbl_sub)
+
+        # Quick Section Jump Buttons (informational / scroll jumps)
+        self.nav_setup = QPushButton("📂  Folder & Settings")
+        self.nav_setup.setObjectName("NavBtn")
+        self.nav_setup.setCheckable(True)
+        self.nav_setup.setChecked(True)
+        self.nav_setup.clicked.connect(lambda: self._scroll_to(0))
+        s_layout.addWidget(self.nav_setup)
+
+        self.nav_logs = QPushButton("🎬  Progress & Outputs")
+        self.nav_logs.setObjectName("NavBtn")
+        self.nav_logs.setCheckable(True)
+        self.nav_logs.clicked.connect(lambda: self._scroll_to(1))
+        s_layout.addWidget(self.nav_logs)
+
+        s_layout.addStretch()
+
+        # Detected CPU/GPU info badge
+        lbl_cores = QLabel(f"🧠 {self.engine.cpu_cores} Logical CPU Cores Ready")
+        lbl_cores.setStyleSheet("color: #60CDFF; font-size: 11px; padding: 4px 12px; font-weight: 600;")
+        s_layout.addWidget(lbl_cores)
+
+        self.btn_about = QPushButton("ℹ️  About & Docs")
+        self.btn_about.setObjectName("ThemeToggleBtn")
+        self.btn_about.setCursor(Qt.PointingHandCursor)
+        self.btn_about.clicked.connect(self.about_requested.emit)
+        s_layout.addWidget(self.btn_about)
+
+        self.btn_theme_toggle = QPushButton("☀️ Light Mode")
+        self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
+        self.btn_theme_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
+        s_layout.addWidget(self.btn_theme_toggle)
+
+        best = self.hardware_mgr.select_best_device()
+        if best.vendor == "NVIDIA":
+            hw_txt = f"🚀 NVENC GPU: {best.name[:20]}"
+            hw_color = "#76B900"
+        elif best.vendor == "AMD":
+            hw_txt = f"🚀 AMD AMF: {best.name[:20]}"
+            hw_color = "#ED1C24"
+        elif best.vendor == "Intel":
+            hw_txt = f"🚀 Intel QSV: {best.name[:20]}"
+            hw_color = "#0071C5"
+        else:
+            hw_txt = "💻 CPU Multi-Threaded Engine"
+            hw_color = "#A6A6A6"
+
+        lbl_hw_badge = QLabel(hw_txt)
+        lbl_hw_badge.setStyleSheet(f"color: {hw_color}; font-size: 11px; padding: 6px 12px; font-weight: 600;")
+        s_layout.addWidget(lbl_hw_badge)
+
+        lbl_version = QLabel("v2.0 • Hyper Set Tools • By Chotu TPP")
+        lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px;")
+        s_layout.addWidget(lbl_version)
+
+        root.addWidget(sidebar)
+
+        # 2. Right Content Container
+        right_container = QWidget()
+        r_layout = QVBoxLayout(right_container)
+        r_layout.setContentsMargins(0, 0, 0, 0)
+        r_layout.setSpacing(0)
+
+        self.banner_area = QVBoxLayout()
+        self.banner_area.setContentsMargins(20, 12, 20, 0)
+        self.banner_area.setSpacing(8)
+        r_layout.addLayout(self.banner_area)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(20, 16, 20, 20)
+        layout.setSpacing(16)
+
+        # --- Card 1: Source Folder & Prefix Matching ---
+        self.card_source = FluentCard(
+            "📂 Source Folder & Cumulative Prefix Scanner",
+            "Scans a local or synced Google Drive folder for numbered MP4 clips matching your exact filename prefix."
+        )
+
+        # Folder Row
+        folder_row = QHBoxLayout()
+        lbl_folder = QLabel("Target Folder:")
+        lbl_folder.setFixedWidth(120)
+        lbl_folder.setStyleSheet("font-weight: 600;")
+        self.folder_edit = QLineEdit()
+        self.folder_edit.setPlaceholderText("Select folder containing numbered MP4 files (e.g. C:\\Videos\\Stotras or G:\\My Drive\\...)")
+        btn_browse = QPushButton("Browse Folder...")
+        btn_browse.clicked.connect(self._browse_folder)
+        btn_open_dir = QPushButton("📁 Open Folder")
+        btn_open_dir.clicked.connect(self._open_target_folder)
+
+        folder_row.addWidget(lbl_folder)
+        folder_row.addWidget(self.folder_edit, 1)
+        folder_row.addWidget(btn_browse)
+        folder_row.addWidget(btn_open_dir)
+        self.card_source.add_layout(folder_row)
+
+        # Prefix & Scan Button Row
+        prefix_row = QHBoxLayout()
+        lbl_prefix = QLabel("Filename Prefix:")
+        lbl_prefix.setFixedWidth(120)
+        lbl_prefix.setStyleSheet("font-weight: 600;")
+        self.prefix_edit = QLineEdit("SSH")
+        self.prefix_edit.setPlaceholderText("Exact prefix before numeric suffix (e.g. SSH)")
+        self.btn_scan = QPushButton("🔍 Scan MP4 Files")
+        self.btn_scan.setFixedWidth(160)
+        self.btn_scan.clicked.connect(self._start_scan)
+
+        prefix_row.addWidget(lbl_prefix)
+        prefix_row.addWidget(self.prefix_edit, 1)
+        prefix_row.addWidget(self.btn_scan)
+        self.card_source.add_layout(prefix_row)
+
+        # Scan Status Box
+        self.lbl_scan_status = QLabel("Click 'Scan MP4 Files' to preview matched files, durations, and numeric suffixes.")
+        self.lbl_scan_status.setObjectName("ForecastBox")
+        self.lbl_scan_status.setWordWrap(True)
+        self.card_source.add_widget(self.lbl_scan_status)
+
+        # Detected MP4 Files Table
+        self.table_scan = QTableWidget(0, 3)
+        self.table_scan.setHorizontalHeaderLabels(["Filename", "Duration (seconds)", "Numeric Suffix"])
+        self.table_scan.setMinimumHeight(140)
+        self.table_scan.setMaximumHeight(220)
+        self.table_scan.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table_scan.setSelectionBehavior(QTableWidget.SelectRows)
+        shdr = self.table_scan.horizontalHeader()
+        shdr.setSectionResizeMode(0, QHeaderView.Stretch)
+        shdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        shdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.card_source.add_widget(self.table_scan)
+
+        layout.addWidget(self.card_source)
+
+        # --- Card 2: Processing & Encoding Options ---
+        card_opts = FluentCard(
+            "⚙️ Cumulative Merging & Encoding Options",
+            "Output suffix = sum of all merged files' numeric suffixes. Each cycle feeds back into the next cycle."
+        )
+
+        row_params = QHBoxLayout()
+        row_params.setSpacing(14)
+
+        # Target Duration
+        td_box = QVBoxLayout()
+        lbl_td = QLabel("Target Duration (sec, MM:SS, HH:MM:SS):")
+        lbl_td.setStyleSheet("font-weight: 600;")
+        self.target_edit = QLineEdit("30")
+        self.target_edit.setPlaceholderText("e.g. 30, 01:30, or 00:05:00")
+        td_box.addWidget(lbl_td)
+        td_box.addWidget(self.target_edit)
+        row_params.addLayout(td_box, 1)
+
+        # Auto Process Count (Cycles)
+        cy_box = QVBoxLayout()
+        lbl_cy = QLabel("Auto Process Count (Cycles):")
+        lbl_cy.setStyleSheet("font-weight: 600;")
+        self.spin_cycles = QSpinBox()
+        self.spin_cycles.setRange(1, 2147483647)
+        self.spin_cycles.setValue(1)
+        cy_box.addWidget(lbl_cy)
+        cy_box.addWidget(self.spin_cycles)
+        row_params.addLayout(cy_box, 1)
+
+        # Audio Boost Multiplier
+        ab_box = QVBoxLayout()
+        lbl_ab = QLabel("Audio Boost Multiplier (1.0x = Original):")
+        lbl_ab.setStyleSheet("font-weight: 600;")
+        self.spin_audio_boost = QDoubleSpinBox()
+        self.spin_audio_boost.setRange(0.001, 1000000000.0)
+        self.spin_audio_boost.setValue(1.0)
+        self.spin_audio_boost.setDecimals(2)
+        self.spin_audio_boost.setSuffix("x")
+        ab_box.addWidget(lbl_ab)
+        ab_box.addWidget(self.spin_audio_boost)
+        row_params.addLayout(ab_box, 1)
+
+        card_opts.add_layout(row_params)
+
+        # Hardware & Quality Row
+        row_hw = QHBoxLayout()
+        row_hw.setSpacing(14)
+
+        enc_box = QVBoxLayout()
+        lbl_enc = QLabel("Video Encoding Mode / Target GPU:")
+        lbl_enc.setStyleSheet("font-weight: 600;")
+        self.combo_encoder = QComboBox()
+        self.combo_encoder.addItem("Auto (Best Available GPU / CPU)")
+        for d in self.hardware_mgr.devices:
+            if d.vendor != "CPU":
+                self.combo_encoder.addItem(d.display_name)
+        self.combo_encoder.addItem("CPU (All Available Cores)")
+        enc_box.addWidget(lbl_enc)
+        enc_box.addWidget(self.combo_encoder)
+        row_hw.addLayout(enc_box, 2)
+
+        crf_box = QVBoxLayout()
+        lbl_crf = QLabel("Video Quality (CRF / CQ):")
+        lbl_crf.setStyleSheet("font-weight: 600;")
+        self.spin_crf = QSpinBox()
+        self.spin_crf.setRange(0, 63)
+        self.spin_crf.setValue(20)
+        crf_box.addWidget(lbl_crf)
+        crf_box.addWidget(self.spin_crf)
+        row_hw.addLayout(crf_box, 1)
+
+        pr_box = QVBoxLayout()
+        lbl_pr = QLabel("Encoder Preset:")
+        lbl_pr.setStyleSheet("font-weight: 600;")
+        self.combo_preset = QComboBox()
+        self.combo_preset.addItems(["ultrafast", "veryfast", "fast", "medium", "slow"])
+        self.combo_preset.setCurrentText("veryfast")
+        pr_box.addWidget(lbl_pr)
+        pr_box.addWidget(self.combo_preset)
+        row_hw.addLayout(pr_box, 1)
+
+        card_opts.add_layout(row_hw)
+
+        # Folder Retention Option Row (1 - 1000 max latest MP4s)
+        retention_frame = QFrame()
+        retention_frame.setObjectName("NestedOptionsFrame")
+        ret_layout = QHBoxLayout(retention_frame)
+        ret_layout.setContentsMargins(12, 8, 12, 8)
+        ret_layout.setSpacing(12)
+
+        self.chk_max_keep = QCheckBox("Auto-Keep Only Latest MP4s in Target Folder (Delete Older):")
+        self.chk_max_keep.setChecked(False)
+        self.chk_max_keep.setToolTip(
+            "When enabled (e.g. set to 100), if the target folder has 101 or more MP4 files, "
+            "only the latest N files are kept and older ones are deleted automatically."
+        )
+
+        self.spin_max_keep = QSpinBox()
+        self.spin_max_keep.setRange(1, 1000)
+        self.spin_max_keep.setValue(100)
+        self.spin_max_keep.setSuffix(" MP4s")
+        self.spin_max_keep.setEnabled(False)
+        self.spin_max_keep.setFixedWidth(120)
+        self.chk_max_keep.toggled.connect(self.spin_max_keep.setEnabled)
+
+        lbl_ret_hint = QLabel("(Range 1–1000: if folder exceeds limit, keeps latest N & deletes rest)")
+        lbl_ret_hint.setObjectName("CardSub")
+
+        ret_layout.addWidget(self.chk_max_keep)
+        ret_layout.addWidget(self.spin_max_keep)
+        ret_layout.addWidget(lbl_ret_hint, 1)
+        card_opts.add_widget(retention_frame)
+
+        # Action Buttons
+        action_row = QHBoxLayout()
+        action_row.addStretch()
+
+        self.btn_stop = QPushButton("⏹ Stop / Cancel")
+        self.btn_stop.setObjectName("DangerBtn")
+        self.btn_stop.setVisible(False)
+        self.btn_stop.setCursor(Qt.PointingHandCursor)
+        self.btn_stop.clicked.connect(self._cancel_processing)
+
+        self.btn_start = QPushButton("▶  START CUMULATIVE PROCESSING")
+        self.btn_start.setObjectName("PrimaryBtn")
+        self.btn_start.setMinimumWidth(260)
+        self.btn_start.setMinimumHeight(38)
+        self.btn_start.setCursor(Qt.PointingHandCursor)
+        self.btn_start.clicked.connect(self._start_processing)
+
+        action_row.addWidget(self.btn_stop)
+        action_row.addWidget(self.btn_start)
+        card_opts.add_layout(action_row)
+
+        layout.addWidget(card_opts)
+
+        # --- Card 3: Live Progress & Generated Outputs ---
+        self.card_monitor = FluentCard(
+            "🎬 Live Processing Monitor & Generated Outputs",
+            "Real-time cumulative cycle progress, FFmpeg telemetry, and generated MP4 files."
+        )
+
+        hdr_row = QHBoxLayout()
+        self.lbl_cycle_status = QLabel("Ready — Configure folder & prefix above, then click Start.")
+        self.lbl_cycle_status.setObjectName("ActiveRoundInfo")
+        hdr_row.addWidget(self.lbl_cycle_status, 1)
+
+        self.badge_status = StatusBadge("idle")
+        hdr_row.addWidget(self.badge_status)
+        self.card_monitor.add_layout(hdr_row)
+
+        self.prog_bar = QProgressBar()
+        self.prog_bar.setRange(0, 100)
+        self.prog_bar.setValue(0)
+        self.prog_bar.setFixedHeight(20)
+        self.card_monitor.add_widget(self.prog_bar)
+
+        # Telemetry Chips
+        chips_row = QHBoxLayout()
+        chips_row.setSpacing(12)
+        self.lbl_speed = self._make_chip(chips_row, "SPEED", "--")
+        self.lbl_fps = self._make_chip(chips_row, "ENCODER FPS", "--")
+        self.lbl_eta = self._make_chip(chips_row, "CYCLE ETA", "--:--")
+        self.lbl_elapsed = self._make_chip(chips_row, "ELAPSED", "00:00")
+        self.card_monitor.add_layout(chips_row)
+
+        # Real-time Log Box
+        self.txt_log = QPlainTextEdit()
+        self.txt_log.setObjectName("LogView")
+        self.txt_log.setReadOnly(True)
+        self.txt_log.setMinimumHeight(180)
+        self.txt_log.setMaximumBlockCount(3000)
+        self.card_monitor.add_widget(self.txt_log)
+
+        # Generated Outputs Table
+        lbl_out_hdr = QLabel("Generated Cycle Outputs:")
+        lbl_out_hdr.setStyleSheet("font-weight: 700; margin-top: 6px;")
+        self.card_monitor.add_widget(lbl_out_hdr)
+
+        self.table_results = QTableWidget(0, 6)
+        self.table_results.setHorizontalHeaderLabels(
+            ["Cycle", "Files Merged", "Output Filename", "Actual Duration (s)", "Speed Multiplier", "Actions"]
+        )
+        self.table_results.setMinimumHeight(140)
+        self.table_results.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table_results.setSelectionBehavior(QTableWidget.SelectRows)
+        rhdr = self.table_results.horizontalHeader()
+        rhdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        rhdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        rhdr.setSectionResizeMode(2, QHeaderView.Stretch)
+        rhdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        rhdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        rhdr.setSectionResizeMode(5, QHeaderView.Fixed)
+        self.table_results.setColumnWidth(5, 145)
+        self.card_monitor.add_widget(self.table_results)
+
+        layout.addWidget(self.card_monitor)
+        layout.addStretch()
+
+        self.scroll.setWidget(content)
+        r_layout.addWidget(self.scroll, 1)
+        root.addWidget(right_container, 1)
+
+    def _make_chip(self, parent_layout: QHBoxLayout, title: str, initial: str) -> QLabel:
+        frame = QFrame()
+        frame.setObjectName("TelemetryChip")
+        vbox = QVBoxLayout(frame)
+        vbox.setContentsMargins(10, 8, 10, 8)
+        vbox.setSpacing(2)
+
+        lbl_t = QLabel(title)
+        lbl_t.setObjectName("ChipTitle")
+        lbl_v = QLabel(initial)
+        lbl_v.setObjectName("ChipValue")
+
+        vbox.addWidget(lbl_t)
+        vbox.addWidget(lbl_v)
+        parent_layout.addWidget(frame, 1)
+        return lbl_v
+
+    def _scroll_to(self, section: int) -> None:
+        self.nav_setup.setChecked(section == 0)
+        self.nav_logs.setChecked(section == 1)
+        bar = self.scroll.verticalScrollBar()
+        if section == 0:
+            bar.setValue(0)
+        else:
+            bar.setValue(bar.maximum())
+
+    def update_theme_ui(self, theme_name: str) -> None:
+        if theme_name.lower() == "light":
+            self.btn_theme_toggle.setText("🌙 Dark Mode")
+        else:
+            self.btn_theme_toggle.setText("☀️ Light Mode")
+
+    def _browse_folder(self) -> None:
+        start_dir = self.folder_edit.text().strip()
+        if not start_dir or not os.path.isdir(start_dir):
+            start_dir = os.path.expanduser("~")
+        d = QFileDialog.getExistingDirectory(self, "Select Source Folder with MP4 Files", start_dir)
+        if d:
+            self.folder_edit.setText(d)
+
+    def _open_target_folder(self) -> None:
+        d = self.folder_edit.text().strip()
+        if d and os.path.isdir(d):
+            os.startfile(d)
+        else:
+            QMessageBox.information(self, "Folder Not Found", "Please select a valid folder first.")
+
+    def _start_scan(self) -> None:
+        folder = self.folder_edit.text().strip()
+        prefix = self.prefix_edit.text().strip()
+        if not folder:
+            QMessageBox.warning(self, "Missing Folder", "Please choose or enter a target folder.")
+            return
+        if not prefix:
+            QMessageBox.warning(self, "Missing Prefix", "Please enter the filename prefix (e.g. SSH).")
+            return
+
+        self.btn_scan.setEnabled(False)
+        self.btn_scan.setText("Scanning...")
+        self.lbl_scan_status.setText("Probing matching MP4 files via ffprobe...")
+
+        def worker():
+            try:
+                res = self.engine.scan_folder(folder, prefix)
+                self.bridge.scan_finished.emit(res)
+            except Exception as exc:
+                self.bridge.scan_failed.emit(str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_scan_finished(self, res: MP4ScanResult) -> None:
+        self.btn_scan.setEnabled(True)
+        self.btn_scan.setText("🔍 Scan MP4 Files")
+        self.lbl_scan_status.setText(res.status_message)
+
+        self.table_scan.setRowCount(0)
+        for row_idx, row in enumerate(res.rows):
+            self.table_scan.insertRow(row_idx)
+            self.table_scan.setItem(row_idx, 0, QTableWidgetItem(str(row[0])))
+            self.table_scan.setItem(row_idx, 1, QTableWidgetItem(f"{row[1]:.3f}"))
+            self.table_scan.setItem(row_idx, 2, QTableWidgetItem(str(row[2])))
+
+    def _on_scan_failed(self, err: str) -> None:
+        self.btn_scan.setEnabled(True)
+        self.btn_scan.setText("🔍 Scan MP4 Files")
+        self.lbl_scan_status.setText(f"❌ Scan error: {err}")
+        self.table_scan.setRowCount(0)
+
+    def _start_processing(self) -> None:
+        if self._is_running:
+            return
+
+        folder = self.folder_edit.text().strip()
+        prefix = self.prefix_edit.text().strip()
+        target_dur = self.target_edit.text().strip()
+
+        if not folder or not os.path.isdir(folder):
+            QMessageBox.warning(self, "Invalid Folder", "Please select a valid folder containing MP4 files.")
+            return
+        if not prefix:
+            QMessageBox.warning(self, "Missing Prefix", "Please enter a filename prefix.")
+            return
+
+        self._is_running = True
+        self._cancel_event = threading.Event()
+        self._process_holder = [None]
+        self._start_time = time.time()
+        self._elapsed_timer.start()
+
+        self.btn_start.setEnabled(False)
+        self.btn_scan.setEnabled(False)
+        self.btn_stop.setVisible(True)
+        self.btn_stop.setEnabled(True)
+        self.badge_status.set_status("running")
+        self.prog_bar.setValue(0)
+        self.lbl_speed.setText("--")
+        self.lbl_fps.setText("--")
+        self.lbl_eta.setText("--:--")
+        self.lbl_elapsed.setText("00:00")
+        self.txt_log.clear()
+        self.table_results.setRowCount(0)
+        self.lbl_cycle_status.setText("Initializing cumulative processing...")
+
+        cycles = self.spin_cycles.value()
+        audio_boost = self.spin_audio_boost.value()
+        encoder_choice = self.combo_encoder.currentText()
+        crf = self.spin_crf.value()
+        preset = self.combo_preset.currentText()
+        max_keep_mp4s = self.spin_max_keep.value() if self.chk_max_keep.isChecked() else None
+
+        def worker():
+            try:
+                results = self.engine.run_cumulative_processing(
+                    folder=folder,
+                    prefix=prefix,
+                    target_duration=target_dur,
+                    cycles=cycles,
+                    audio_boost=audio_boost,
+                    encoder_choice=encoder_choice,
+                    crf=crf,
+                    preset=preset,
+                    max_keep_mp4s=max_keep_mp4s,
+                    on_log=self.bridge.log_received.emit,
+                    on_progress=self.bridge.progress_updated.emit,
+                    on_cycle_done=self.bridge.cycle_completed.emit,
+                    cancel_event=self._cancel_event,
+                    process_holder=self._process_holder,
+                )
+                self.bridge.run_finished.emit(results)
+            except Exception as exc:
+                self.bridge.run_failed.emit(str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _cancel_processing(self) -> None:
+        if not self._is_running:
+            return
+        if self._cancel_event:
+            self._cancel_event.set()
+        ctrl = self._process_holder[0] if self._process_holder else None
+        if ctrl:
+            ctrl.kill()
+        self.btn_stop.setEnabled(False)
+        self.lbl_cycle_status.setText("Cancelling active cycle...")
+
+    def _append_log(self, line: str) -> None:
+        self.txt_log.appendPlainText(line)
+        sb = self.txt_log.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    def _on_progress_updated(self, cycle: int, total_cycles: int, prog: JobProgress) -> None:
+        overall = (((cycle - 1) + (prog.percent / 100.0)) / max(1, total_cycles)) * 100.0
+        self.prog_bar.setValue(int(min(100, max(0, overall))))
+        self.lbl_cycle_status.setText(
+            f"Cycle {cycle}/{total_cycles} — Encoding ({prog.percent:.1f}%)"
+        )
+        self.lbl_speed.setText(prog.speed or "--")
+        self.lbl_fps.setText(f"{prog.fps:.1f}" if prog.fps > 0 else "--")
+
+        eta_s = int(max(0, prog.eta_sec))
+        em, es = divmod(eta_s, 60)
+        eh, em = divmod(em, 60)
+        self.lbl_eta.setText(f"{eh:02d}:{em:02d}:{es:02d}" if eh > 0 else f"{em:02d}:{es:02d}")
+
+    def _tick_elapsed(self) -> None:
+        if self._start_time is not None and self._is_running:
+            el = int(time.time() - self._start_time)
+            em, es = divmod(el, 60)
+            eh, em = divmod(em, 60)
+            self.lbl_elapsed.setText(f"{eh:02d}:{em:02d}:{es:02d}" if eh > 0 else f"{em:02d}:{es:02d}")
+
+    def _on_cycle_completed(self, res: MP4CycleResult) -> None:
+        row_idx = self.table_results.rowCount()
+        self.table_results.insertRow(row_idx)
+        self.table_results.setItem(row_idx, 0, QTableWidgetItem(str(res.cycle)))
+        self.table_results.setItem(row_idx, 1, QTableWidgetItem(str(res.files_merged)))
+        self.table_results.setItem(row_idx, 2, QTableWidgetItem(res.output_filename))
+        self.table_results.setItem(row_idx, 3, QTableWidgetItem(f"{res.actual_duration:.3f}"))
+        self.table_results.setItem(row_idx, 4, QTableWidgetItem(f"{res.speed_multiplier:.6f}x"))
+
+        # Action buttons
+        act_w = QWidget()
+        act_l = QHBoxLayout(act_w)
+        act_l.setContentsMargins(4, 2, 4, 2)
+        act_l.setSpacing(6)
+
+        btn_open = QPushButton("🎬 Open")
+        btn_open.setObjectName("TableActionBtnPrimary")
+        btn_open.setFixedHeight(24)
+        btn_open.clicked.connect(lambda _, p=res.output_path: self._open_file(p))
+
+        btn_dir = QPushButton("📂 Folder")
+        btn_dir.setObjectName("TableActionBtn")
+        btn_dir.setFixedHeight(24)
+        btn_dir.clicked.connect(lambda _, p=res.output_path: self._open_file_dir(p))
+
+        act_l.addWidget(btn_open)
+        act_l.addWidget(btn_dir)
+        self.table_results.setCellWidget(row_idx, 5, act_w)
+
+    def _open_file(self, path: str) -> None:
+        if path and os.path.exists(path):
+            os.startfile(path)
+
+    def _open_file_dir(self, path: str) -> None:
+        if path and os.path.exists(path):
+            os.startfile(os.path.dirname(path))
+
+    def _on_run_finished(self, results: List[MP4CycleResult]) -> None:
+        self._is_running = False
+        self._elapsed_timer.stop()
+        self.btn_start.setEnabled(True)
+        self.btn_scan.setEnabled(True)
+        self.btn_stop.setVisible(False)
+        self.badge_status.set_status("completed")
+        self.prog_bar.setValue(100)
+        self.lbl_eta.setText("00:00")
+        self.lbl_cycle_status.setText(f"✅ Completed {len(results)} cumulative cycle(s).")
+
+        banner = BannerAlert(
+            title="MP4Auto Cumulative Processing Complete!",
+            message=f"Generated {len(results)} merged MP4 file(s) in {self.folder_edit.text().strip()}",
+            level="info",
+        )
+        self.banner_area.addWidget(banner)
+
+    def _on_run_failed(self, err: str) -> None:
+        self._is_running = False
+        self._elapsed_timer.stop()
+        self.btn_start.setEnabled(True)
+        self.btn_scan.setEnabled(True)
+        self.btn_stop.setVisible(False)
+
+        is_cancelled = "cancelled" in err.lower()
+        self.badge_status.set_status("cancelled" if is_cancelled else "failed")
+        self.lbl_eta.setText("--:--")
+        self.lbl_cycle_status.setText(
+            "⏹ Processing cancelled." if is_cancelled else f"❌ Failed: {err.splitlines()[0][:120]}"
+        )
+        self._append_log(f"[ERROR] {err}")
+
+        if not is_cancelled:
+            banner = BannerAlert(
+                title="MP4Auto Processing Failed",
+                message=err.splitlines()[0][:140],
+                level="error",
+            )
+            self.banner_area.addWidget(banner)

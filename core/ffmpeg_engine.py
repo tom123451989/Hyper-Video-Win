@@ -135,13 +135,19 @@ class VideoEngine:
         if "nvenc" in codec:
             if gpu_index is not None and gpu_index >= 0:
                 opts += ["-gpu", str(gpu_index)]
-            opts += ["-preset", preset, "-cq", str(crf)]
+            nvenc_preset = preset
+            if preset == "ultrafast":
+                nvenc_preset = "p1"
+            elif preset == "veryfast":
+                nvenc_preset = "p2"
+            opts += ["-preset", nvenc_preset, "-cq", str(crf)]
         elif "amf" in codec:
             # AMF quality options: speed, balanced, quality
-            amf_quality = "speed" if preset in ("ultrafast", "fast") else ("balanced" if preset == "medium" else "quality")
+            amf_quality = "speed" if preset in ("ultrafast", "veryfast", "fast") else ("balanced" if preset == "medium" else "quality")
             opts += ["-usage", "transcoding", "-quality", amf_quality, "-rc", "cqp", "-qp_i", str(crf), "-qp_p", str(crf)]
         elif "qsv" in codec:
-            opts += ["-preset", preset, "-global_quality", str(crf)]
+            qsv_preset = "veryfast" if preset == "ultrafast" else preset
+            opts += ["-preset", qsv_preset, "-global_quality", str(crf)]
         else:
             opts += ["-preset", preset, "-crf", str(crf), "-threads", "0"]
         return opts

@@ -6,6 +6,11 @@ A high-performance Windows 11 desktop application for recursive multi-round vide
 
 ## ✨ Features & Capabilities
 
+- **Welcome Screen & Dual-App Suite**:
+  - **HyperVideo Win**: Recursive multi-round speed-up, stream-copy concatenation, batch queue, SQLite history & crash recovery.
+  - **MP4Auto Processor**: Native Windows 11 Fluent UI port of cumulative prefix MP4 merging (`SSH1 + SSH2 -> SSH3`), folder scanning, exact target duration matching (`sec`, `MM:SS`, `HH:MM:SS`), and multi-GPU / multi-core CPU encoding.
+  - **Switch App / Home** button in both workspaces to switch tools at any time.
+
 - **Modern Windows 11 Fluent GUI**:
   - Dark Mode & Light Mode with seamless 1-click live toggle.
   - Mica-inspired palettes, elevated card surfaces, Segoe UI Variable typography, rounded corners, and animated status badges.
@@ -39,7 +44,7 @@ A high-performance Windows 11 desktop application for recursive multi-round vide
 
 - **Deployment & Distribution**:
   - Standalone portable Windows executable: `HyperVideoWin.exe`.
-  - Professional Windows Inno Setup installer: `HyperVideoWin_Setup.exe` with Desktop, Start Menu, and Taskbar shortcuts, automatic clean upgrades, and user database retention choices.
+  - Professional Windows Inno Setup installer: `HyperSetTools_Setup.exe` (**Hyper Set Tools**, by **Chotu TPP**) with Desktop, Start Menu, and Taskbar shortcuts, automatic FFmpeg prerequisite check, automatic clean upgrades, and user database retention choices.
 
 ---
 
