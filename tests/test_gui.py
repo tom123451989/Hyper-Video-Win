@@ -358,11 +358,21 @@ def test_welcome_screen_and_mp4auto_switcher(qapp):
     win.mp4auto_workspace.chk_max_keep.setChecked(True)
     assert win.mp4auto_workspace.spin_max_keep.isEnabled()
 
-    # 8. Verify About buttons & AboutDialog across apps + Chotu TPP branding + offline docs
+    # 8. Verify About buttons & AboutDialog across apps + Source Code option + Welcome layout
     from gui.about_dialog import AboutDialog, get_resource_file
+    from gui.welcome_screen import SourceCodeDialog, find_source_code_dir
     assert win.welcome_screen.btn_about is not None
+    assert win.welcome_screen.btn_source_code is not None
     assert win.btn_about is not None
     assert win.mp4auto_workspace.btn_about is not None
+
+    win.show()
+    qapp.processEvents()
+    assert win.welcome_screen.lbl_sub.height() >= 28
+    assert find_source_code_dir() is not None
+    src_dlg = SourceCodeDialog(parent=win)
+    assert src_dlg.btn_open_folder.isEnabled()
+    src_dlg.close()
 
     dlg = AboutDialog(win.hardware_mgr, active_app="MP4Auto Processor", parent=win)
     assert "Hyper Set Tools" in dlg.windowTitle()

@@ -8,12 +8,126 @@ import sys
 from typing import Optional
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QFrame, QSizePolicy, QSpacerItem
+    QFrame, QSizePolicy, QDialog, QMessageBox
 )
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap, QCursor
+from PySide6.QtCore import Qt, Signal, QUrl
+from PySide6.QtGui import QPixmap, QCursor, QDesktopServices
 
 from core.hardware import HardwareManager
+
+GITHUB_REPO_URL = "https://github.com/tom123451989/Hyper-Video-Win"
+
+
+def find_source_code_dir() -> Optional[str]:
+    """Locate bundled source directory ({app}/source) or local git repo root."""
+    candidates = []
+    # 1. Next to installed executable (HyperSetTools_Setup.exe installs to {app}\source)
+    exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
+    candidates.append(os.path.join(exe_dir, "source"))
+    candidates.append(exe_dir)
+
+    # 2. Dev workspace root
+    dev_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidates.append(os.path.join(dev_root, "source"))
+    candidates.append(dev_root)
+
+    for d in candidates:
+        if os.path.isfile(os.path.join(d, "main.py")) and os.path.isdir(os.path.join(d, "core")) and os.path.isdir(os.path.join(d, "gui")):
+            return d
+    return None
+
+
+class SourceCodeDialog(QDialog):
+    """Developer portal dialog for accessing bundled source code and dev setup."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle("Developer Source Code — Hyper Set Tools")
+        self.resize(580, 320)
+        self.source_dir = find_source_code_dir()
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(14)
+
+        card = QFrame()
+        card.setObjectName("Card")
+        c_layout = QVBoxLayout(card)
+        c_layout.setSpacing(10)
+
+        lbl_title = QLabel("💻 Source Code & Developer Access")
+        lbl_title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        c_layout.addWidget(lbl_title)
+
+        if self.source_dir:
+            lbl_info = QLabel(
+                f"Full Python source code (HyperVideo Win, MP4Auto Processor, tests, docs, "
+                f"PyInstaller spec, and Inno Setup script) is available locally at:\n\n"
+                f"{self.source_dir}"
+            )
+        else:
+            lbl_info = QLabel(
+                "Local source folder was not found next to this portable executable.\n"
+                "Run HyperSetTools_Setup.exe to install bundled source code, or clone directly from GitHub."
+            )
+        lbl_info.setObjectName("CardSub")
+        lbl_info.setWordWrap(True)
+        lbl_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        c_layout.addWidget(lbl_info)
+        layout.addWidget(card)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+
+        self.btn_open_folder = QPushButton("📂 Open Source Folder")
+        self.btn_open_folder.setObjectName("PrimaryBtn")
+        self.btn_open_folder.setCursor(Qt.PointingHandCursor)
+        self.btn_open_folder.setEnabled(bool(self.source_dir))
+        self.btn_open_folder.clicked.connect(self._open_source_folder)
+        btn_row.addWidget(self.btn_open_folder)
+
+        self.btn_run_setup = QPushButton("🛠️ Run Dev Setup")
+        self.btn_run_setup.setCursor(Qt.PointingHandCursor)
+        self.btn_run_setup.setToolTip("Run setup_environment.bat to install Python, PySide6, pytest, and psutil")
+        self.btn_run_setup.clicked.connect(self._run_dev_setup)
+        btn_row.addWidget(self.btn_run_setup)
+
+        self.btn_github = QPushButton("🌐 GitHub Repository")
+        self.btn_github.setCursor(Qt.PointingHandCursor)
+        self.btn_github.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GITHUB_REPO_URL)))
+        btn_row.addWidget(self.btn_github)
+
+        layout.addLayout(btn_row)
+
+        close_row = QHBoxLayout()
+        close_row.addStretch()
+        btn_close = QPushButton("Close")
+        btn_close.setMinimumWidth(90)
+        btn_close.clicked.connect(self.accept)
+        close_row.addWidget(btn_close)
+        layout.addLayout(close_row)
+
+    def _open_source_folder(self) -> None:
+        if self.source_dir and os.path.isdir(self.source_dir):
+            os.startfile(self.source_dir)
+
+    def _run_dev_setup(self) -> None:
+        candidates = []
+        if self.source_dir:
+            candidates.append(os.path.join(self.source_dir, "setup_environment.bat"))
+        exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
+        candidates.append(os.path.join(exe_dir, "setup_environment.bat"))
+        for bat in candidates:
+            if os.path.isfile(bat):
+                os.startfile(bat)
+                return
+        QMessageBox.information(
+            self,
+            "Setup Script Not Found",
+            f"setup_environment.bat was not found locally. You can download it from:\n{GITHUB_REPO_URL}",
+        )
 
 
 class ClickableAppCard(QFrame):
@@ -73,10 +187,17 @@ class WelcomeScreen(QWidget):
         top_bar.addStretch()
 
         best = self.hardware_mgr.select_best_device()
-        hw_text = f"⚡ {best.vendor}: {best.name[:28]}" if best.vendor != "CPU" else f"💻 {best.name}"
+        hw_text = f"⚡ {best.vendor}: {best.name}" if best.vendor != "CPU" else f"💻 {best.name}"
         self.lbl_hw = QLabel(hw_text)
         self.lbl_hw.setStyleSheet("font-size: 12px; font-weight: 600; color: #0078D4; padding: 0 8px;")
         top_bar.addWidget(self.lbl_hw)
+
+        self.btn_source_code = QPushButton("💻 Source Code")
+        self.btn_source_code.setObjectName("ThemeToggleBtn")
+        self.btn_source_code.setCursor(Qt.PointingHandCursor)
+        self.btn_source_code.setToolTip("Access bundled Python source code, tests & build scripts for development")
+        self.btn_source_code.clicked.connect(self._open_source_dialog)
+        top_bar.addWidget(self.btn_source_code)
 
         self.btn_about = QPushButton("ℹ️ About & Docs")
         self.btn_about.setObjectName("ThemeToggleBtn")
@@ -96,21 +217,24 @@ class WelcomeScreen(QWidget):
 
         # Hero Section
         hero_box = QVBoxLayout()
-        hero_box.setSpacing(8)
-        hero_box.setAlignment(Qt.AlignCenter)
+        hero_box.setSpacing(10)
 
         lbl_hero = QLabel("Choose Your Video Processing Workspace")
         lbl_hero.setObjectName("WelcomeHeroTitle")
         lbl_hero.setAlignment(Qt.AlignCenter)
+        lbl_hero.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         hero_box.addWidget(lbl_hero)
 
-        lbl_sub = QLabel(
+        self.lbl_sub = QLabel(
             "Select an application below based on your workflow. You can switch between tools anytime."
         )
-        lbl_sub.setObjectName("WelcomeHeroSub")
-        lbl_sub.setAlignment(Qt.AlignCenter)
-        lbl_sub.setWordWrap(True)
-        hero_box.addWidget(lbl_sub)
+        self.lbl_sub.setObjectName("WelcomeHeroSub")
+        self.lbl_sub.setAlignment(Qt.AlignCenter)
+        self.lbl_sub.setWordWrap(True)
+        self.lbl_sub.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        self.lbl_sub.setMinimumHeight(28)
+        self.lbl_sub.setContentsMargins(16, 2, 16, 6)
+        hero_box.addWidget(self.lbl_sub)
 
         root.addLayout(hero_box)
         root.addSpacing(12)
@@ -219,3 +343,10 @@ class WelcomeScreen(QWidget):
             self.btn_theme.setText("🌙 Dark Mode")
         else:
             self.btn_theme.setText("☀️ Light Mode")
+
+    def _open_source_dialog(self) -> None:
+        dlg = SourceCodeDialog(parent=self)
+        win = self.window()
+        if win:
+            dlg.setStyleSheet(win.styleSheet())
+        dlg.exec()

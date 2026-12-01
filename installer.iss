@@ -55,9 +55,25 @@ Source: "resources\icon.png"; DestDir: "{app}\resources"; Flags: ignoreversion
 Source: "docs\USER_GUIDE.html"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "setup_environment.bat"; DestDir: "{app}"; Flags: ignoreversion
 
+; Bundled Developer Source Code ({app}\source)
+Source: "main.py"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "HyperVideoWin.spec"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "installer.iss"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "create_icon.py"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "run_app.bat"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "setup_environment.bat"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "README.md"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "Multi_Round_Video_Speed_Up_+_Join.ipynb"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "core\*.py"; DestDir: "{app}\source\core"; Flags: ignoreversion
+Source: "gui\*.py"; DestDir: "{app}\source\gui"; Flags: ignoreversion
+Source: "tests\*.py"; DestDir: "{app}\source\tests"; Flags: ignoreversion
+Source: "docs\*"; DestDir: "{app}\source\docs"; Flags: ignoreversion
+Source: "resources\*"; DestDir: "{app}\source\resources"; Flags: ignoreversion
+
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startmenuicon; IconFilename: "{app}\resources\icon.ico"
 Name: "{autoprograms}\{#MyAppName} User Guide"; Filename: "{app}\docs\USER_GUIDE.html"; Tasks: startmenuicon
+Name: "{autoprograms}\{#MyAppName} Source Code"; Filename: "{app}\source"; Tasks: startmenuicon
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; IconFilename: "{app}\resources\icon.ico"
 Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: taskbaricon; IconFilename: "{app}\resources\icon.ico"
 
@@ -101,6 +117,8 @@ begin
   AppDir := ExpandConstant('{app}');
   if DirExists(AppDir) then
   begin
+    if DirExists(AppDir + '\source') then
+      DelTree(AppDir + '\source', True, True, True);
     if FindFirst(AppDir + '\*.*', FindRec) then
     begin
       try
