@@ -21,6 +21,7 @@ from core.hardware import HardwareManager
 from core.database import JobDatabase
 from core.ffmpeg_engine import JobProgress, FFmpegProcessController
 from core.mp4auto_engine import MP4AutoEngine, MP4ScanResult, MP4CycleResult
+from core.process_utils import open_path
 from gui.components import FluentCard, StatusBadge, BannerAlert, get_current_theme
 
 
@@ -556,7 +557,7 @@ class MP4AutoWorkspace(QWidget):
     def _open_target_folder(self) -> None:
         d = self.folder_edit.text().strip()
         if d and os.path.isdir(d):
-            os.startfile(d)
+            open_path(d)
         else:
             QMessageBox.information(self, "Folder Not Found", "Please select a valid folder first.")
 
@@ -737,11 +738,11 @@ class MP4AutoWorkspace(QWidget):
 
     def _open_file(self, path: str) -> None:
         if path and os.path.exists(path):
-            os.startfile(path)
+            open_path(path)
 
     def _open_file_dir(self, path: str) -> None:
         if path and os.path.exists(path):
-            os.startfile(os.path.dirname(path))
+            open_path(os.path.dirname(path))
 
     def _on_run_finished(self, results: List[MP4CycleResult]) -> None:
         self._is_running = False

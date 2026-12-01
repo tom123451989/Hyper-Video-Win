@@ -66,7 +66,7 @@ class AboutDialog(QDialog):
         lbl_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         info_col.addWidget(lbl_title)
 
-        lbl_dev = QLabel("Developer: Chotu TPP  •  Windows 11 Video Automation Suite")
+        lbl_dev = QLabel("Developer: Chotu TPP  •  Windows / Ubuntu Linux / macOS Suite")
         lbl_dev.setStyleSheet("font-size: 13px; font-weight: 600; color: #0078D4;")
         info_col.addWidget(lbl_dev)
 

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal
 
 from core.database import JobDatabase
+from core.process_utils import open_path
 from gui.components import FluentCard, StatusBadge, format_number_human
 
 class TabHistory(QWidget):
@@ -222,13 +223,13 @@ class TabHistory(QWidget):
         if self.selected_job_id:
             job = self.db.get_job(self.selected_job_id)
             if job and os.path.isfile(job["final_file"]):
-                os.startfile(job["final_file"])
+                open_path(job["final_file"])
 
     def _open_output_folder(self) -> None:
         if self.selected_job_id:
             job = self.db.get_job(self.selected_job_id)
             if job and os.path.exists(job["output_dir"]):
-                os.startfile(job["output_dir"])
+                open_path(job["output_dir"])
 
     def _delete_selected_job(self) -> None:
         if not self.selected_job_id:

@@ -60,20 +60,34 @@ def main() -> None:
     app.setApplicationName("Hyper Set Tools")
     app.setOrganizationName("Chotu TPP")
 
-    # Set Application Icon
-    icon_path = get_resource_path(os.path.join("resources", "icon.ico"))
-    if not os.path.exists(icon_path):
-        icon_path = get_resource_path(os.path.join("resources", "icon.png"))
-    if os.path.exists(icon_path):
+    # Set Application Icon (prefer .ico on Windows, .png on Linux/macOS)
+    if sys.platform == "win32":
+        icon_candidates = [
+            get_resource_path(os.path.join("resources", "icon.ico")),
+            get_resource_path(os.path.join("resources", "icon.png")),
+        ]
+    else:
+        icon_candidates = [
+            get_resource_path(os.path.join("resources", "icon.png")),
+            get_resource_path(os.path.join("resources", "icon.ico")),
+        ]
+    icon_path = next((p for p in icon_candidates if os.path.exists(p)), "")
+    if icon_path:
         app.setWindowIcon(QIcon(icon_path))
 
-    # Set default modern font (Segoe UI Variable if available, Segoe UI fallback)
-    font = QFont("Segoe UI Variable Text", 10)
+    # Set default modern sans font per OS
+    if sys.platform == "darwin":
+        font_family = "Helvetica Neue"
+    elif sys.platform.startswith("linux"):
+        font_family = "Ubuntu"
+    else:
+        font_family = "Segoe UI Variable Text"
+    font = QFont(font_family, 10)
     font.setStyleHint(QFont.SansSerif)
     app.setFont(font)
 
     window = MainWindow(db_path=args.db)
-    if os.path.exists(icon_path):
+    if icon_path:
         window.setWindowIcon(QIcon(icon_path))
     window.show()
 

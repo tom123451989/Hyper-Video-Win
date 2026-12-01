@@ -5,6 +5,7 @@ hardware encoder configuration, process pause/resume, and crash recovery.
 
 from __future__ import annotations
 import os
+import signal
 import subprocess
 import shutil
 import tempfile
@@ -33,14 +34,15 @@ class JobProgress:
     target_duration_sec: float
 
 class FFmpegProcessController:
-    """Manages an active FFmpeg subprocess with Windows NtSuspend/NtResume support."""
+    """Manages an active FFmpeg subprocess with cross-platform pause/resume (NtSuspend on Windows, SIGSTOP/SIGCONT on POSIX)."""
     def __init__(self, process: subprocess.Popen):
         self.process = process
         self.pid = process.pid
         self.is_paused = False
         self._lock = threading.Lock()
         self._handle = None
-        self._init_handle()
+        if os.name == "nt":
+            self._init_handle()
 
     def _init_handle(self) -> None:
         try:
@@ -51,27 +53,53 @@ class FFmpegProcessController:
 
     def pause(self) -> bool:
         with self._lock:
-            if self.is_paused or not self._handle:
+            if self.is_paused:
                 return False
-            try:
-                res = ctypes.windll.ntdll.NtSuspendProcess(self._handle)
-                self.is_paused = (res == 0)
-                return self.is_paused
-            except Exception:
-                return False
+            if os.name == "nt":
+                if not self._handle:
+                    return False
+                try:
+                    res = ctypes.windll.ntdll.NtSuspendProcess(self._handle)
+                    self.is_paused = (res == 0)
+                    return self.is_paused
+                except Exception:
+                    return False
+            else:
+                try:
+                    sigstop = getattr(signal, "SIGSTOP", None)
+                    if sigstop is None or self.process.poll() is not None:
+                        return False
+                    os.kill(self.pid, sigstop)
+                    self.is_paused = True
+                    return True
+                except Exception:
+                    return False
 
     def resume(self) -> bool:
         with self._lock:
-            if not self.is_paused or not self._handle:
+            if not self.is_paused:
                 return False
-            try:
-                res = ctypes.windll.ntdll.NtResumeProcess(self._handle)
-                if res == 0:
+            if os.name == "nt":
+                if not self._handle:
+                    return False
+                try:
+                    res = ctypes.windll.ntdll.NtResumeProcess(self._handle)
+                    if res == 0:
+                        self.is_paused = False
+                        return True
+                    return False
+                except Exception:
+                    return False
+            else:
+                try:
+                    sigcont = getattr(signal, "SIGCONT", None)
+                    if sigcont is None or self.process.poll() is not None:
+                        return False
+                    os.kill(self.pid, sigcont)
                     self.is_paused = False
                     return True
-                return False
-            except Exception:
-                return False
+                except Exception:
+                    return False
 
     def kill(self) -> None:
         with self._lock:
@@ -84,7 +112,7 @@ class FFmpegProcessController:
             self.close()
 
     def close(self) -> None:
-        if self._handle:
+        if os.name == "nt" and self._handle:
             try:
                 ctypes.windll.kernel32.CloseHandle(self._handle)
             except Exception:
@@ -130,7 +158,7 @@ class VideoEngine:
 
     @staticmethod
     def build_encoder_options(codec: str, preset: str, crf: int, gpu_index: Optional[int] = None) -> List[str]:
-        """Build vendor-compatible options for NVENC, AMF, QSV, and CPU encoders."""
+        """Build vendor-compatible options for NVENC, AMF, QSV, VideoToolbox, and CPU encoders."""
         opts = ["-c:v", codec]
         if "nvenc" in codec:
             if gpu_index is not None and gpu_index >= 0:
@@ -148,6 +176,10 @@ class VideoEngine:
         elif "qsv" in codec:
             qsv_preset = "veryfast" if preset == "ultrafast" else preset
             opts += ["-preset", qsv_preset, "-global_quality", str(crf)]
+        elif "videotoolbox" in codec:
+            # Apple VideoToolbox uses -q:v (1..100, higher is better quality)
+            vt_quality = max(1, min(100, int(round(100 - crf * 1.5))))
+            opts += ["-q:v", str(vt_quality), "-allow_sw", "1"]
         else:
             opts += ["-preset", preset, "-crf", str(crf), "-threads", "0"]
         return opts

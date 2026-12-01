@@ -16,6 +16,7 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from core.database import JobDatabase
 from core.hardware import HardwareManager
 from core.forecaster import DiskForecaster
+from core.process_utils import open_path
 from gui.components import FluentCard, StatusBadge, format_number_human, get_current_theme
 
 class VideoDropLineEdit(QLineEdit):
@@ -363,7 +364,7 @@ class TabQueue(QWidget):
             in_file = self.input_edit.text().strip()
             d = os.path.dirname(in_file) if os.path.isfile(in_file) else ""
         if d and os.path.isdir(d):
-            os.startfile(d)
+            open_path(d)
         else:
             QMessageBox.information(self, "Output Folder", "Output folder does not exist or has not been chosen yet.")
 
@@ -588,7 +589,7 @@ class TabQueue(QWidget):
 
     def _open_file(self, path: Optional[str]) -> None:
         if path and os.path.isfile(path):
-            os.startfile(path)
+            open_path(path)
         else:
             QMessageBox.information(self, "Open Video", "Output video file does not exist or has been moved.")
 
@@ -596,6 +597,6 @@ class TabQueue(QWidget):
         if path:
             folder = os.path.dirname(path) if os.path.isfile(path) else path
             if os.path.isdir(folder):
-                os.startfile(folder)
+                open_path(folder)
                 return
         QMessageBox.information(self, "Open Folder", "Output folder does not exist.")

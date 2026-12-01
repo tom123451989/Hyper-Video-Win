@@ -6,11 +6,17 @@ Completely silent execution with zero command prompt window flickers.
 
 from __future__ import annotations
 import os
+import sys
 import shutil
 import ctypes
 import time
 from typing import Dict, List, Optional, Any, Set
 from dataclasses import dataclass, field
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 from core.process_utils import run_silent, find_ffmpeg_binary
 
@@ -116,28 +122,57 @@ class HardwareManager:
         self.refresh_devices()
 
     def _find_nvidia_smi(self) -> Optional[str]:
-        """Locate nvidia-smi.exe in PATH or standard system directories."""
+        """Locate nvidia-smi binary across PATH or OS standard directories."""
         in_path = shutil.which("nvidia-smi")
         if in_path:
             return in_path
-        candidates = [
-            r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
-            r"C:\Windows\System32\nvidia-smi.exe",
-            os.path.expandvars(r"%ProgramFiles%\NVIDIA Corporation\NVSMI\nvidia-smi.exe"),
-        ]
+        if os.name == "nt":
+            candidates = [
+                r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
+                r"C:\Windows\System32\nvidia-smi.exe",
+                os.path.expandvars(r"%ProgramFiles%\NVIDIA Corporation\NVSMI\nvidia-smi.exe"),
+            ]
+        else:
+            candidates = [
+                "/usr/bin/nvidia-smi",
+                "/usr/local/bin/nvidia-smi",
+                "/usr/local/nvidia/bin/nvidia-smi",
+            ]
         for p in candidates:
             if os.path.isfile(p):
                 return p
         return None
 
+    def _read_linux_proc_stat(self) -> Optional[tuple[int, int]]:
+        """Read (idle, total) CPU jiffies from /proc/stat on Linux."""
+        try:
+            with open("/proc/stat", "r", encoding="utf-8") as f:
+                first_line = f.readline()
+            parts = first_line.split()
+            if parts and parts[0] == "cpu" and len(parts) >= 5:
+                vals = [int(x) for x in parts[1:]]
+                idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+                total = sum(vals)
+                return idle, total
+        except Exception:
+            pass
+        return None
+
     def _init_cpu_times(self) -> None:
         """Initialize CPU counter baseline."""
         try:
-            idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
-            if ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
-                self._prev_idle = (idle.dwHighDateTime << 32) + idle.dwLowDateTime
-                self._prev_kernel = (kernel.dwHighDateTime << 32) + kernel.dwLowDateTime
-                self._prev_user = (user.dwHighDateTime << 32) + user.dwLowDateTime
+            if os.name == "nt":
+                idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
+                if ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+                    self._prev_idle = (idle.dwHighDateTime << 32) + idle.dwLowDateTime
+                    self._prev_kernel = (kernel.dwHighDateTime << 32) + kernel.dwLowDateTime
+                    self._prev_user = (user.dwHighDateTime << 32) + user.dwLowDateTime
+            elif psutil is not None:
+                psutil.cpu_percent(interval=None)
+            elif sys.platform.startswith("linux"):
+                stat = self._read_linux_proc_stat()
+                if stat:
+                    self._prev_idle, self._prev_kernel = stat
         except Exception:
             pass
 
@@ -304,6 +339,42 @@ class HardwareManager:
             is_available=True
         )]
 
+    def detect_apple_gpus(self) -> List[GPUDevice]:
+        """Detect Apple Silicon / macOS VideoToolbox hardware acceleration."""
+        if sys.platform != "darwin":
+            return []
+        compiled = self.get_compiled_encoders()
+        if compiled and not any("videotoolbox" in enc for enc in compiled):
+            return []
+
+        codecs = []
+        if self.probe_encoder("h264_videotoolbox"):
+            codecs.append("h264_videotoolbox")
+        if self.probe_encoder("hevc_videotoolbox"):
+            codecs.append("hevc_videotoolbox")
+
+        if not codecs:
+            return []
+
+        chip_name = "Apple VideoToolbox Hardware Encoder"
+        try:
+            res = run_silent(["sysctl", "-n", "machdep.cpu.brand_string"], timeout=2.0)
+            if res.returncode == 0 and res.stdout.strip():
+                chip_name = f"{res.stdout.strip()} (VideoToolbox)"
+        except Exception:
+            pass
+
+        return [GPUDevice(
+            index=0,
+            name=chip_name,
+            vendor="Apple",
+            vram_total_mb=0.0,
+            driver_version="macOS VideoToolbox",
+            supported_codecs=codecs,
+            preferred_codec=codecs[0],
+            is_available=True
+        )]
+
     def get_cpu_device(self) -> GPUDevice:
         """Create CPU fallback device."""
         codecs = []
@@ -341,7 +412,11 @@ class HardwareManager:
         intel_devs = self.detect_intel_gpus()
         devs.extend(intel_devs)
 
-        # 4. CPU (reliable software fallback)
+        # 4. Apple VideoToolbox (macOS)
+        apple_devs = self.detect_apple_gpus()
+        devs.extend(apple_devs)
+
+        # 5. CPU (reliable software fallback)
         cpu_dev = self.get_cpu_device()
         devs.append(cpu_dev)
 
@@ -349,40 +424,77 @@ class HardwareManager:
         return self.devices
 
     def get_system_memory(self) -> tuple[float, float, float]:
-        """Return (used_mb, total_mb, percent) using kernel32 GlobalMemoryStatusEx."""
+        """Return (used_mb, total_mb, percent) across Windows, Linux, and macOS."""
         try:
-            stat = MEMORYSTATUSEX()
-            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))
-            total_mb = stat.ullTotalPhys / (1024 * 1024)
-            avail_mb = stat.ullAvailPhys / (1024 * 1024)
-            used_mb = total_mb - avail_mb
-            pct = float(stat.dwMemoryLoad)
-            return used_mb, total_mb, pct
+            if os.name == "nt":
+                stat = MEMORYSTATUSEX()
+                stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+                ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))
+                total_mb = stat.ullTotalPhys / (1024 * 1024)
+                avail_mb = stat.ullAvailPhys / (1024 * 1024)
+                used_mb = total_mb - avail_mb
+                pct = float(stat.dwMemoryLoad)
+                return used_mb, total_mb, pct
+
+            if psutil is not None:
+                vm = psutil.virtual_memory()
+                return (vm.used / (1024 * 1024)), (vm.total / (1024 * 1024)), float(vm.percent)
+
+            if sys.platform.startswith("linux") and os.path.isfile("/proc/meminfo"):
+                meminfo: Dict[str, int] = {}
+                with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                    for line in f:
+                        if ":" in line:
+                            k, v = line.split(":", 1)
+                            parts = v.strip().split()
+                            if parts and parts[0].isdigit():
+                                meminfo[k.strip()] = int(parts[0])
+                total_kb = meminfo.get("MemTotal", 0)
+                avail_kb = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
+                if total_kb > 0:
+                    used_kb = max(0, total_kb - avail_kb)
+                    return used_kb / 1024.0, total_kb / 1024.0, (used_kb / total_kb) * 100.0
         except Exception:
-            return 0.0, 0.0, 0.0
+            pass
+        return 0.0, 0.0, 0.0
 
     def get_cpu_utilization(self) -> float:
-        """Return instantaneous CPU utilization percentage."""
+        """Return instantaneous CPU utilization percentage across Windows, Linux, and macOS."""
         try:
-            idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
-            if ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
-                cur_idle = (idle.dwHighDateTime << 32) + idle.dwLowDateTime
-                cur_kernel = (kernel.dwHighDateTime << 32) + kernel.dwLowDateTime
-                cur_user = (user.dwHighDateTime << 32) + user.dwLowDateTime
+            if os.name == "nt":
+                idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
+                if ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+                    cur_idle = (idle.dwHighDateTime << 32) + idle.dwLowDateTime
+                    cur_kernel = (kernel.dwHighDateTime << 32) + kernel.dwLowDateTime
+                    cur_user = (user.dwHighDateTime << 32) + user.dwLowDateTime
 
-                d_idle = cur_idle - self._prev_idle
-                d_kernel = cur_kernel - self._prev_kernel
-                d_user = cur_user - self._prev_user
+                    d_idle = cur_idle - self._prev_idle
+                    d_kernel = cur_kernel - self._prev_kernel
+                    d_user = cur_user - self._prev_user
 
-                self._prev_idle = cur_idle
-                self._prev_kernel = cur_kernel
-                self._prev_user = cur_user
+                    self._prev_idle = cur_idle
+                    self._prev_kernel = cur_kernel
+                    self._prev_user = cur_user
 
-                total = d_kernel + d_user
-                if total > 0:
-                    pct = 100.0 * (1.0 - (d_idle / total))
-                    return max(0.0, min(100.0, pct))
+                    total = d_kernel + d_user
+                    if total > 0:
+                        pct = 100.0 * (1.0 - (d_idle / total))
+                        return max(0.0, min(100.0, pct))
+
+            if psutil is not None:
+                return float(psutil.cpu_percent(interval=None))
+
+            if sys.platform.startswith("linux"):
+                stat = self._read_linux_proc_stat()
+                if stat:
+                    cur_idle, cur_total = stat
+                    d_idle = cur_idle - self._prev_idle
+                    d_total = cur_total - self._prev_kernel
+                    self._prev_idle = cur_idle
+                    self._prev_kernel = cur_total
+                    if d_total > 0:
+                        pct = 100.0 * (1.0 - (d_idle / d_total))
+                        return max(0.0, min(100.0, pct))
         except Exception:
             pass
         return 0.0

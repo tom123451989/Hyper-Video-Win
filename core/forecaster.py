@@ -47,7 +47,7 @@ class DiskForecaster:
                     break
                 target = parent
             if not target or not os.path.exists(target):
-                target = os.environ.get("SystemDrive", "C:") + "\\"
+                target = (os.environ.get("SystemDrive", "C:") + "\\") if os.name == "nt" else "/"
             usage = shutil.disk_usage(target)
             return usage.free
         except Exception:

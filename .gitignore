@@ -24,3 +24,11 @@ htmlcov/
 temp/
 tmp/
 vendor/
+.venv/
+linux/pkg_root/
+macos/stage/
+macos/*.icns
+*.deb
+*.dmg
+*.tar.gz
+

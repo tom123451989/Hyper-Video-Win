@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt, Signal
 
 from core.database import JobDatabase
 from core.ffmpeg_engine import JobProgress
+from core.process_utils import open_path
 from gui.components import FluentCard, StatusBadge, format_number_human
 
 class TabActive(QWidget):
@@ -338,7 +339,7 @@ class TabActive(QWidget):
 
     def _on_open_video_clicked(self) -> None:
         if self._current_final_file and os.path.isfile(self._current_final_file):
-            os.startfile(self._current_final_file)
+            open_path(self._current_final_file)
         else:
             QMessageBox.information(self, "Open Video", "Output video file not found.")
 
@@ -346,7 +347,7 @@ class TabActive(QWidget):
         if self._current_final_file:
             d = os.path.dirname(self._current_final_file)
             if os.path.isdir(d):
-                os.startfile(d)
+                open_path(d)
                 return
         QMessageBox.information(self, "Open Folder", "Output folder not found.")
 

@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import os
-from PyInstaller.utils.hooks import collect_submodules
+import sys
 
 block_cipher = None
 
@@ -16,7 +16,6 @@ hidden_imports = [
     'PySide6.QtWidgets',
     'sqlite3',
     'ctypes',
-    'ctypes.wintypes',
     'core',
     'core.database',
     'core.hardware',
@@ -43,6 +42,22 @@ hidden_imports = [
     'gui.main_window',
 ]
 
+if sys.platform == 'win32':
+    hidden_imports.append('ctypes.wintypes')
+    app_name = 'HyperVideoWin'
+    icon_file = 'resources/icon.ico' if os.path.exists('resources/icon.ico') else None
+elif sys.platform == 'darwin':
+    app_name = 'HyperSetTools'
+    if os.path.exists('macos/AppIcon.icns'):
+        icon_file = 'macos/AppIcon.icns'
+    elif os.path.exists('resources/icon.png'):
+        icon_file = 'resources/icon.png'
+    else:
+        icon_file = None
+else:
+    app_name = 'HyperSetTools'
+    icon_file = 'resources/icon.png' if os.path.exists('resources/icon.png') else None
+
 a = Analysis(
     ['main.py'],
     pathex=['.'],
@@ -61,25 +76,67 @@ a = Analysis(
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    [],
-    name='HyperVideoWin',
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=False,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon='resources/icon.ico',
-)
+if sys.platform == 'darwin':
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name=app_name,
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon=icon_file,
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        strip=False,
+        upx=False,
+        name=app_name,
+    )
+    app = BUNDLE(
+        coll,
+        name='Hyper Set Tools.app',
+        icon=icon_file,
+        bundle_identifier='com.chotutpp.hypersettools',
+        info_plist={
+            'CFBundleDisplayName': 'Hyper Set Tools',
+            'CFBundleName': 'Hyper Set Tools',
+            'CFBundleShortVersionString': '2.0.0',
+            'CFBundleVersion': '2.0.0',
+            'NSHighResolutionCapable': True,
+            'NSPrincipalClass': 'NSApplication',
+        },
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        [],
+        name=app_name,
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon=icon_file,
+    )

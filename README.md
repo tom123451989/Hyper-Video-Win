@@ -43,65 +43,78 @@ A high-performance Windows 11 desktop application for recursive multi-round vide
   - Configurable volume boost with **True-Peak Limiter** (`alimiter`) to prevent clipping and distortion.
   - Optional EBU R128 dynamic loudness leveling.
 
-- **Deployment & Distribution**:
-  - Standalone portable Windows executable: `HyperVideoWin.exe`.
-  - Professional Windows Inno Setup installer: `HyperSetTools_Setup.exe` (**Hyper Set Tools**, by **Chotu TPP**) with Desktop, Start Menu, and Taskbar shortcuts, automatic FFmpeg prerequisite check, automatic clean upgrades, and user database retention choices.
+- **Deployment & Distribution (Cross-Platform)**:
+  - **Windows**: Standalone portable `HyperVideoWin.exe` + all-in-one Inno Setup installer `HyperSetTools_Setup.exe` (bundles Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, Desktop/Start Menu icons, source code, and DB retention options).
+  - **Ubuntu / Linux**: One-command installer `./install_linux.sh` (auto-installs Python 3, isolated venv, PySide6 + XCB libraries, FFmpeg, desktop/menu shortcuts, bundled source, and DB retention/uninstall support) + native `.deb` (`HyperSetTools_2.0.0_linux_amd64.deb`) and portable `.tar.gz` packager (`linux/build_deb.sh`).
+  - **macOS (Apple Silicon & Intel)**: Double-clickable `install_macos.command` + `.app`/`.dmg` packager (`macos/build_macos.sh`) with Homebrew Python/FFmpeg setup, Apple VideoToolbox acceleration, Application/Desktop icon, bundled source, and DB retention/uninstall support.
+  - **GitHub Actions CI**: Automated `.github/workflows/build_installers.yml` builds native Ubuntu `.deb`/`.tar.gz` and macOS `.dmg` packages alongside cross-platform tests.
 
 ---
 
 ## 🚀 Quick Start
 
-### Option A: Install via Windows Setup Installer (Recommended)
-Run `HyperVideoWin_Setup.exe` and follow the setup wizard.
+### Windows
+- **Setup Installer (Recommended)**: Run `HyperSetTools_Setup.exe` and follow the setup wizard.
+- **Portable Executable**: Run `HyperVideoWin.exe` directly.
+- **From Source**: Double-click `setup_environment.bat`, then run `python main.py` or `run_app.bat`.
 
-### Option B: Portable Executable
-Run `HyperVideoWin.exe` directly (no installation or Python required).
+### Ubuntu / Debian / Linux
+- **One-Step Installer (Install Python, PySide6, FFmpeg, Shortcuts & Source)**:
+  ```bash
+  chmod +x install_linux.sh
+  ./install_linux.sh          # Per-user (~/.local/share/HyperSetTools)
+  # Or system-wide:
+  ./install_linux.sh --system
+  ```
+- **Or install native `.deb` package** (download from GitHub Actions / Releases, or build with `bash linux/build_deb.sh`):
+  ```bash
+  sudo apt install ./HyperSetTools_2.0.0_linux_amd64.deb
+  hypersettools
+  ```
+- **Uninstall cleanly (prompts to keep/delete `hyper_video.db`)**:
+  ```bash
+  ./install_linux.sh --uninstall
+  ```
 
-### Option C: Run from Source
-```powershell
-python main.py
-```
-Or double-click `run_app.bat`.
+### macOS (Apple Silicon & Intel)
+- **Double-Click / Terminal Installer (Homebrew, Python 3, FFmpeg, `.app` Bundle & Source)**:
+  Double-click `install_macos.command` in Finder, or run:
+  ```bash
+  chmod +x install_macos.command
+  ./install_macos.command
+  ```
+- **Or install from `.dmg`** (download from GitHub Actions / Releases, or build on macOS with `bash macos/build_macos.sh`):
+  Drag `Hyper Set Tools.app` into `Applications`.
+- **Uninstall cleanly (prompts to keep/delete `hyper_video.db`)**:
+  ```bash
+  ./install_macos.command --uninstall
+  ```
 
-### Probe Hardware from CLI:
-```powershell
+### Probe Hardware & Run Tests
+```bash
 python main.py --test-hardware
-```
-
-### Running Automated Test Suite (22 Tests):
-```powershell
-python -m pytest tests -v
+python -m pytest tests/ -v
 ```
 
 ---
 
-## 🛠️ Building & Packaging
+## 🛠️ Building Installers
 
-### Rebuild Standalone Executable (PyInstaller):
+### Windows Executable & Inno Setup Installer:
 ```powershell
 python -m PyInstaller HyperVideoWin.spec --noconfirm
 Copy-Item dist\HyperVideoWin.exe .\HyperVideoWin.exe -Force
-```
-
-### Rebuild Windows Installer (Inno Setup):
-```powershell
 & "C:\Program Files\Inno Setup 7\ISCC.exe" installer.iss
-Copy-Item installer\HyperVideoWin_Setup_v2.0.0.exe .\HyperVideoWin_Setup.exe -Force
-```
-Double-click `run_app.bat` or run from PowerShell / Command Prompt:
-```powershell
-python main.py
 ```
 
-To probe and list all detected hardware devices from CLI:
-```powershell
-python main.py --test-hardware
+### Ubuntu `.deb` & Portable Linux `.tar.gz`:
+```bash
+bash linux/build_deb.sh
 ```
 
-### 2. Running Automated Tests
-Run the complete test suite (15 unit and integration tests):
-```powershell
-python -m pytest tests -v
+### macOS `.app` Bundle & `.dmg`:
+```bash
+bash macos/build_macos.sh
 ```
 
 ---

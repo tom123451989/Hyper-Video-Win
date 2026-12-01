@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal
 
 from core.database import JobDatabase
-from core.process_utils import find_ffmpeg_binary
+from core.process_utils import find_ffmpeg_binary, open_path
 from gui.components import FluentCard
 
 class TabSettings(QWidget):
@@ -179,19 +179,21 @@ class TabSettings(QWidget):
             self.edit_def_output.setText(p)
 
     def _browse_ffmpeg(self) -> None:
-        p, _ = QFileDialog.getOpenFileName(self, "Locate ffmpeg.exe", "", "Executables (*.exe);;All Files (*.*)")
+        flt = "Executables (*.exe);;All Files (*.*)" if os.name == "nt" else "All Files (*)"
+        p, _ = QFileDialog.getOpenFileName(self, "Locate ffmpeg binary", "", flt)
         if p:
             self.edit_ffmpeg.setText(p)
 
     def _browse_ffprobe(self) -> None:
-        p, _ = QFileDialog.getOpenFileName(self, "Locate ffprobe.exe", "", "Executables (*.exe);;All Files (*.*)")
+        flt = "Executables (*.exe);;All Files (*.*)" if os.name == "nt" else "All Files (*)"
+        p, _ = QFileDialog.getOpenFileName(self, "Locate ffprobe binary", "", flt)
         if p:
             self.edit_probe.setText(p)
 
     def _open_db_dir(self) -> None:
         dir_path = os.path.dirname(self.db.db_path)
         if os.path.exists(dir_path):
-            os.startfile(dir_path)
+            open_path(dir_path)
 
     def _export_history_json(self) -> None:
         save_path, _ = QFileDialog.getSaveFileName(self, "Export Job History", "hyper_video_history.json", "JSON (*.json)")

@@ -6,6 +6,7 @@ and crash recovery checkpoints using SQLite with Write-Ahead Logging (WAL).
 from __future__ import annotations
 import sqlite3
 import os
+import sys
 import json
 import uuid
 import datetime
@@ -13,11 +14,34 @@ import math
 from typing import Any, Dict, List, Optional
 import threading
 
-DEFAULT_DB_PATH = os.path.join(
-    os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
-    "HyperVideoWin",
-    "hyper_video.db"
-)
+
+def get_default_db_path() -> str:
+    """Resolve OS-appropriate persistent SQLite database path while preserving legacy data."""
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        return os.path.join(base, "HyperVideoWin", "hyper_video.db")
+
+    legacy_path = os.path.join(os.path.expanduser("~"), "HyperVideoWin", "hyper_video.db")
+    if sys.platform == "darwin":
+        mac_path = os.path.join(
+            os.path.expanduser("~"),
+            "Library",
+            "Application Support",
+            "HyperVideoWin",
+            "hyper_video.db",
+        )
+        if os.path.exists(legacy_path) and not os.path.exists(mac_path):
+            return legacy_path
+        return mac_path
+
+    xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    linux_path = os.path.join(xdg_data, "HyperVideoWin", "hyper_video.db")
+    if os.path.exists(legacy_path) and not os.path.exists(linux_path):
+        return legacy_path
+    return linux_path
+
+
+DEFAULT_DB_PATH = get_default_db_path()
 
 _LOCAL = threading.local()
 

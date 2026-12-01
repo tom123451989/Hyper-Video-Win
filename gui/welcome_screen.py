@@ -14,19 +14,27 @@ from PySide6.QtCore import Qt, Signal, QUrl
 from PySide6.QtGui import QPixmap, QCursor, QDesktopServices
 
 from core.hardware import HardwareManager
+from core.process_utils import open_path
 
 GITHUB_REPO_URL = "https://github.com/tom123451989/Hyper-Video-Win"
 
 
 def find_source_code_dir() -> Optional[str]:
-    """Locate bundled source directory ({app}/source) or local git repo root."""
+    """Locate bundled source directory (source/ inside install dir, macOS Resources, or local repo root)."""
     candidates = []
-    # 1. Next to installed executable (HyperSetTools_Setup.exe installs to {app}\source)
+    # 1. Next to installed executable or macOS .app Contents/Resources
     exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
     candidates.append(os.path.join(exe_dir, "source"))
+    if sys.platform == "darwin":
+        candidates.append(os.path.abspath(os.path.join(exe_dir, "..", "Resources", "source")))
     candidates.append(exe_dir)
 
-    # 2. Dev workspace root
+    # 2. Standard Linux install directory (/opt/HyperSetTools/source)
+    if sys.platform.startswith("linux"):
+        candidates.append("/opt/HyperSetTools/source")
+        candidates.append(os.path.expanduser("~/.local/share/HyperSetTools/source"))
+
+    # 3. Dev workspace root
     dev_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     candidates.append(os.path.join(dev_root, "source"))
     candidates.append(dev_root)
@@ -63,14 +71,14 @@ class SourceCodeDialog(QDialog):
 
         if self.source_dir:
             lbl_info = QLabel(
-                f"Full Python source code (HyperVideo Win, MP4Auto Processor, tests, docs, "
-                f"PyInstaller spec, and Inno Setup script) is available locally at:\n\n"
+                f"Full Python source code (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, tests, docs, "
+                f"PyInstaller spec, and Windows/Linux/macOS installers) is available locally at:\n\n"
                 f"{self.source_dir}"
             )
         else:
             lbl_info = QLabel(
-                "Local source folder was not found next to this portable executable.\n"
-                "Run HyperSetTools_Setup.exe to install bundled source code, or clone directly from GitHub."
+                "Local source folder was not found next to this executable.\n"
+                "Run the Hyper Set Tools installer (with bundled source) or clone directly from GitHub."
             )
         lbl_info.setObjectName("CardSub")
         lbl_info.setWordWrap(True)
@@ -90,7 +98,7 @@ class SourceCodeDialog(QDialog):
 
         self.btn_run_setup = QPushButton("🛠️ Run Dev Setup")
         self.btn_run_setup.setCursor(Qt.PointingHandCursor)
-        self.btn_run_setup.setToolTip("Run setup_environment.bat to install Python, PySide6, pytest, and psutil")
+        self.btn_run_setup.setToolTip("Run the OS setup script to install Python, FFmpeg, PySide6, pytest, and psutil")
         self.btn_run_setup.clicked.connect(self._run_dev_setup)
         btn_row.addWidget(self.btn_run_setup)
 
@@ -111,22 +119,30 @@ class SourceCodeDialog(QDialog):
 
     def _open_source_folder(self) -> None:
         if self.source_dir and os.path.isdir(self.source_dir):
-            os.startfile(self.source_dir)
+            open_path(self.source_dir)
 
     def _run_dev_setup(self) -> None:
-        candidates = []
-        if self.source_dir:
-            candidates.append(os.path.join(self.source_dir, "setup_environment.bat"))
+        if os.name == "nt":
+            rel_scripts = ["setup_environment.bat"]
+        elif sys.platform == "darwin":
+            rel_scripts = ["install_macos.command", os.path.join("macos", "setup_macos.sh")]
+        else:
+            rel_scripts = ["install_linux.sh", os.path.join("linux", "setup_linux.sh")]
+
         exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
-        candidates.append(os.path.join(exe_dir, "setup_environment.bat"))
-        for bat in candidates:
-            if os.path.isfile(bat):
-                os.startfile(bat)
-                return
+        search_roots = [r for r in (self.source_dir, exe_dir) if r]
+        for root in search_roots:
+            for rel in rel_scripts:
+                candidate = os.path.join(root, rel)
+                if os.path.isfile(candidate):
+                    open_path(candidate)
+                    return
+
+        script_label = rel_scripts[0]
         QMessageBox.information(
             self,
             "Setup Script Not Found",
-            f"setup_environment.bat was not found locally. You can download it from:\n{GITHUB_REPO_URL}",
+            f"{script_label} was not found locally. You can download it from:\n{GITHUB_REPO_URL}",
         )
 
 

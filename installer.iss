@@ -63,10 +63,15 @@ Source: "create_icon.py"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "run_app.bat"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "setup_environment.bat"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "requirements.txt"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "install_linux.sh"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "install_macos.command"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "Multi_Round_Video_Speed_Up_+_Join.ipynb"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "core\*.py"; DestDir: "{app}\source\core"; Flags: ignoreversion
 Source: "gui\*.py"; DestDir: "{app}\source\gui"; Flags: ignoreversion
 Source: "tests\*.py"; DestDir: "{app}\source\tests"; Flags: ignoreversion
+Source: "linux\*"; DestDir: "{app}\source\linux"; Flags: ignoreversion
+Source: "macos\*"; DestDir: "{app}\source\macos"; Flags: ignoreversion
 Source: "docs\*"; DestDir: "{app}\source\docs"; Flags: ignoreversion
 Source: "resources\*"; DestDir: "{app}\source\resources"; Flags: ignoreversion
 
