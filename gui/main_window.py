@@ -81,7 +81,7 @@ class MainWindow(QMainWindow):
         self.app_stack.addWidget(self.hypervideo_container)
 
         # Page 2: MP4Auto Processor Workspace
-        self.mp4auto_workspace = MP4AutoWorkspace(self.hardware_mgr)
+        self.mp4auto_workspace = MP4AutoWorkspace(self.hardware_mgr, db=self.db)
         self.mp4auto_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
         self.mp4auto_workspace.theme_toggle_requested.connect(self._toggle_theme)
         self.mp4auto_workspace.about_requested.connect(lambda: self.show_about_dialog("MP4Auto Processor"))
@@ -509,6 +509,7 @@ class MainWindow(QMainWindow):
                 self.telemetry_timer.stop()
             if hasattr(self, "mp4auto_workspace"):
                 self.mp4auto_workspace._elapsed_timer.stop()
+                self.mp4auto_workspace._save_settings()
                 if self.mp4auto_workspace._cancel_event:
                     self.mp4auto_workspace._cancel_event.set()
                 ctrl = (

@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt, Signal, QObject, QTimer
 from PySide6.QtGui import QPixmap
 
 from core.hardware import HardwareManager
+from core.database import JobDatabase
 from core.ffmpeg_engine import JobProgress, FFmpegProcessController
 from core.mp4auto_engine import MP4AutoEngine, MP4ScanResult, MP4CycleResult
 from gui.components import FluentCard, StatusBadge, BannerAlert, get_current_theme
@@ -40,9 +41,10 @@ class MP4AutoWorkspace(QWidget):
     theme_toggle_requested = Signal()
     about_requested = Signal()
 
-    def __init__(self, hardware_mgr: HardwareManager, parent: Optional[QWidget] = None):
+    def __init__(self, hardware_mgr: HardwareManager, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.hardware_mgr = hardware_mgr
+        self.db = db
         self.engine = MP4AutoEngine(hardware_mgr=hardware_mgr)
 
         self.bridge = MP4AutoBridge(self)
@@ -64,6 +66,7 @@ class MP4AutoWorkspace(QWidget):
         self._elapsed_timer.timeout.connect(self._tick_elapsed)
 
         self._build_ui()
+        self._load_saved_settings()
 
     def _build_ui(self) -> None:
         root = QHBoxLayout(self)
@@ -455,6 +458,61 @@ class MP4AutoWorkspace(QWidget):
         r_layout.addWidget(self.scroll, 1)
         root.addWidget(right_container, 1)
 
+    def _load_saved_settings(self) -> None:
+        if not self.db:
+            return
+        try:
+            folder = self.db.get_setting("mp4auto_folder", "")
+            if folder:
+                self.folder_edit.setText(folder)
+            prefix = self.db.get_setting("mp4auto_prefix", "")
+            if prefix:
+                self.prefix_edit.setText(prefix)
+            target = self.db.get_setting("mp4auto_target", "")
+            if target:
+                self.target_edit.setText(target)
+            cycles = self.db.get_setting("mp4auto_cycles", "")
+            if cycles:
+                self.spin_cycles.setValue(int(cycles))
+            boost = self.db.get_setting("mp4auto_audio_boost", "")
+            if boost:
+                self.spin_audio_boost.setValue(float(boost))
+            enc = self.db.get_setting("mp4auto_encoder", "")
+            if enc:
+                idx = self.combo_encoder.findText(enc)
+                if idx >= 0:
+                    self.combo_encoder.setCurrentIndex(idx)
+            crf = self.db.get_setting("mp4auto_crf", "")
+            if crf:
+                self.spin_crf.setValue(int(crf))
+            preset = self.db.get_setting("mp4auto_preset", "")
+            if preset:
+                self.combo_preset.setCurrentText(preset)
+            mk_enabled = self.db.get_setting("mp4auto_max_keep_enabled", "0")
+            self.chk_max_keep.setChecked(mk_enabled == "1")
+            mk_val = self.db.get_setting("mp4auto_max_keep", "100")
+            if mk_val:
+                self.spin_max_keep.setValue(int(mk_val))
+        except Exception:
+            pass
+
+    def _save_settings(self) -> None:
+        if not self.db:
+            return
+        try:
+            self.db.set_setting("mp4auto_folder", self.folder_edit.text().strip())
+            self.db.set_setting("mp4auto_prefix", self.prefix_edit.text().strip())
+            self.db.set_setting("mp4auto_target", self.target_edit.text().strip())
+            self.db.set_setting("mp4auto_cycles", str(self.spin_cycles.value()))
+            self.db.set_setting("mp4auto_audio_boost", str(self.spin_audio_boost.value()))
+            self.db.set_setting("mp4auto_encoder", self.combo_encoder.currentText())
+            self.db.set_setting("mp4auto_crf", str(self.spin_crf.value()))
+            self.db.set_setting("mp4auto_preset", self.combo_preset.currentText())
+            self.db.set_setting("mp4auto_max_keep_enabled", "1" if self.chk_max_keep.isChecked() else "0")
+            self.db.set_setting("mp4auto_max_keep", str(self.spin_max_keep.value()))
+        except Exception:
+            pass
+
     def _make_chip(self, parent_layout: QHBoxLayout, title: str, initial: str) -> QLabel:
         frame = QFrame()
         frame.setObjectName("TelemetryChip")
@@ -515,6 +573,7 @@ class MP4AutoWorkspace(QWidget):
         self.btn_scan.setEnabled(False)
         self.btn_scan.setText("Scanning...")
         self.lbl_scan_status.setText("Probing matching MP4 files via ffprobe...")
+        self._save_settings()
 
         def worker():
             try:
@@ -584,6 +643,7 @@ class MP4AutoWorkspace(QWidget):
         crf = self.spin_crf.value()
         preset = self.combo_preset.currentText()
         max_keep_mp4s = self.spin_max_keep.value() if self.chk_max_keep.isChecked() else None
+        self._save_settings()
 
         def worker():
             try:

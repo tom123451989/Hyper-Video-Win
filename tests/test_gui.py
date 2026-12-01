@@ -370,5 +370,20 @@ def test_welcome_screen_and_mp4auto_switcher(qapp):
     assert "Chotu TPP" in dlg._build_system_details_html()
     dlg.close()
 
+    # 9. Verify MP4Auto user settings persist in unified hyper_video.db across restarts
+    win.mp4auto_workspace.folder_edit.setText(temp_dir)
+    win.mp4auto_workspace.prefix_edit.setText("VID")
+    win.mp4auto_workspace.target_edit.setText("01:15")
+    win.mp4auto_workspace.spin_max_keep.setValue(250)
+    win.mp4auto_workspace._save_settings()
     win.db.close()
     win.close()
+
+    win2 = MainWindow(db_path=db_path)
+    assert win2.mp4auto_workspace.folder_edit.text() == temp_dir
+    assert win2.mp4auto_workspace.prefix_edit.text() == "VID"
+    assert win2.mp4auto_workspace.target_edit.text() == "01:15"
+    assert win2.mp4auto_workspace.chk_max_keep.isChecked()
+    assert win2.mp4auto_workspace.spin_max_keep.value() == 250
+    win2.db.close()
+    win2.close()
