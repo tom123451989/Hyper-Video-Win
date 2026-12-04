@@ -10,7 +10,7 @@ set -euo pipefail
 
 APP_NAME="Hyper Set Tools"
 PKG_NAME="hypersettools"
-VERSION="2.0.0"
+VERSION="2.1.0"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -103,11 +103,12 @@ Installed-Size: ${INSTALLED_SIZE_KB}
 Depends: ffmpeg, xdg-utils, libxcb-cursor0, libxcb-xinerama0, libxkbcommon-x11-0, libgl1, libegl1, libdbus-1-3, libfontconfig1
 Maintainer: Chotu TPP <https://github.com/tom123451989/Hyper-Video-Win>
 Homepage: https://github.com/tom123451989/Hyper-Video-Win
-Description: Hyper Set Tools Suite (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer)
- All-in-one production video & file workflow suite by Chotu TPP:
+Description: Hyper Set Tools Suite (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer)
+ All-in-one production video, file & Markdown workflow suite by Chotu TPP:
   - HyperVideo Win: High-speed multi-round video speedup, stream-copy join & telemetry
   - MP4Auto Processor: Cumulative prefix MP4 merger with automated folder retention
   - HyperBatch Renamer: Atomic batch renamer with sequential/template modes & safe undo
+  - Text Writer: Freeze-proof rolling 2-3 page Markdown notebook with live split preview
  Bundles full source code and offline HTML documentation inside /opt/HyperSetTools.
 EOF
 

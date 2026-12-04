@@ -62,7 +62,7 @@ class AboutDialog(QDialog):
         info_col = QVBoxLayout()
         info_col.setSpacing(3)
 
-        lbl_title = QLabel("Hyper Set Tools — Production Edition (v2.0.0)")
+        lbl_title = QLabel("Hyper Set Tools — Production Edition (v2.1.0)")
         lbl_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         info_col.addWidget(lbl_title)
 
@@ -71,7 +71,7 @@ class AboutDialog(QDialog):
         info_col.addWidget(lbl_dev)
 
         lbl_apps = QLabel(
-            f"Active Workspace: {self.active_app}  |  Includes: HyperVideo Win, MP4Auto Processor & HyperBatch Renamer"
+            f"Active Workspace: {self.active_app}  |  Includes: HyperVideo Win, MP4Auto Processor, HyperBatch Renamer & Text Writer"
         )
         lbl_apps.setObjectName("CardSub")
         info_col.addWidget(lbl_apps)
@@ -163,6 +163,13 @@ class AboutDialog(QDialog):
             <li><b>Step 4:</b> Click <b>Undo Last Rename</b> anytime to safely restore original filenames (history saved across sessions), or export a CSV plan.</li>
           </ul>
 
+          <h3 style="color: #3aa0ff;">✍️ 4. Text Writer (Rolling 2–3 Page Markdown Notebook)</h3>
+          <ul>
+            <li><b>Rolling Buffer (Anti-Freeze):</b> Holds up to <b>2–3 pages</b> (~6,000–9,000 chars) in the active notebook. Once you type or paste more, older text at the start is purged automatically so the editor stays instant.</li>
+            <li><b>Modern Markdown Toolbar &amp; Preview:</b> Toggle Headings (<code>H1–H3</code>), <b>Bold</b>, <i>Italic</i>, Strikethrough, Code, Lists, Task Checklists, Blockquotes, Links, Tables, and live Split/Write/Preview modes.</li>
+            <li><b>Optional Background Archive:</b> Enable <i>Archive purged text</i> to append trimmed text to a <code>.md</code> file asynchronously without slowing typing.</li>
+          </ul>
+
           <p style="margin-top: 10px;">
             👉 Click <b>"Open Complete Offline User Guide"</b> below for detailed formulas, screenshots workflow, and troubleshooting!
           </p>
@@ -185,9 +192,9 @@ class AboutDialog(QDialog):
           <h3 style="color: #3aa0ff; margin-top: 4px;">📦 Application Details</h3>
           <ul>
             <li><b>Suite Name:</b> Hyper Set Tools</li>
-            <li><b>Version:</b> 2.0.0 Production Edition</li>
+            <li><b>Version:</b> 2.1.0 Production Edition</li>
             <li><b>Developer:</b> Chotu TPP</li>
-            <li><b>Included Modules:</b> HyperVideo Win, MP4Auto Processor &amp; HyperBatch Renamer</li>
+            <li><b>Included Modules:</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer &amp; Text Writer</li>
             <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Fluent UI)</li>
           </ul>
 

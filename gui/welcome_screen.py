@@ -1,5 +1,5 @@
-"""Welcome Screen for Hyper Video Win Suite.
-Presents the two selectable workspaces: HyperVideo Win and MP4Auto Processor.
+"""Welcome Screen for Hyper Set Tools Suite.
+Presents the selectable workspaces: HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, and Text Writer.
 """
 
 from __future__ import annotations
@@ -7,7 +7,7 @@ import os
 import sys
 from typing import Optional
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QFrame, QSizePolicy, QDialog, QMessageBox
 )
 from PySide6.QtCore import Qt, Signal, QUrl
@@ -71,7 +71,7 @@ class SourceCodeDialog(QDialog):
 
         if self.source_dir:
             lbl_info = QLabel(
-                f"Full Python source code (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, tests, docs, "
+                f"Full Python source code (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, tests, docs, "
                 f"PyInstaller spec, and Windows/Linux/macOS installers) is available locally at:\n\n"
                 f"{self.source_dir}"
             )
@@ -255,145 +255,116 @@ class WelcomeScreen(QWidget):
         root.addLayout(hero_box)
         root.addSpacing(12)
 
-        # Three Side-by-Side Workspace Cards
-        cards_row = QHBoxLayout()
-        cards_row.setSpacing(18)
-        cards_row.setContentsMargins(12, 0, 12, 0)
+        # 2x2 Responsive Grid of Workspace Cards
+        cards_grid = QGridLayout()
+        cards_grid.setSpacing(16)
+        cards_grid.setContentsMargins(12, 0, 12, 0)
 
-        # --- Card 1: HyperVideo Win ---
-        self.card_hypervideo = ClickableAppCard()
-        self.card_hypervideo.setMinimumWidth(280)
-        self.card_hypervideo.setMaximumWidth(400)
-        c1_layout = QVBoxLayout(self.card_hypervideo)
-        c1_layout.setSpacing(10)
-
-        lbl_c1_tag = QLabel("⚡  MULTI-ROUND SPEED & CONCAT")
-        lbl_c1_tag.setObjectName("WelcomeCardTag")
-        lbl_c1_tag.setStyleSheet("background: transparent; border: none;")
-        c1_layout.addWidget(lbl_c1_tag)
-
-        lbl_c1_title = QLabel("HyperVideo Win")
-        lbl_c1_title.setObjectName("WelcomeCardTitle")
-        lbl_c1_title.setStyleSheet("background: transparent; border: none;")
-        c1_layout.addWidget(lbl_c1_title)
-
-        lbl_c1_desc = QLabel(
-            "High-speed recursive video speedup, stream-copy joining, studio audio processing, "
-            "and multi-GPU batch queue management.\n\n"
-            "• Uncapped speedup factor (0.001x to 1T×), joins & full repeat rounds\n"
-            "• Sub-second lossless join (-c copy) & multi-core audio filter chains\n"
-            "• Batch queue with SQLite history, crash recovery & disk space forecasting\n"
-            "• Load-balanced NVIDIA NVENC, AMD AMF, Intel QSV & CPU encoding"
+        self.card_hypervideo, self.btn_open_hypervideo = self._make_app_card(
+            tag="⚡  MULTI-ROUND SPEED & CONCAT",
+            title="HyperVideo Win",
+            desc=(
+                "High-speed recursive video speedup, stream-copy joining, studio audio processing, "
+                "and multi-GPU batch queue management.\n\n"
+                "• Uncapped speedup factor (0.001x to 1T×), joins & full repeat rounds\n"
+                "• Sub-second lossless join (-c copy) & load-balanced NVENC / AMF / QSV / VideoToolbox / CPU"
+            ),
+            btn_text="Open HyperVideo Win  →",
+            app_key="hypervideo",
         )
-        lbl_c1_desc.setObjectName("WelcomeCardDesc")
-        lbl_c1_desc.setWordWrap(True)
-        lbl_c1_desc.setStyleSheet("background: transparent; border: none;")
-        c1_layout.addWidget(lbl_c1_desc, 1)
+        cards_grid.addWidget(self.card_hypervideo, 0, 0)
 
-        c1_layout.addSpacing(8)
-        self.btn_open_hypervideo = QPushButton("Open HyperVideo Win  →")
-        self.btn_open_hypervideo.setObjectName("PrimaryBtn")
-        self.btn_open_hypervideo.setMinimumHeight(40)
-        self.btn_open_hypervideo.setCursor(Qt.PointingHandCursor)
-        self.btn_open_hypervideo.clicked.connect(lambda: self.app_selected.emit("hypervideo"))
-        c1_layout.addWidget(self.btn_open_hypervideo)
-
-        self.card_hypervideo.clicked.connect(lambda: self.app_selected.emit("hypervideo"))
-        cards_row.addWidget(self.card_hypervideo)
-
-        # --- Card 2: MP4Auto Processor ---
-        self.card_mp4auto = ClickableAppCard()
-        self.card_mp4auto.setMinimumWidth(280)
-        self.card_mp4auto.setMaximumWidth(400)
-        c2_layout = QVBoxLayout(self.card_mp4auto)
-        c2_layout.setSpacing(10)
-
-        lbl_c2_tag = QLabel("🎬  CUMULATIVE PREFIX MP4 MERGER")
-        lbl_c2_tag.setObjectName("WelcomeCardTag")
-        lbl_c2_tag.setStyleSheet("background: transparent; border: none;")
-        c2_layout.addWidget(lbl_c2_tag)
-
-        lbl_c2_title = QLabel("MP4Auto Processor")
-        lbl_c2_title.setObjectName("WelcomeCardTitle")
-        lbl_c2_title.setStyleSheet("background: transparent; border: none;")
-        c2_layout.addWidget(lbl_c2_title)
-
-        lbl_c2_desc = QLabel(
-            "Automated folder scanner and cumulative cycle merger that combines numbered MP4 "
-            "clips into an exact target duration with summed suffix naming.\n\n"
-            "• Scan any local or synced Google Drive folder by filename prefix (e.g. SSH)\n"
-            "• Cumulative cycles: merges originals + earlier outputs (SSH1+SSH2 → SSH3)\n"
-            "• Auto-Keep Latest MP4s retention (1–1000) to prune older clips\n"
-            "• Hardware GPU (NVENC/AMF/QSV) & all-core CPU encoding + True-Peak limiter"
+        self.card_mp4auto, self.btn_open_mp4auto = self._make_app_card(
+            tag="🎬  CUMULATIVE PREFIX MP4 MERGER",
+            title="MP4Auto Processor",
+            desc=(
+                "Automated folder scanner and cumulative cycle merger that combines numbered MP4 "
+                "clips into an exact target duration with summed suffix naming.\n\n"
+                "• Cumulative cycles (SSH1+SSH2 → SSH3) & exact target duration matching\n"
+                "• Auto-Keep Latest MP4s retention (1–1000) to prune older clips cleanly"
+            ),
+            btn_text="Open MP4Auto Processor  →",
+            app_key="mp4auto",
         )
-        lbl_c2_desc.setObjectName("WelcomeCardDesc")
-        lbl_c2_desc.setWordWrap(True)
-        lbl_c2_desc.setStyleSheet("background: transparent; border: none;")
-        c2_layout.addWidget(lbl_c2_desc, 1)
+        cards_grid.addWidget(self.card_mp4auto, 0, 1)
 
-        c2_layout.addSpacing(8)
-        self.btn_open_mp4auto = QPushButton("Open MP4Auto Processor  →")
-        self.btn_open_mp4auto.setObjectName("PrimaryBtn")
-        self.btn_open_mp4auto.setMinimumHeight(40)
-        self.btn_open_mp4auto.setCursor(Qt.PointingHandCursor)
-        self.btn_open_mp4auto.clicked.connect(lambda: self.app_selected.emit("mp4auto"))
-        c2_layout.addWidget(self.btn_open_mp4auto)
-
-        self.card_mp4auto.clicked.connect(lambda: self.app_selected.emit("mp4auto"))
-        cards_row.addWidget(self.card_mp4auto)
-
-        # --- Card 3: HyperBatch Renamer ---
-        self.card_renamer = ClickableAppCard()
-        self.card_renamer.setMinimumWidth(280)
-        self.card_renamer.setMaximumWidth(400)
-        c3_layout = QVBoxLayout(self.card_renamer)
-        c3_layout.setSpacing(10)
-
-        lbl_c3_tag = QLabel("📝  SAFE BULK FILE RENAMER")
-        lbl_c3_tag.setObjectName("WelcomeCardTag")
-        lbl_c3_tag.setStyleSheet("background: transparent; border: none;")
-        c3_layout.addWidget(lbl_c3_tag)
-
-        lbl_c3_title = QLabel("HyperBatch Renamer")
-        lbl_c3_title.setObjectName("WelcomeCardTitle")
-        lbl_c3_title.setStyleSheet("background: transparent; border: none;")
-        c3_layout.addWidget(lbl_c3_title)
-
-        lbl_c3_desc = QLabel(
-            "Safe batch file renaming utility with live table preview, conflict prevention, "
-            "and instant multi-level undo support.\n\n"
-            "• Sequential numbering (prefix, suffix, start, step, zero-padding 1–20)\n"
-            "• Custom Templates ({prefix} {suffix} {number} {name} {ext}) & subfolder scan\n"
-            "• Two-phase atomic renaming prevents collisions & handles swap cycles safely\n"
-            "• Persistent Undo History across sessions & 1-click CSV preview export"
+        self.card_renamer, self.btn_open_renamer = self._make_app_card(
+            tag="📝  SAFE BULK FILE RENAMER",
+            title="HyperBatch Renamer",
+            desc=(
+                "Safe batch file renaming utility with live table preview, conflict prevention, "
+                "and instant multi-level undo support.\n\n"
+                "• Sequential numbering & Custom Templates ({prefix} {number} {name} {ext})\n"
+                "• Two-phase atomic swap-safe renaming, persistent Undo History & CSV export"
+            ),
+            btn_text="Open HyperBatch Renamer  →",
+            app_key="renamer",
         )
-        lbl_c3_desc.setObjectName("WelcomeCardDesc")
-        lbl_c3_desc.setWordWrap(True)
-        lbl_c3_desc.setStyleSheet("background: transparent; border: none;")
-        c3_layout.addWidget(lbl_c3_desc, 1)
+        cards_grid.addWidget(self.card_renamer, 1, 0)
 
-        c3_layout.addSpacing(8)
-        self.btn_open_renamer = QPushButton("Open HyperBatch Renamer  →")
-        self.btn_open_renamer.setObjectName("PrimaryBtn")
-        self.btn_open_renamer.setMinimumHeight(40)
-        self.btn_open_renamer.setCursor(Qt.PointingHandCursor)
-        self.btn_open_renamer.clicked.connect(lambda: self.app_selected.emit("renamer"))
-        c3_layout.addWidget(self.btn_open_renamer)
+        self.card_textwriter, self.btn_open_textwriter = self._make_app_card(
+            tag="✍️  ROLLING MARKDOWN NOTEBOOK",
+            title="Text Writer",
+            desc=(
+                "Modern split-screen Markdown notebook built for smooth continuous writing without "
+                "lag or freezing.\n\n"
+                "• Live Markdown highlighting, formatting toolbar, HTML preview & Find/Replace\n"
+                "• Rolling 2–3 page buffer auto-purges oldest top text effortlessly"
+            ),
+            btn_text="Open Text Writer  →",
+            app_key="textwriter",
+        )
+        cards_grid.addWidget(self.card_textwriter, 1, 1)
 
-        self.card_renamer.clicked.connect(lambda: self.app_selected.emit("renamer"))
-        cards_row.addWidget(self.card_renamer)
+        cards_grid.setColumnStretch(0, 1)
+        cards_grid.setColumnStretch(1, 1)
 
-        root.addLayout(cards_row)
+        root.addLayout(cards_grid)
         root.addStretch(2)
 
         # Subtle footer note
         lbl_footer = QLabel(
-            "Hyper Set Tools v2.0 • Developed by Chotu TPP • All 3 workspaces share unified database retention & Dark/Light themes."
+            "Hyper Set Tools v2.1 • Developed by Chotu TPP • All 4 workspaces share unified database retention & Dark/Light themes."
         )
         lbl_footer.setObjectName("WelcomeHeroSub")
         lbl_footer.setAlignment(Qt.AlignCenter)
         lbl_footer.setStyleSheet("font-size: 12px;")
         root.addWidget(lbl_footer)
+
+    def _make_app_card(
+        self, tag: str, title: str, desc: str, btn_text: str, app_key: str
+    ) -> tuple[ClickableAppCard, QPushButton]:
+        card = ClickableAppCard()
+        card.setMinimumWidth(300)
+        c_layout = QVBoxLayout(card)
+        c_layout.setSpacing(8)
+
+        lbl_tag = QLabel(tag)
+        lbl_tag.setObjectName("WelcomeCardTag")
+        lbl_tag.setStyleSheet("background: transparent; border: none;")
+        c_layout.addWidget(lbl_tag)
+
+        lbl_title = QLabel(title)
+        lbl_title.setObjectName("WelcomeCardTitle")
+        lbl_title.setStyleSheet("background: transparent; border: none;")
+        c_layout.addWidget(lbl_title)
+
+        lbl_desc = QLabel(desc)
+        lbl_desc.setObjectName("WelcomeCardDesc")
+        lbl_desc.setWordWrap(True)
+        lbl_desc.setStyleSheet("background: transparent; border: none;")
+        c_layout.addWidget(lbl_desc, 1)
+
+        c_layout.addSpacing(6)
+        btn = QPushButton(btn_text)
+        btn.setObjectName("PrimaryBtn")
+        btn.setMinimumHeight(38)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.clicked.connect(lambda: self.app_selected.emit(app_key))
+        c_layout.addWidget(btn)
+
+        card.clicked.connect(lambda: self.app_selected.emit(app_key))
+        return card, btn
 
     def update_theme_ui(self, theme_name: str) -> None:
         if theme_name.lower() == "light":

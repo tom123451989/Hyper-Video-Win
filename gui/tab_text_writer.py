@@ -1,0 +1,972 @@
+"""Text Writer — Modern Markdown Notebook Workspace with Freeze-Proof Rolling 2-3 Page Buffer.
+Automatically purges oldest text from the start when new text exceeds the configured 2-3 page
+window, preventing editor lag or system freezes while supporting live Markdown highlighting,
+split preview, inline find/replace, export, and optional asynchronous purge archiving.
+"""
+
+from __future__ import annotations
+import os
+import re
+import sys
+from datetime import datetime
+from typing import Optional
+
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QPlainTextEdit, QTextBrowser, QSplitter, QFrame, QComboBox,
+    QSpinBox, QCheckBox, QLineEdit, QFileDialog, QMessageBox,
+    QProgressBar, QApplication, QToolButton, QScrollArea
+)
+from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import (
+    QFont, QColor, QTextCharFormat, QSyntaxHighlighter,
+    QTextCursor, QPixmap, QKeySequence, QShortcut
+)
+
+from core.database import JobDatabase
+from core.text_writer_engine import (
+    DEFAULT_CHARS_PER_PAGE,
+    DEFAULT_PAGES,
+    PurgedArchiveWriter,
+    compute_max_chars,
+    compute_text_stats,
+    compute_trim_pos,
+)
+from gui.components import FluentCard, get_current_theme
+
+
+DEFAULT_WELCOME_NOTE = """# Welcome to Text Writer
+
+A fast, **freeze-proof rolling Markdown notebook** built into Hyper Set Tools.
+
+## Why a Rolling 2–3 Page Buffer?
+- Holds up to **2–3 pages** (~6,000–9,000 characters) in the active notebook.
+- As soon as you type or paste past the limit, **older text at the top is automatically purged** so the editor stays instant and lightweight.
+- Enable **Auto-Archive Purged Text** above if you want purged sections saved to a `.md` log file in the background.
+
+## Modern Markdown Features
+- Use the toolbar for **Headings** (`#`), **Bold** (`**text**`), *Italic* (`*text*`), ~~Strikethrough~~, `Inline Code`, Blockquotes, Checklists, Tables, and Links.
+- Switch between **Split View**, **Write Only**, and **Preview Only** anytime.
+
+> **Tip:** Press `Ctrl+F` to search inside your active rolling note.
+"""
+
+
+class MarkdownHighlighter(QSyntaxHighlighter):
+    """Lightweight regex-based Markdown syntax highlighter for Dark & Light modes."""
+
+    def __init__(self, document, theme: str = "dark"):
+        super().__init__(document)
+        self.theme = theme.lower()
+        self._build_rules()
+
+    def set_theme(self, theme: str) -> None:
+        self.theme = theme.lower()
+        self._build_rules()
+        self.rehighlight()
+
+    def _build_rules(self) -> None:
+        is_dark = (self.theme != "light")
+
+        self.rules = []
+
+        # Headings (# .. ######)
+        h_fmt = QTextCharFormat()
+        h_fmt.setForeground(QColor("#56B6FF" if is_dark else "#005A9E"))
+        h_fmt.setFontWeight(QFont.Bold)
+        self.rules.append((re.compile(r"^#{1,6}\s+.*$"), h_fmt))
+
+        # Bold (**text** or __text__)
+        b_fmt = QTextCharFormat()
+        b_fmt.setFontWeight(QFont.Bold)
+        b_fmt.setForeground(QColor("#F3F3F3" if is_dark else "#111111"))
+        self.rules.append((re.compile(r"(\*\*|__)(?=\S)(.+?[*_]*)(?<=\S)\1"), b_fmt))
+
+        # Italic (*text* or _text_)
+        i_fmt = QTextCharFormat()
+        i_fmt.setFontItalic(True)
+        i_fmt.setForeground(QColor("#D7BA7D" if is_dark else "#795E26"))
+        self.rules.append((re.compile(r"(?<!\*)\*(?!\*)([^*\n]+)\*(?!\*)"), i_fmt))
+
+        # Strikethrough (~~text~~)
+        s_fmt = QTextCharFormat()
+        s_fmt.setFontStrikeOut(True)
+        s_fmt.setForeground(QColor("#999999" if is_dark else "#666666"))
+        self.rules.append((re.compile(r"~~[^~\n]+~~"), s_fmt))
+
+        # Inline code (`code`)
+        c_fmt = QTextCharFormat()
+        c_fmt.setForeground(QColor("#CE9178" if is_dark else "#A31515"))
+        c_fmt.setBackground(QColor("#2D2D30" if is_dark else "#ECECEE"))
+        self.rules.append((re.compile(r"`[^`\n]+`"), c_fmt))
+
+        # Blockquote (> ...)
+        q_fmt = QTextCharFormat()
+        q_fmt.setForeground(QColor("#6A9955" if is_dark else "#008000"))
+        q_fmt.setFontItalic(True)
+        self.rules.append((re.compile(r"^\s*>.*$"), q_fmt))
+
+        # Lists & Task Checkboxes (-, *, +, 1., - [ ], - [x])
+        l_fmt = QTextCharFormat()
+        l_fmt.setForeground(QColor("#4EC9B0" if is_dark else "#0078D4"))
+        l_fmt.setFontWeight(QFont.Bold)
+        self.rules.append((re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?"), l_fmt))
+
+        # Links [label](url)
+        link_fmt = QTextCharFormat()
+        link_fmt.setForeground(QColor("#4FC1FF" if is_dark else "#0066CC"))
+        link_fmt.setFontUnderline(True)
+        self.rules.append((re.compile(r"\[[^\]]+\]\([^)]+\)"), link_fmt))
+
+        # Horizontal rule
+        hr_fmt = QTextCharFormat()
+        hr_fmt.setForeground(QColor("#666666" if is_dark else "#999999"))
+        hr_fmt.setFontWeight(QFont.Bold)
+        self.rules.append((re.compile(r"^\s*(?:---|\*\*\*|___)\s*$"), hr_fmt))
+
+        # Code fence format (```)
+        self.fence_fmt = QTextCharFormat()
+        self.fence_fmt.setForeground(QColor("#9CDCFE" if is_dark else "#0451A5"))
+        self.fence_fmt.setBackground(QColor("#252528" if is_dark else "#F3F3F5"))
+
+    def highlightBlock(self, text: str) -> None:
+        prev_state = self.previousBlockState()
+        in_code = (prev_state == 1)
+
+        if text.strip().startswith("```"):
+            self.setFormat(0, len(text), self.fence_fmt)
+            self.setCurrentBlockState(0 if in_code else 1)
+            return
+
+        if in_code:
+            self.setFormat(0, len(text), self.fence_fmt)
+            self.setCurrentBlockState(1)
+            return
+
+        self.setCurrentBlockState(0)
+        for pattern, fmt in self.rules:
+            for m in pattern.finditer(text):
+                self.setFormat(m.start(), m.end() - m.start(), fmt)
+
+
+class TextWriterWorkspace(QWidget):
+    """Rolling 2-3 Page Markdown Notebook Workspace for Hyper Set Tools."""
+    switch_home_requested = Signal()
+    theme_toggle_requested = Signal()
+    about_requested = Signal()
+
+    def __init__(self, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.db = db
+        self.archive_writer = PurgedArchiveWriter()
+
+        self._pages_limit: int = DEFAULT_PAGES
+        self._chars_per_page: int = DEFAULT_CHARS_PER_PAGE
+        self._max_chars: int = compute_max_chars(self._pages_limit, self._chars_per_page)
+        self._is_trimming: bool = False
+        self._initialized: bool = False
+        self.total_purged_chars: int = 0
+        self.current_file_path: str = ""
+
+        # Debounce timers keep typing silky-smooth with zero UI stalls
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(160)
+        self._preview_timer.timeout.connect(self._update_preview)
+
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(900)
+        self._save_timer.timeout.connect(self._save_draft_only)
+
+        self._build_ui()
+        self._load_saved_settings()
+        self._initialized = True
+        self._enforce_rolling_limit()
+        self._update_stats()
+        self._update_preview()
+
+    def _build_ui(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # 1. Left Sidebar (consistent across Hyper Set Tools)
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(240)
+        s_layout = QVBoxLayout(sidebar)
+        s_layout.setContentsMargins(8, 14, 8, 14)
+        s_layout.setSpacing(6)
+
+        self.btn_home = QPushButton("🏠  Switch App / Home")
+        self.btn_home.setObjectName("HomeSwitchBtn")
+        self.btn_home.setCursor(Qt.PointingHandCursor)
+        self.btn_home.setToolTip("Return to Welcome Screen to choose another tool")
+        self.btn_home.clicked.connect(self.switch_home_requested.emit)
+        s_layout.addWidget(self.btn_home)
+
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(12, 6, 12, 4)
+        brand_row.setSpacing(10)
+
+        icon_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "resources",
+            "icon.png",
+        )
+        if hasattr(sys, "_MEIPASS"):
+            icon_path = os.path.join(sys._MEIPASS, "resources", "icon.png")
+
+        if os.path.exists(icon_path):
+            lbl_icon = QLabel()
+            pix = QPixmap(icon_path).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            lbl_icon.setPixmap(pix)
+            brand_row.addWidget(lbl_icon)
+
+        lbl_brand = QLabel("Text Writer")
+        lbl_brand.setObjectName("SidebarTitle")
+        lbl_brand.setStyleSheet("padding: 0px; font-size: 16px; font-weight: 700;")
+        brand_row.addWidget(lbl_brand, 1)
+        s_layout.addLayout(brand_row)
+
+        lbl_sub = QLabel("Rolling Markdown Notebook")
+        lbl_sub.setObjectName("SidebarSub")
+        s_layout.addWidget(lbl_sub)
+
+        # Rolling Buffer Health Card in sidebar
+        buf_card = QFrame()
+        buf_card.setObjectName("NestedOptionsFrame")
+        buf_l = QVBoxLayout(buf_card)
+        buf_l.setContentsMargins(10, 10, 10, 10)
+        buf_l.setSpacing(5)
+
+        lbl_buf_hdr = QLabel("ROLLING BUFFER (2–3 PAGES)")
+        lbl_buf_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #3aa0ff; letter-spacing: 0.5px;")
+        buf_l.addWidget(lbl_buf_hdr)
+
+        self.prog_buffer = QProgressBar()
+        self.prog_buffer.setRange(0, 100)
+        self.prog_buffer.setValue(0)
+        self.prog_buffer.setTextVisible(True)
+        self.prog_buffer.setFixedHeight(16)
+        buf_l.addWidget(self.prog_buffer)
+
+        self.lbl_pages_stat = QLabel("Pages: 0.00 / 3.0")
+        self.lbl_pages_stat.setStyleSheet("font-size: 12px; font-weight: 600;")
+        buf_l.addWidget(self.lbl_pages_stat)
+
+        self.lbl_chars_stat = QLabel("Chars: 0 / 9,000")
+        self.lbl_chars_stat.setObjectName("CardSub")
+        buf_l.addWidget(self.lbl_chars_stat)
+
+        self.lbl_words_stat = QLabel("Words: 0  •  Lines: 1")
+        self.lbl_words_stat.setObjectName("CardSub")
+        buf_l.addWidget(self.lbl_words_stat)
+
+        self.lbl_purged_stat = QLabel("Auto-purged: 0 chars")
+        self.lbl_purged_stat.setStyleSheet("font-size: 11px; color: #E8A838; font-weight: 600;")
+        buf_l.addWidget(self.lbl_purged_stat)
+
+        s_layout.addWidget(buf_card)
+
+        # Quick File & Clipboard Actions
+        self.btn_new_note = QPushButton("📄  New Blank Note")
+        self.btn_new_note.setObjectName("NavBtn")
+        self.btn_new_note.setCursor(Qt.PointingHandCursor)
+        self.btn_new_note.clicked.connect(self._new_note)
+        s_layout.addWidget(self.btn_new_note)
+
+        self.btn_open_md = QPushButton("📂  Open .md / .txt...")
+        self.btn_open_md.setObjectName("NavBtn")
+        self.btn_open_md.setCursor(Qt.PointingHandCursor)
+        self.btn_open_md.clicked.connect(self._open_file)
+        s_layout.addWidget(self.btn_open_md)
+
+        self.btn_save_md = QPushButton("💾  Save As .md...")
+        self.btn_save_md.setObjectName("NavBtn")
+        self.btn_save_md.setCursor(Qt.PointingHandCursor)
+        self.btn_save_md.clicked.connect(self._save_markdown_as)
+        s_layout.addWidget(self.btn_save_md)
+
+        self.btn_export_html = QPushButton("🌐  Export HTML...")
+        self.btn_export_html.setObjectName("NavBtn")
+        self.btn_export_html.setCursor(Qt.PointingHandCursor)
+        self.btn_export_html.clicked.connect(self._export_html)
+        s_layout.addWidget(self.btn_export_html)
+
+        self.btn_copy_all = QPushButton("📋  Copy All Text")
+        self.btn_copy_all.setObjectName("NavBtn")
+        self.btn_copy_all.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_all.clicked.connect(self._copy_all)
+        s_layout.addWidget(self.btn_copy_all)
+
+        s_layout.addStretch()
+
+        self.btn_about = QPushButton("ℹ️  About & Docs")
+        self.btn_about.setObjectName("ThemeToggleBtn")
+        self.btn_about.setCursor(Qt.PointingHandCursor)
+        self.btn_about.clicked.connect(self.about_requested.emit)
+        s_layout.addWidget(self.btn_about)
+
+        self.btn_theme_toggle = QPushButton("☀️ Light Mode")
+        self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
+        self.btn_theme_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
+        s_layout.addWidget(self.btn_theme_toggle)
+
+        lbl_ver = QLabel("v2.1 • Hyper Set Tools • By Chotu TPP")
+        lbl_ver.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-top: 2px;")
+        s_layout.addWidget(lbl_ver)
+
+        root.addWidget(sidebar)
+
+        # 2. Main Notebook Content Area
+        main_area = QWidget()
+        m_layout = QVBoxLayout(main_area)
+        m_layout.setContentsMargins(16, 12, 16, 12)
+        m_layout.setSpacing(8)
+
+        # Top Controls Strip: Rolling Limit, View Mode, Font Size, Auto-Archive
+        ctrl_frame = QFrame()
+        ctrl_frame.setObjectName("Card")
+        ctrl_row = QHBoxLayout(ctrl_frame)
+        ctrl_row.setContentsMargins(12, 8, 12, 8)
+        ctrl_row.setSpacing(10)
+
+        lbl_hdr = QLabel("✍️ Markdown Notebook")
+        lbl_hdr.setStyleSheet("font-size: 15px; font-weight: 700; background: transparent; border: none;")
+        ctrl_row.addWidget(lbl_hdr)
+
+        ctrl_row.addWidget(QLabel("Rolling Limit:"))
+        self.combo_pages = QComboBox()
+        self.combo_pages.addItem("2 Pages (~6,000 chars)", 2)
+        self.combo_pages.addItem("3 Pages (~9,000 chars)", 3)
+        self.combo_pages.setCurrentIndex(1)  # Default 3 pages
+        self.combo_pages.setToolTip("Automatically purges oldest top text once active buffer exceeds 2–3 pages")
+        self.combo_pages.currentIndexChanged.connect(self._on_page_limit_changed)
+        ctrl_row.addWidget(self.combo_pages)
+
+        ctrl_row.addWidget(QLabel("View:"))
+        self.combo_view = QComboBox()
+        self.combo_view.addItems(["Split (Write + Preview)", "Write Only", "Preview Only"])
+        self.combo_view.currentIndexChanged.connect(self._on_view_mode_changed)
+        ctrl_row.addWidget(self.combo_view)
+
+        ctrl_row.addWidget(QLabel("Font:"))
+        self.spin_font = QSpinBox()
+        self.spin_font.setRange(10, 26)
+        self.spin_font.setValue(13)
+        self.spin_font.setSuffix(" pt")
+        self.spin_font.valueChanged.connect(self._apply_editor_font)
+        ctrl_row.addWidget(self.spin_font)
+
+        ctrl_row.addStretch()
+
+        self.chk_auto_archive = QCheckBox("Archive purged text")
+        self.chk_auto_archive.setToolTip(
+            "Optional: Appends older purged chunks to a .md file asynchronously in the background"
+        )
+        self.chk_auto_archive.toggled.connect(self._on_archive_toggled)
+        ctrl_row.addWidget(self.chk_auto_archive)
+
+        self.edit_archive_path = QLineEdit()
+        self.edit_archive_path.setPlaceholderText("Archive .md path...")
+        self.edit_archive_path.setMaximumWidth(175)
+        self.edit_archive_path.setEnabled(False)
+        ctrl_row.addWidget(self.edit_archive_path)
+
+        self.btn_browse_archive = QPushButton("📁")
+        self.btn_browse_archive.setFixedWidth(34)
+        self.btn_browse_archive.setEnabled(False)
+        self.btn_browse_archive.setToolTip("Choose .md file to receive purged text chunks")
+        self.btn_browse_archive.clicked.connect(self._browse_archive_path)
+        ctrl_row.addWidget(self.btn_browse_archive)
+
+        m_layout.addWidget(ctrl_frame)
+
+        # Markdown Formatting Toolbar
+        tb_frame = QFrame()
+        tb_frame.setObjectName("NestedOptionsFrame")
+        tb_layout = QHBoxLayout(tb_frame)
+        tb_layout.setContentsMargins(8, 5, 8, 5)
+        tb_layout.setSpacing(4)
+
+        def add_md_btn(label: str, tip: str, cb) -> QPushButton:
+            b = QPushButton(label)
+            b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(28)
+            b.setStyleSheet("padding: 2px 8px; font-size: 12px; font-weight: 600;")
+            b.clicked.connect(cb)
+            tb_layout.addWidget(b)
+            return b
+
+        self.btn_h1 = add_md_btn("H1", "Heading 1 (# )", lambda: self._toggle_line_prefix("# "))
+        self.btn_h2 = add_md_btn("H2", "Heading 2 (## )", lambda: self._toggle_line_prefix("## "))
+        self.btn_h3 = add_md_btn("H3", "Heading 3 (### )", lambda: self._toggle_line_prefix("### "))
+        self.btn_bold = add_md_btn("B", "Bold (**text**)", lambda: self._wrap_selection("**", "**", "bold text"))
+        self.btn_italic = add_md_btn("I", "Italic (*text*)", lambda: self._wrap_selection("*", "*", "italic text"))
+        self.btn_strike = add_md_btn("S", "Strikethrough (~~text~~)", lambda: self._wrap_selection("~~", "~~", "strikethrough"))
+        self.btn_code = add_md_btn("`Code`", "Inline Code (`code`)", lambda: self._wrap_selection("`", "`", "code"))
+        self.btn_codeblock = add_md_btn("{ } Block", "Code Fence Block (```)", self._insert_code_block)
+        self.btn_quote = add_md_btn("❝ Quote", "Blockquote (> )", lambda: self._toggle_line_prefix("> "))
+        self.btn_ul = add_md_btn("• List", "Bullet List (- )", lambda: self._toggle_line_prefix("- "))
+        self.btn_ol = add_md_btn("1. List", "Numbered List (1. )", lambda: self._toggle_line_prefix("1. "))
+        self.btn_task = add_md_btn("☑ Task", "Task Checklist (- [ ] )", lambda: self._toggle_line_prefix("- [ ] "))
+        self.btn_hr = add_md_btn("― Rule", "Horizontal Divider (---)", lambda: self._insert_snippet("\n---\n"))
+        self.btn_link = add_md_btn("🔗 Link", "Markdown Link", lambda: self._wrap_selection("[", "](https://example.com)", "link text"))
+        self.btn_table = add_md_btn("⊞ Table", "Insert Markdown Table", self._insert_table)
+        self.btn_time = add_md_btn("🕒 Time", "Insert Current Timestamp", self._insert_timestamp)
+
+        tb_layout.addStretch()
+
+        self.btn_find_toggle = add_md_btn("🔍 Find", "Find & Replace (Ctrl+F)", self._toggle_find_bar)
+        m_layout.addWidget(tb_frame)
+
+        # Inline Find & Replace Bar (hidden by default)
+        self.find_bar = QFrame()
+        self.find_bar.setObjectName("NestedOptionsFrame")
+        self.find_bar.setVisible(False)
+        fb_row = QHBoxLayout(self.find_bar)
+        fb_row.setContentsMargins(8, 5, 8, 5)
+        fb_row.setSpacing(6)
+
+        fb_row.addWidget(QLabel("Find:"))
+        self.edit_find = QLineEdit()
+        self.edit_find.setPlaceholderText("Search text...")
+        self.edit_find.returnPressed.connect(self._find_next)
+        fb_row.addWidget(self.edit_find, 1)
+
+        btn_find_next = QPushButton("Next")
+        btn_find_next.clicked.connect(self._find_next)
+        fb_row.addWidget(btn_find_next)
+
+        fb_row.addWidget(QLabel("Replace:"))
+        self.edit_replace = QLineEdit()
+        self.edit_replace.setPlaceholderText("Replacement...")
+        fb_row.addWidget(self.edit_replace, 1)
+
+        btn_replace = QPushButton("Replace")
+        btn_replace.clicked.connect(self._replace_current)
+        fb_row.addWidget(btn_replace)
+
+        btn_replace_all = QPushButton("All")
+        btn_replace_all.clicked.connect(self._replace_all)
+        fb_row.addWidget(btn_replace_all)
+
+        btn_find_close = QPushButton("✕")
+        btn_find_close.setFixedWidth(28)
+        btn_find_close.clicked.connect(lambda: self.find_bar.setVisible(False))
+        fb_row.addWidget(btn_find_close)
+        m_layout.addWidget(self.find_bar)
+
+        # Ctrl+F shortcut
+        self.shortcut_find = QShortcut(QKeySequence("Ctrl+F"), self)
+        self.shortcut_find.activated.connect(self._open_find_bar)
+
+        # Notebook Split Workspace: Editor (Left) + Live Markdown Preview (Right)
+        self.splitter = QSplitter(Qt.Horizontal)
+
+        # Editor container
+        self.editor_container = QFrame()
+        self.editor_container.setObjectName("Card")
+        ed_l = QVBoxLayout(self.editor_container)
+        ed_l.setContentsMargins(10, 8, 10, 8)
+        ed_l.setSpacing(4)
+
+        lbl_ed_hdr = QLabel("MARKDOWN EDITOR (AUTO-ROLLING BUFFER)")
+        lbl_ed_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #3aa0ff; letter-spacing: 0.5px; background: transparent; border: none;")
+        ed_l.addWidget(lbl_ed_hdr)
+
+        self.editor = QPlainTextEdit()
+        self.editor.setPlaceholderText(
+            "Start writing Markdown notes here... Older top text automatically purges after 2–3 pages so typing never slows down."
+        )
+        self.editor.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self.editor.setTabStopDistance(28)
+        self.highlighter = MarkdownHighlighter(self.editor.document(), theme=get_current_theme())
+        self.editor.textChanged.connect(self._on_editor_text_changed)
+        ed_l.addWidget(self.editor, 1)
+
+        # Preview container
+        self.preview_container = QFrame()
+        self.preview_container.setObjectName("Card")
+        pv_l = QVBoxLayout(self.preview_container)
+        pv_l.setContentsMargins(10, 8, 10, 8)
+        pv_l.setSpacing(4)
+
+        lbl_pv_hdr = QLabel("LIVE NOTEBOOK PREVIEW")
+        lbl_pv_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #3cd070; letter-spacing: 0.5px; background: transparent; border: none;")
+        pv_l.addWidget(lbl_pv_hdr)
+
+        self.preview = QTextBrowser()
+        self.preview.setOpenExternalLinks(True)
+        self.preview.setReadOnly(True)
+        pv_l.addWidget(self.preview, 1)
+
+        self.splitter.addWidget(self.editor_container)
+        self.splitter.addWidget(self.preview_container)
+        self.splitter.setSizes([520, 480])
+        m_layout.addWidget(self.splitter, 1)
+
+        # Bottom Status Strip
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(4, 0, 4, 0)
+        self.lbl_status = QLabel("Ready — Rolling window holds up to 3 pages (9,000 chars) smoothly with zero lag.")
+        self.lbl_status.setObjectName("CardSub")
+        status_row.addWidget(self.lbl_status, 1)
+        m_layout.addLayout(status_row)
+
+        root.addWidget(main_area, 1)
+        self._apply_editor_font()
+        self.update_theme_ui(get_current_theme())
+
+    # ------------------------------------------------------------------
+    # Freeze-proof Rolling Buffer Engine
+    # ------------------------------------------------------------------
+    def _on_editor_text_changed(self) -> None:
+        if self._is_trimming:
+            return
+        self._enforce_rolling_limit()
+        self._update_stats()
+        self._preview_timer.start()
+        self._save_timer.start()
+
+    def _enforce_rolling_limit(self) -> int:
+        """
+        Ensure the active document never exceeds self._max_chars (2-3 pages).
+        Slices off oldest characters at the start cleanly in one atomic cursor operation
+        so memory and rendering stay bounded without ever freezing the GUI.
+        Returns number of purged characters.
+        """
+        # O(1) check before reading document string
+        doc_len = max(0, self.editor.document().characterCount() - 1)
+        if doc_len <= self._max_chars:
+            return 0
+
+        full_text = self.editor.toPlainText()
+        cut = compute_trim_pos(full_text, self._max_chars)
+        if cut <= 0:
+            return 0
+
+        purged_chunk = full_text[:cut]
+
+        cur = self.editor.textCursor()
+        old_pos = cur.position()
+        old_anchor = cur.anchor()
+
+        self._is_trimming = True
+        self.editor.blockSignals(True)
+        big_purge = cut > 50000
+        try:
+            if big_purge:
+                # Release large undo snapshot allocations when purging huge pastes
+                self.editor.document().setUndoRedoEnabled(False)
+            trim_cur = QTextCursor(self.editor.document())
+            trim_cur.setPosition(0)
+            trim_cur.setPosition(cut, QTextCursor.KeepAnchor)
+            trim_cur.removeSelectedText()
+
+            # Restore shifted cursor smoothly so typing continues seamlessly
+            doc_max = max(0, self.editor.document().characterCount() - 1)
+            new_anchor = max(0, min(doc_max, old_anchor - cut))
+            new_pos = max(0, min(doc_max, old_pos - cut))
+            restore_cur = self.editor.textCursor()
+            restore_cur.setPosition(new_anchor)
+            restore_cur.setPosition(new_pos, QTextCursor.MoveMode.KeepAnchor if new_pos != new_anchor else QTextCursor.MoveMode.MoveAnchor)
+            self.editor.setTextCursor(restore_cur)
+        finally:
+            if big_purge:
+                self.editor.document().setUndoRedoEnabled(True)
+            self.editor.blockSignals(False)
+            self._is_trimming = False
+
+        self.total_purged_chars += cut
+
+        if self.chk_auto_archive.isChecked():
+            arch_path = self.edit_archive_path.text().strip()
+            if arch_path:
+                self.archive_writer.enqueue(arch_path, purged_chunk)
+
+        self.lbl_status.setText(
+            f"Auto-purged oldest {cut:,} chars (limit {self._pages_limit} pages / {self._max_chars:,} chars) — keeping editor smooth."
+        )
+        return cut
+
+    def _update_stats(self) -> None:
+        text = self.editor.toPlainText()
+        stats = compute_text_stats(text, pages=self._pages_limit, chars_per_page=self._chars_per_page)
+        self.prog_buffer.setValue(int(round(stats.fill_percent)))
+        self.lbl_pages_stat.setText(f"Pages: {stats.pages_used:.2f} / {self._pages_limit}.0")
+        self.lbl_chars_stat.setText(f"Chars: {stats.chars:,} / {stats.max_chars:,}")
+        self.lbl_words_stat.setText(f"Words: {stats.words:,}  •  Lines: {stats.lines:,}")
+        self.lbl_purged_stat.setText(f"Auto-purged: {self.total_purged_chars:,} chars")
+
+    def _update_preview(self) -> None:
+        if self.preview_container.isHidden():
+            return
+        # Save scroll fraction so preview stays steady while writing
+        vbar = self.preview.verticalScrollBar()
+        old_max = max(1, vbar.maximum())
+        ratio = vbar.value() / float(old_max) if old_max > 0 else 0.0
+
+        self.preview.setMarkdown(self.editor.toPlainText())
+
+        new_max = vbar.maximum()
+        if new_max > 0:
+            vbar.setValue(int(round(ratio * new_max)))
+
+    # ------------------------------------------------------------------
+    # Controls & Settings Persistence
+    # ------------------------------------------------------------------
+    def _on_page_limit_changed(self) -> None:
+        pages = self.combo_pages.currentData()
+        if isinstance(pages, int):
+            self._pages_limit = pages
+            self._max_chars = compute_max_chars(self._pages_limit, self._chars_per_page)
+            self._enforce_rolling_limit()
+            self._update_stats()
+            self._update_preview()
+            self._save_settings()
+            self.lbl_status.setText(
+                f"Rolling buffer set to {self._pages_limit} pages ({self._max_chars:,} chars max)."
+            )
+
+    def _on_view_mode_changed(self, idx: int) -> None:
+        if idx == 0:
+            self.editor_container.setVisible(True)
+            self.preview_container.setVisible(True)
+            self._update_preview()
+        elif idx == 1:
+            self.editor_container.setVisible(True)
+            self.preview_container.setVisible(False)
+        else:
+            self.editor_container.setVisible(False)
+            self.preview_container.setVisible(True)
+            self._update_preview()
+        self._save_settings()
+
+    def _apply_editor_font(self) -> None:
+        pt = self.spin_font.value()
+        mono = QFont("Consolas" if os.name == "nt" else "Monospace", pt)
+        mono.setStyleHint(QFont.Monospace)
+        self.editor.setFont(mono)
+
+        sans = QFont("Segoe UI" if os.name == "nt" else "Sans Serif", pt)
+        self.preview.setFont(sans)
+        self._save_settings()
+
+    def _on_archive_toggled(self, checked: bool) -> None:
+        self.edit_archive_path.setEnabled(checked)
+        self.btn_browse_archive.setEnabled(checked)
+        if checked and not self.edit_archive_path.text().strip():
+            default_arch = os.path.join(os.path.expanduser("~"), "TextWriter_Purged_Archive.md")
+            self.edit_archive_path.setText(default_arch)
+        self._save_settings()
+
+    def _browse_archive_path(self) -> None:
+        p, _ = QFileDialog.getSaveFileName(
+            self,
+            "Select Markdown File to Archive Purged Text",
+            self.edit_archive_path.text().strip() or os.path.expanduser("~"),
+            "Markdown Files (*.md);;Text Files (*.txt);;All Files (*)",
+        )
+        if p:
+            self.edit_archive_path.setText(p)
+            self._save_settings()
+
+    def _load_saved_settings(self) -> None:
+        if not self.db:
+            self.editor.setPlainText(DEFAULT_WELCOME_NOTE)
+            return
+
+        pages_str = self.db.get_setting("textwriter_pages", "3") or "3"
+        pages = int(pages_str) if pages_str.isdigit() else DEFAULT_PAGES
+        self._pages_limit = 2 if pages == 2 else 3
+        self._max_chars = compute_max_chars(self._pages_limit, self._chars_per_page)
+        self.combo_pages.blockSignals(True)
+        self.combo_pages.setCurrentIndex(0 if self._pages_limit == 2 else 1)
+        self.combo_pages.blockSignals(False)
+
+        view_idx = int(self.db.get_setting("textwriter_view_mode", "0") or "0")
+        self.combo_view.blockSignals(True)
+        self.combo_view.setCurrentIndex(max(0, min(2, view_idx)))
+        self.combo_view.blockSignals(False)
+        self._on_view_mode_changed(self.combo_view.currentIndex())
+
+        font_pt = int(self.db.get_setting("textwriter_font_size", "13") or "13")
+        self.spin_font.blockSignals(True)
+        self.spin_font.setValue(max(10, min(26, font_pt)))
+        self.spin_font.blockSignals(False)
+        self._apply_editor_font()
+
+        arch_enabled = (self.db.get_setting("textwriter_auto_archive", "0") or "0") == "1"
+        arch_path = self.db.get_setting("textwriter_archive_path", "") or ""
+        self.edit_archive_path.setText(arch_path)
+        self.chk_auto_archive.blockSignals(True)
+        self.chk_auto_archive.setChecked(arch_enabled)
+        self.chk_auto_archive.blockSignals(False)
+        self.edit_archive_path.setEnabled(arch_enabled)
+        self.btn_browse_archive.setEnabled(arch_enabled)
+
+        saved_draft = self.db.get_setting("textwriter_draft", None)
+        self.editor.blockSignals(True)
+        if saved_draft is not None:
+            self.editor.setPlainText(saved_draft)
+        else:
+            self.editor.setPlainText(DEFAULT_WELCOME_NOTE)
+        self.editor.blockSignals(False)
+
+    def _save_draft_only(self) -> None:
+        if not self.db or not getattr(self, "_initialized", False):
+            return
+        self.db.set_setting("textwriter_draft", self.editor.toPlainText())
+
+    def _save_settings(self) -> None:
+        if not self.db or not getattr(self, "_initialized", False):
+            return
+        self.db.set_setting("textwriter_pages", str(self._pages_limit))
+        self.db.set_setting("textwriter_view_mode", str(self.combo_view.currentIndex()))
+        self.db.set_setting("textwriter_font_size", str(self.spin_font.value()))
+        self.db.set_setting("textwriter_auto_archive", "1" if self.chk_auto_archive.isChecked() else "0")
+        self.db.set_setting("textwriter_archive_path", self.edit_archive_path.text().strip())
+        self.db.set_setting("textwriter_draft", self.editor.toPlainText())
+
+    # ------------------------------------------------------------------
+    # Markdown Editing & Formatting Helpers
+    # ------------------------------------------------------------------
+    def _wrap_selection(self, left: str, right: str, placeholder: str) -> None:
+        cur = self.editor.textCursor()
+        selected = cur.selectedText().replace("\u2029", "\n")
+        if selected:
+            if selected.startswith(left) and selected.endswith(right) and len(selected) >= len(left) + len(right):
+                inner = selected[len(left): len(selected) - len(right)]
+                cur.insertText(inner)
+            else:
+                cur.insertText(f"{left}{selected}{right}")
+        else:
+            cur.insertText(f"{left}{placeholder}{right}")
+            # Highlight placeholder for instant overwrite
+            cur.movePosition(QTextCursor.Left, QTextCursor.MoveAnchor, len(right))
+            cur.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor, len(placeholder))
+            self.editor.setTextCursor(cur)
+        self.editor.setFocus()
+
+    def _toggle_line_prefix(self, prefix: str) -> None:
+        cur = self.editor.textCursor()
+        cur.beginEditBlock()
+        start_block = self.editor.document().findBlock(cur.selectionStart()).blockNumber()
+        end_pos = cur.selectionEnd()
+        end_block = self.editor.document().findBlock(end_pos).blockNumber()
+
+        for blk_num in range(start_block, end_block + 1):
+            blk = self.editor.document().findBlockByNumber(blk_num)
+            line_cur = QTextCursor(blk)
+            line_cur.movePosition(QTextCursor.StartOfBlock)
+            txt = blk.text()
+            if txt.startswith(prefix):
+                line_cur.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, len(prefix))
+                line_cur.removeSelectedText()
+            else:
+                line_cur.insertText(prefix)
+        cur.endEditBlock()
+        self.editor.setFocus()
+
+    def _insert_snippet(self, snippet: str) -> None:
+        cur = self.editor.textCursor()
+        cur.insertText(snippet)
+        self.editor.setTextCursor(cur)
+        self.editor.setFocus()
+
+    def _insert_code_block(self) -> None:
+        cur = self.editor.textCursor()
+        selected = cur.selectedText().replace("\u2029", "\n") or "code here"
+        cur.insertText(f"\n```\n{selected}\n```\n")
+        self.editor.setTextCursor(cur)
+        self.editor.setFocus()
+
+    def _insert_table(self) -> None:
+        tbl = (
+            "\n| Column 1 | Column 2 | Column 3 |\n"
+            "| :--- | :---: | ---: |\n"
+            "| Item A | Details | Value |\n"
+            "| Item B | Details | Value |\n"
+        )
+        self._insert_snippet(tbl)
+
+    def _insert_timestamp(self) -> None:
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        self._insert_snippet(f"`{stamp}` ")
+
+    # ------------------------------------------------------------------
+    # Find & Replace + File Operations
+    # ------------------------------------------------------------------
+    def _toggle_find_bar(self) -> None:
+        vis = not self.find_bar.isVisible()
+        self.find_bar.setVisible(vis)
+        if vis:
+            self.edit_find.setFocus()
+            self.edit_find.selectAll()
+
+    def _open_find_bar(self) -> None:
+        self.find_bar.setVisible(True)
+        self.edit_find.setFocus()
+        self.edit_find.selectAll()
+
+    def _find_next(self) -> None:
+        query = self.edit_find.text()
+        if not query:
+            return
+        if not self.editor.find(query):
+            # Wrap search to start
+            cur = self.editor.textCursor()
+            cur.movePosition(QTextCursor.Start)
+            self.editor.setTextCursor(cur)
+            if not self.editor.find(query):
+                self.lbl_status.setText(f"No matches found for '{query}'.")
+
+    def _replace_current(self) -> None:
+        query = self.edit_find.text()
+        repl = self.edit_replace.text()
+        if not query:
+            return
+        cur = self.editor.textCursor()
+        if cur.hasSelection() and cur.selectedText() == query:
+            cur.insertText(repl)
+        self._find_next()
+
+    def _replace_all(self) -> None:
+        query = self.edit_find.text()
+        repl = self.edit_replace.text()
+        if not query:
+            return
+        text = self.editor.toPlainText()
+        count = text.count(query)
+        if count > 0:
+            self.editor.setPlainText(text.replace(query, repl))
+            self.lbl_status.setText(f"Replaced {count} occurrence(s) of '{query}'.")
+
+    def _new_note(self) -> None:
+        if self.editor.toPlainText().strip():
+            ans = QMessageBox.question(
+                self,
+                "New Blank Note",
+                "Clear the current note buffer and start fresh?",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if ans != QMessageBox.Yes:
+                return
+        self.current_file_path = ""
+        self.total_purged_chars = 0
+        self.editor.clear()
+        self._save_draft_only()
+        self.lbl_status.setText("Started a fresh blank Markdown note.")
+
+    def _open_file(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Markdown or Text File",
+            os.path.dirname(self.current_file_path) if self.current_file_path else os.path.expanduser("~"),
+            "Markdown & Text (*.md *.markdown *.txt);;All Files (*)",
+        )
+        if not p:
+            return
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read()
+            self.current_file_path = p
+            # Guard large files by pre-slicing tail before inserting into QPlainTextEdit -> zero freeze!
+            if len(content) > self._max_chars:
+                cut = compute_trim_pos(content, self._max_chars)
+                kept = content[cut:]
+                self.total_purged_chars += cut
+                self.editor.setPlainText(kept)
+                self.lbl_status.setText(
+                    f"Opened {os.path.basename(p)} (kept latest {len(kept):,} chars; trimmed older {cut:,} chars)."
+                )
+            else:
+                self.editor.setPlainText(content)
+                self.lbl_status.setText(f"Opened {os.path.basename(p)}.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Open Failed", f"Could not open file:\n{exc}")
+
+    def _save_markdown_as(self) -> None:
+        default_path = self.current_file_path or os.path.join(os.path.expanduser("~"), "TextWriter_Note.md")
+        p, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Markdown Note",
+            default_path,
+            "Markdown Files (*.md);;Text Files (*.txt);;All Files (*)",
+        )
+        if not p:
+            return
+        try:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(self.editor.toPlainText())
+            self.current_file_path = p
+            self.lbl_status.setText(f"Saved note to {p}.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Save Failed", f"Could not save file:\n{exc}")
+
+    def _export_html(self) -> None:
+        default_path = os.path.join(os.path.expanduser("~"), "TextWriter_Export.html")
+        p, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Rendered HTML",
+            default_path,
+            "HTML Files (*.html)",
+        )
+        if not p:
+            return
+        try:
+            self._update_preview()
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(self.preview.toHtml())
+            self.lbl_status.setText(f"Exported HTML to {p}.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Export Failed", f"Could not export HTML:\n{exc}")
+
+    def _copy_all(self) -> None:
+        QApplication.clipboard().setText(self.editor.toPlainText())
+        self.lbl_status.setText("Copied entire active note to clipboard.")
+
+    def update_theme_ui(self, theme_name: str) -> None:
+        is_light = (theme_name.lower() == "light")
+        self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light else "☀️ Light Mode")
+        if hasattr(self, "highlighter"):
+            self.highlighter.set_theme(theme_name)
+
+        if is_light:
+            css = (
+                "body { color: #1B1B1E; font-family: 'Segoe UI', sans-serif; line-height: 1.6; }"
+                "h1, h2, h3 { color: #005A9E; }"
+                "code, pre { background-color: #EFEFF2; color: #A31515; padding: 2px 5px; border-radius: 4px; }"
+                "blockquote { border-left: 3px solid #0078D4; padding-left: 10px; color: #555555; }"
+                "table { border-collapse: collapse; margin: 8px 0; }"
+                "th, td { border: 1px solid #D0D0D5; padding: 6px 10px; }"
+                "a { color: #0066CC; }"
+            )
+            ed_style = "QPlainTextEdit { background: #FFFFFF; color: #1B1B1E; border: none; }"
+            pv_style = "QTextBrowser { background: #FFFFFF; color: #1B1B1E; border: none; }"
+        else:
+            css = (
+                "body { color: #EAEAEF; font-family: 'Segoe UI', sans-serif; line-height: 1.6; }"
+                "h1, h2, h3 { color: #56B6FF; }"
+                "code, pre { background-color: #2B2B30; color: #CE9178; padding: 2px 5px; border-radius: 4px; }"
+                "blockquote { border-left: 3px solid #3AA0FF; padding-left: 10px; color: #A6A6B2; }"
+                "table { border-collapse: collapse; margin: 8px 0; }"
+                "th, td { border: 1px solid #3C3C44; padding: 6px 10px; }"
+                "a { color: #4FC1FF; }"
+            )
+            ed_style = "QPlainTextEdit { background: #1B1B1F; color: #EAEAEF; border: none; }"
+            pv_style = "QTextBrowser { background: #1B1B1F; color: #EAEAEF; border: none; }"
+
+        self.preview.document().setDefaultStyleSheet(css)
+        self.editor.setStyleSheet(ed_style)
+        self.preview.setStyleSheet(pv_style)
+        self._update_preview()
+
+    def shutdown(self) -> None:
+        self._save_settings()
+        self.archive_writer.flush_and_stop(timeout=2.0)

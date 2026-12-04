@@ -10,7 +10,7 @@ set -euo pipefail
 
 APP_NAME="Hyper Set Tools"
 APP_ID="hypersettools"
-VERSION="2.0.0"
+VERSION="2.1.0"
 AUTHOR="Chotu TPP"
 
 AUTO_YES=0
@@ -147,7 +147,7 @@ fi
 
 echo "============================================================"
 echo "  ${APP_NAME} v${VERSION} - Linux / Ubuntu Installer"
-echo "  Includes: HyperVideo Win, MP4Auto Processor, HyperBatch Renamer"
+echo "  Includes: HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer"
 echo "  Developer: ${AUTHOR}"
 echo "============================================================"
 echo ""

@@ -1,0 +1,151 @@
+"""Automated unit & GUI tests for Text Writer (rolling 2-3 page Markdown notebook)."""
+
+from __future__ import annotations
+import os
+import sys
+import time
+import tempfile
+import pytest
+from PySide6.QtWidgets import QApplication
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+from core.text_writer_engine import (
+    DEFAULT_CHARS_PER_PAGE,
+    PurgedArchiveWriter,
+    compute_max_chars,
+    compute_text_stats,
+    compute_trim_pos,
+    trim_rolling_text,
+)
+from gui.main_window import MainWindow
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
+    return app
+
+
+def test_rolling_trim_and_word_boundary():
+    max_c = compute_max_chars(pages=2, chars_per_page=3000)
+    assert max_c == 6000
+
+    short_txt = "Hello Markdown!\n" * 10
+    purged, kept = trim_rolling_text(short_txt, max_c)
+    assert purged == ""
+    assert kept == short_txt
+
+    # Exceed limit with line breaks
+    chunk = "Alpha beta gamma delta epsilon line.\n"
+    long_txt = chunk * 300  # > 10,000 chars
+    purged, kept = trim_rolling_text(long_txt, max_c)
+    assert len(purged) > 0
+    assert len(kept) <= max_c
+    assert purged + kept == long_txt
+    # Should snap cleanly to line start
+    assert kept.startswith("Alpha")
+
+    # Unbroken single token > limit still strictly enforces <= max_chars
+    solid = "X" * 12000
+    purged2, kept2 = trim_rolling_text(solid, max_c)
+    assert len(kept2) == max_c
+    assert len(purged2) == 12000 - max_c
+
+
+def test_text_stats_calculation():
+    text = "# Title\nHello world from Text Writer.\n" * 100
+    stats = compute_text_stats(text, pages=3, chars_per_page=3000)
+    assert stats.chars == len(text)
+    assert stats.max_chars == 9000
+    assert stats.words == 700
+    assert stats.lines == 201
+    assert 0 < stats.pages_used <= 3.0
+
+
+def test_purged_archive_writer_async(tmp_path):
+    arch_file = tmp_path / "archive.md"
+    writer = PurgedArchiveWriter()
+    writer.enqueue(str(arch_file), "First purged block\n")
+    writer.enqueue(str(arch_file), "Second purged block\n")
+    writer.flush_and_stop(timeout=3.0)
+
+    assert arch_file.is_file()
+    content = arch_file.read_text(encoding="utf-8")
+    assert "First purged block\nSecond purged block\n" == content
+
+
+def test_text_writer_gui_rolling_purge_and_md_features(qapp):
+    temp_dir = tempfile.mkdtemp()
+    db_path = os.path.join(temp_dir, "textwriter_test.db")
+    win = MainWindow(db_path=db_path)
+
+    # 1. Launch Text Writer from Welcome Screen
+    assert win.welcome_screen.btn_open_textwriter is not None
+    win.welcome_screen.btn_open_textwriter.click()
+    qapp.processEvents()
+    assert win.app_stack.currentIndex() == 4
+
+    tw = win.textwriter_workspace
+    assert tw._max_chars == 3 * DEFAULT_CHARS_PER_PAGE  # Default 3 pages = 9,000 chars
+
+    # 2. Simulate massive paste (~160,000 chars = ~53 pages) -> must auto-purge without freezing!
+    t0 = time.perf_counter()
+    huge_text = "".join(f"Line {i:05d}: Writing continuous Markdown text smoothly.\n" for i in range(3000))
+    assert len(huge_text) > 150_000
+    tw.editor.setPlainText(huge_text)
+    qapp.processEvents()
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 3.0, f"Editor took too long ({elapsed:.2f}s) on large paste!"
+    remaining = tw.editor.toPlainText()
+    assert len(remaining) <= 9000
+    assert tw.total_purged_chars > 140_000
+    # Latest lines at tail must be preserved cleanly
+    assert "Line 02999" in remaining
+
+    # 3. Switch rolling capacity to 2 Pages (6,000 chars) -> enforces immediate trim
+    tw.combo_pages.setCurrentIndex(0)
+    qapp.processEvents()
+    assert tw._max_chars == 6000
+    assert len(tw.editor.toPlainText()) <= 6000
+
+    # 4. Test Markdown formatting toolbar & View mode switching
+    tw.editor.setPlainText("Notebook Heading")
+    tw.editor.selectAll()
+    tw.btn_bold.click()
+    assert "**Notebook Heading**" in tw.editor.toPlainText()
+
+    tw.btn_h1.click()
+    assert tw.editor.toPlainText().startswith("# ")
+
+    tw._update_preview()
+    preview_html = tw.preview.toHtml()
+    assert "Notebook Heading" in preview_html
+    assert ("<h1" in preview_html or "font-weight:700" in preview_html or "<b>" in preview_html or "<strong>" in preview_html)
+
+    # View modes: Write Only -> Preview Only -> Split
+    tw.combo_view.setCurrentIndex(1)
+    assert tw.preview_container.isHidden()
+    tw.combo_view.setCurrentIndex(2)
+    assert tw.editor_container.isHidden()
+    tw.combo_view.setCurrentIndex(0)
+    assert not tw.editor_container.isHidden() and not tw.preview_container.isHidden()
+
+    # 5. Test Return Home & Persistence across restarts
+    tw.btn_home.click()
+    qapp.processEvents()
+    assert win.app_stack.currentIndex() == 0
+
+    tw._save_settings()
+    win.db.close()
+    win.close()
+
+    win2 = MainWindow(db_path=db_path)
+    assert win2.textwriter_workspace._pages_limit == 2
+    assert "**Notebook Heading**" in win2.textwriter_workspace.editor.toPlainText()
+    win2.textwriter_workspace.shutdown()
+    win2.db.close()
+    win2.close()

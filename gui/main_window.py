@@ -26,6 +26,7 @@ from gui.tab_settings import TabSettings
 from gui.welcome_screen import WelcomeScreen
 from gui.tab_mp4auto import MP4AutoWorkspace
 from gui.tab_renamer import RenamerWorkspace
+from gui.tab_text_writer import TextWriterWorkspace
 from gui.about_dialog import AboutDialog
 
 class SchedulerBridge(QObject):
@@ -94,6 +95,13 @@ class MainWindow(QMainWindow):
         self.renamer_workspace.theme_toggle_requested.connect(self._toggle_theme)
         self.renamer_workspace.about_requested.connect(lambda: self.show_about_dialog("HyperBatch Renamer"))
         self.app_stack.addWidget(self.renamer_workspace)
+
+        # Page 4: Text Writer Workspace
+        self.textwriter_workspace = TextWriterWorkspace(db=self.db)
+        self.textwriter_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
+        self.textwriter_workspace.theme_toggle_requested.connect(self._toggle_theme)
+        self.textwriter_workspace.about_requested.connect(lambda: self.show_about_dialog("Text Writer"))
+        self.app_stack.addWidget(self.textwriter_workspace)
 
         # Always show Welcome Screen on startup
         self.app_stack.setCurrentIndex(0)
@@ -321,6 +329,8 @@ class MainWindow(QMainWindow):
             self.mp4auto_workspace.update_theme_ui(self.current_theme)
         if hasattr(self, "renamer_workspace"):
             self.renamer_workspace.update_theme_ui(self.current_theme)
+        if hasattr(self, "textwriter_workspace"):
+            self.textwriter_workspace.update_theme_ui(self.current_theme)
         if hasattr(self, "tab_queue"):
             self.tab_queue.refresh_queue()
             self.tab_queue._update_forecast()
@@ -349,6 +359,8 @@ class MainWindow(QMainWindow):
             self.app_stack.setCurrentIndex(2)
         elif key == "renamer":
             self.app_stack.setCurrentIndex(3)
+        elif key == "textwriter":
+            self.app_stack.setCurrentIndex(4)
 
     def _navigate_to(self, index: int) -> None:
         if hasattr(self, "app_stack"):
@@ -533,6 +545,8 @@ class MainWindow(QMainWindow):
                     ctrl.kill()
             if hasattr(self, "renamer_workspace"):
                 self.renamer_workspace._save_settings()
+            if hasattr(self, "textwriter_workspace"):
+                self.textwriter_workspace.shutdown()
             if hasattr(self, "scheduler"):
                 self.scheduler.shutdown()
             if hasattr(self, "db"):

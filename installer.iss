@@ -1,8 +1,8 @@
 ; Inno Setup 7 Script for Hyper Set Tools - Production Edition
-; Windows 11 Fluent UI Suite (HyperVideo Win & MP4Auto Processor)
+; Cross-app Fluent UI Suite (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer)
 
 #define MyAppName "Hyper Set Tools"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "Chotu TPP"
 #define MyAppExeName "HyperVideoWin.exe"
 #define MyAppAssocName MyAppName + " Video Project"
@@ -97,8 +97,8 @@ begin
     'User Data & Database Configuration (All Apps)',
     'Choose whether to keep or reset saved user data across all 3 apps.',
     'Hyper Set Tools stores all user data across HyperVideo Win, MP4Auto Processor,' + #13#10 +
-    'and HyperBatch Renamer (job queues, round history, MP4Auto prefixes/limits,' + #13#10 +
-    'HyperBatch Renamer undo history & templates, and theme/hardware settings)' + #13#10 +
+    'HyperBatch Renamer, and Text Writer (job queues, round history, MP4Auto limits,' + #13#10 +
+    'Renamer undo history, Text Writer drafts, and theme/hardware settings)' + #13#10 +
     'in your unified profile database (hyper_video.db).' + #13#10#13#10 +
     'Note: Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, and source code are bundled offline.' + #13#10#13#10 +
     'Please choose your preferred installation mode:',

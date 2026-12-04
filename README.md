@@ -1,6 +1,6 @@
-# Hyper Set Tools v2.0.0
+# Hyper Set Tools v2.1.0
 
-**Cross-Platform Media & Productivity Automation Suite** — by **Chotu TPP**
+**Cross-Platform Media, File & Markdown Automation Suite** — by **Chotu TPP**
 
 Available natively for **Windows 11/10**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** with hardware-accelerated FFmpeg encoding, dark & light Fluent UI themes, bundled source code, offline HTML documentation, and persistent user data across upgrades and uninstalls.
 
@@ -13,14 +13,14 @@ Download the latest installers for your operating system from the **[GitHub Rele
 | Operating System | Recommended Installer | Alternative / Portable | What's Included |
 | :--- | :--- | :--- | :--- |
 | **Windows (10/11)** | `HyperSetTools_Setup.exe` | `HyperVideoWin.exe` | Offline all-in-one installer (Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, shortcuts, docs & source) |
-| **Ubuntu / Debian / Linux** | `HyperSetTools_2.0.0_linux_amd64.deb` | `HyperSetTools_2.0.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB libs, FFmpeg integration, docs & source |
-| **macOS (Apple Silicon & Intel)** | `HyperSetTools_2.0.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+| **Ubuntu / Debian / Linux** | `HyperSetTools_2.1.0_linux_amd64.deb` | `HyperSetTools_2.1.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB libs, FFmpeg integration, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_2.1.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
 
 ---
 
 ## 🚀 Suite Applications
 
-All three applications open from a unified **Welcome Screen** featuring quick switching (**Switch App / Home**), **Dark / Light Mode** toggle, **About & Docs**, and a built-in **Source Code** developer portal:
+All four applications open from a unified **Welcome Screen** featuring quick switching (**Switch App / Home**), **Dark / Light Mode** toggle, **About & Docs**, and a built-in **Source Code** developer portal:
 
 1. **⚡ HyperVideo Win (Multi-Round Speed & Concat)**
    - High-speed recursive video speedup (`0.001x` to `1,000,000,000,000x`), stream-copy joining (`-c copy`), and uncapped repeat rounds using scientific notation math.
@@ -36,6 +36,10 @@ All three applications open from a unified **Welcome Screen** featuring quick sw
 3. **📝 HyperBatch Renamer (Safe Bulk File Renamer)**
    - Fast bulk file/folder renaming with **Sequential (`prefix_0001.ext`)** and **Template** token modes (`{name}`, `{num}`, `{ext}`, `{date}`, `{parent}`), plus live conflict detection.
    - Two-phase atomic rename engine (swap-safe for case changes or swaps like `A <-> B`), persistent **Undo** history across restarts, and CSV mapping export.
+
+4. **✍️ Text Writer (Freeze-Proof Rolling 2–3 Page Markdown Notebook)**
+   - Clean notebook workspace with full Markdown formatting toolbar (`H1`–`H3`, **Bold**, *Italic*, Strikethrough, Code, Code Blocks, Blockquotes, Bullet/Numbered/Task Lists, Tables, Links, Horizontal Rules, Timestamps), syntax highlighting, `Ctrl+F` Find & Replace, `.md` / `.html` export, and **Split / Write / Preview** views.
+   - **Rolling Auto-Purge Engine:** Holds up to **2–3 pages** (`~6,000–9,000` characters) and automatically purges the oldest text at the top whenever new text exceeds the limit — keeping typing instant and lag-free without freezing even on massive pastes, with optional asynchronous background archiving of purged text to `.md`.
 
 ---
 
@@ -138,21 +142,23 @@ Hyper-Video-Win/
 │   ├── scheduler.py             # Multi-worker queue & crash recovery
 │   ├── process_utils.py         # Silent execution, FFmpeg discovery & OS file/folder opener
 │   ├── mp4auto_engine.py        # Cumulative prefix MP4 merger + folder retention
-│   └── renamer_engine.py        # Atomic batch renamer + swap-safe two-phase undo
+│   ├── renamer_engine.py        # Atomic batch renamer + swap-safe two-phase undo
+│   └── text_writer_engine.py    # Rolling 2-3 page Markdown buffer + async purge archive
 ├── gui/
 │   ├── main_window.py           # Welcome switcher & multi-app host window
-│   ├── welcome_screen.py        # 3-app launcher cards, About/Docs & Source Code portal
+│   ├── welcome_screen.py        # 4-app launcher cards, About/Docs & Source Code portal
 │   ├── about_dialog.py          # App details, quick guide & HTML docs links
 │   ├── theme.py                 # Fluent Dark & Light QSS palettes
 │   ├── components.py            # FluentCard, MetricGauge, StatusBadge, BannerAlert
 │   ├── tab_queue.py / tab_active.py / tab_hardware.py / tab_history.py / tab_settings.py
 │   ├── tab_mp4auto.py           # MP4Auto Processor workspace UI
-│   └── tab_renamer.py           # HyperBatch Renamer workspace UI
+│   ├── tab_renamer.py           # HyperBatch Renamer workspace UI
+│   └── tab_text_writer.py       # Text Writer rolling Markdown notebook UI
 ├── linux/                       # .deb/.tar.gz packager & Linux dev setup
 ├── macos/                       # .app/.dmg packager & macOS dev setup
 ├── docs/USER_GUIDE.html         # Complete offline HTML documentation
 ├── resources/                   # App icons (icon.ico, icon.png)
-├── tests/                       # 39 automated unit, E2E, GUI & cross-platform tests
+├── tests/                       # 43 automated unit, E2E, GUI & cross-platform tests
 └── .github/workflows/           # CI builds for Ubuntu, macOS, Windows & GitHub Releases
 ```
 
