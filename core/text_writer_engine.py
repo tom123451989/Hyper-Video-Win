@@ -1,6 +1,7 @@
 """Core engine for Text Writer — freeze-proof rolling page Markdown notebook."""
 
 from __future__ import annotations
+import colorsys
 import os
 import queue
 import threading
@@ -15,27 +16,47 @@ MIN_PAGES = 2
 MAX_PAGES = 100
 PAGE_LIMIT_OPTIONS = (2, 3, 5, 10, 15, 25, 50, 100)
 
-# High-contrast readable palettes for Dark and Light modes
-DARK_RANDOM_PALETTE = (
-    "#FF7EB6", "#79C0FF", "#7EE787", "#FFA657",
-    "#D2A8FF", "#56D4DD", "#FFD866", "#FF7B72",
-    "#A5D6FF", "#B5E853", "#F29EFF", "#4FD6BE",
-)
+_GOLDEN_CONJUGATE = 0.6180339887498949
 
-LIGHT_RANDOM_PALETTE = (
-    "#C2185B", "#005CC5", "#1B7F37", "#B35900",
-    "#6F42C1", "#00796B", "#9A6700", "#CF222E",
-    "#0969DA", "#4A7C0F", "#8250DF", "#0E6B7B",
-)
+
+def _splitmix64(x: int) -> int:
+    """High-entropy 64-bit mixer so indices never form repeating modulo cycles."""
+    x = (x + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return (x ^ (x >> 31)) & 0xFFFFFFFFFFFFFFFF
 
 
 def pick_random_color(index: int, seed: int, theme: str = "dark") -> str:
-    """Pick a vivid, readable color from the theme palette using a stable seeded mix."""
+    """
+    Generate a unique, readable true-color hex string (#RRGGBB) using continuous
+    Golden-Angle HSL distribution + SplitMix64 entropy so colors never repeat in a fixed cycle.
+    """
     is_light_surface = (theme or "").lower() in ("light", "neumorphism", "neumorphic", "soft")
-    palette = LIGHT_RANDOM_PALETTE if is_light_surface else DARK_RANDOM_PALETTE
-    # Golden-ratio integer mix gives visually well-distributed pseudo-random colors per line/word
-    mixed = ((index + 1) * 2654435761 ^ (seed * 2246822519)) & 0xFFFFFFFF
-    return palette[mixed % len(palette)]
+
+    # Independent high-entropy 64-bit state per (index, seed)
+    mixed = _splitmix64(((index + 1) * 0xD6E8FEB86659FD93) ^ (seed * 0xA5A3564E27F8865B))
+
+    # Golden-angle quasi-random hue + per-item continuous entropy offset -> zero cyclic repeats
+    u_hue = ((mixed >> 40) & 0xFFFFFF) / 16777216.0
+    seed_phase = ((seed * 0x9E3779B9) & 0xFFFFFFFF) / 4294967296.0
+    hue = (index * _GOLDEN_CONJUGATE + seed_phase + u_hue * 0.23) % 1.0
+
+    u_sat = ((mixed >> 20) & 0xFFFFF) / 1048576.0
+    u_lit = (mixed & 0xFFFFF) / 1048576.0
+
+    saturation = 0.72 + (u_sat * 0.26)  # Vivid 72%..98%
+
+    if is_light_surface:
+        # Deeper jewel tones for crisp contrast on white/clay backgrounds
+        base_min, base_span = (0.24, 0.11) if (0.12 <= hue <= 0.48) else (0.28, 0.16)
+    else:
+        # Luminous bright tones for dark/liquid-glass backgrounds
+        base_min, base_span = (0.72, 0.14) if (0.58 <= hue <= 0.80) else (0.65, 0.19)
+
+    lightness = base_min + (u_lit * base_span)
+    r, g, b = colorsys.hls_to_rgb(hue, lightness, saturation)
+    return f"#{int(round(r * 255)):02X}{int(round(g * 255)):02X}{int(round(b * 255)):02X}"
 
 
 def new_color_seed() -> int:

@@ -1,4 +1,4 @@
-# Hyper Set Tools v2.1.1
+# Hyper Set Tools v2.1.2
 
 **Cross-Platform Media, File & Markdown Automation Suite** — by **Chotu TPP**
 
@@ -13,8 +13,8 @@ Download the latest installers for your operating system from the **[GitHub Rele
 | Operating System | Recommended Installer | Alternative / Portable | What's Included |
 | :--- | :--- | :--- | :--- |
 | **Windows (10/11)** | `HyperSetTools_Setup.exe` | `HyperVideoWin.exe` | Offline all-in-one installer (Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, shortcuts, docs & source) |
-| **Ubuntu / Debian / Linux** | `HyperSetTools_2.1.1_linux_amd64.deb` | `HyperSetTools_2.1.1_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB libs, FFmpeg integration, docs & source |
-| **macOS (Apple Silicon & Intel)** | `HyperSetTools_2.1.1_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+| **Ubuntu / Debian / Linux** | `HyperSetTools_2.1.2_linux_amd64.deb` | `HyperSetTools_2.1.2_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB libs, FFmpeg integration, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_2.1.2_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
 
 ---
 

@@ -176,7 +176,7 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         elif self.color_mode == "word" and text:
             blk_idx = self.currentBlock().blockNumber()
             for w_idx, m in enumerate(self._word_re.finditer(text)):
-                color_hex = pick_random_color(blk_idx * 97 + w_idx, self.color_seed, self.theme)
+                color_hex = pick_random_color(blk_idx * 1_000_003 + w_idx, self.color_seed, self.theme)
                 qcol = QColor(color_hex)
                 for i in range(m.start(), m.end()):
                     fmt = self.format(i)
@@ -712,7 +712,7 @@ class TextWriterWorkspace(QWidget):
                     cur.mergeCharFormat(fmt)
                 elif self._color_mode == "word":
                     for w_idx, m in enumerate(word_re.finditer(text)):
-                        color_hex = pick_random_color(blk_idx * 97 + w_idx, self._color_seed, theme)
+                        color_hex = pick_random_color(blk_idx * 1_000_003 + w_idx, self._color_seed, theme)
                         fmt = QTextCharFormat()
                         fmt.setForeground(QColor(color_hex))
                         cur.setPosition(blk.position() + m.start())

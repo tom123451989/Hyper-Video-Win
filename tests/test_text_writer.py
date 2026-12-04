@@ -125,6 +125,14 @@ def test_text_writer_gui_rolling_purge_and_md_features(qapp):
     assert tw._pages_limit == 25
     assert tw._max_chars == 75000
 
+    # Verify continuous non-repeating true-color generation across 500 lines and 500 words
+    from core.text_writer_engine import pick_random_color
+    line_colors = [pick_random_color(i, seed=777, theme="dark") for i in range(500)]
+    word_colors = [pick_random_color((i // 10) * 1_000_003 + (i % 10), seed=777, theme="neumorphism") for i in range(500)]
+    assert len(set(line_colors)) > 480  # True 24-bit spectrum: virtually all unique, zero small-cycle repeats
+    assert len(set(word_colors)) > 480
+    assert all(line_colors[k] != line_colors[k + 1] for k in range(499))
+
     # 4. Test Random Line Colors and Random Word Colors + Shuffle
     tw.editor.setPlainText("# Line One Header\nSecond colorful line\nThird vibrant line words")
     idx_line = tw.combo_color_mode.findData("line")

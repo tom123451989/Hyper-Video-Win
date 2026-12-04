@@ -10,7 +10,7 @@ set -euo pipefail
 
 APP_NAME="Hyper Set Tools"
 APP_ID="hypersettools"
-VERSION="2.1.1"
+VERSION="2.1.2"
 AUTHOR="Chotu TPP"
 
 AUTO_YES=0
