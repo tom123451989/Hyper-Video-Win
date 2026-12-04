@@ -1,10 +1,10 @@
-"""Core engine for Text Writer — freeze-proof rolling 2-3 page Markdown notebook."""
+"""Core engine for Text Writer — freeze-proof rolling page Markdown notebook."""
 
 from __future__ import annotations
 import os
 import queue
 import threading
-import math
+import random
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -12,7 +12,34 @@ from typing import Optional, Tuple
 DEFAULT_CHARS_PER_PAGE = 3000
 DEFAULT_PAGES = 3
 MIN_PAGES = 2
-MAX_PAGES = 3
+MAX_PAGES = 100
+PAGE_LIMIT_OPTIONS = (2, 3, 5, 10, 15, 25, 50, 100)
+
+# High-contrast readable palettes for Dark and Light modes
+DARK_RANDOM_PALETTE = (
+    "#FF7EB6", "#79C0FF", "#7EE787", "#FFA657",
+    "#D2A8FF", "#56D4DD", "#FFD866", "#FF7B72",
+    "#A5D6FF", "#B5E853", "#F29EFF", "#4FD6BE",
+)
+
+LIGHT_RANDOM_PALETTE = (
+    "#C2185B", "#005CC5", "#1B7F37", "#B35900",
+    "#6F42C1", "#00796B", "#9A6700", "#CF222E",
+    "#0969DA", "#4A7C0F", "#8250DF", "#0E6B7B",
+)
+
+
+def pick_random_color(index: int, seed: int, theme: str = "dark") -> str:
+    """Pick a vivid, readable color from the theme palette using a stable seeded mix."""
+    palette = LIGHT_RANDOM_PALETTE if (theme or "").lower() == "light" else DARK_RANDOM_PALETTE
+    # Golden-ratio integer mix gives visually well-distributed pseudo-random colors per line/word
+    mixed = ((index + 1) * 2654435761 ^ (seed * 2246822519)) & 0xFFFFFFFF
+    return palette[mixed % len(palette)]
+
+
+def new_color_seed() -> int:
+    """Generate a fresh random seed for shuffling line/word colors."""
+    return random.SystemRandom().randint(1, 2_000_000_000)
 
 
 @dataclass
@@ -27,7 +54,7 @@ class TextStats:
 
 def compute_max_chars(pages: int = DEFAULT_PAGES, chars_per_page: int = DEFAULT_CHARS_PER_PAGE) -> int:
     """Compute character capacity for the configured rolling page count."""
-    clamped_pages = max(1, min(10, int(pages)))
+    clamped_pages = max(1, min(1000, int(pages)))
     per_page = max(500, int(chars_per_page))
     return clamped_pages * per_page
 

@@ -115,8 +115,8 @@ if sys.platform == 'darwin':
         info_plist={
             'CFBundleDisplayName': 'Hyper Set Tools',
             'CFBundleName': 'Hyper Set Tools',
-            'CFBundleShortVersionString': '2.1.0',
-            'CFBundleVersion': '2.1.0',
+            'CFBundleShortVersionString': '2.1.1',
+            'CFBundleVersion': '2.1.1',
             'NSHighResolutionCapable': True,
             'NSPrincipalClass': 'NSApplication',
         },

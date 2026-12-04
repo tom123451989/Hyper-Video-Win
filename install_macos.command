@@ -11,7 +11,7 @@ set -euo pipefail
 
 APP_NAME="Hyper Set Tools"
 APP_BUNDLE_NAME="Hyper Set Tools.app"
-VERSION="2.1.0"
+VERSION="2.1.1"
 AUTHOR="Chotu TPP"
 
 AUTO_YES=0

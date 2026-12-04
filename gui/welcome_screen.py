@@ -309,7 +309,7 @@ class WelcomeScreen(QWidget):
                 "Modern split-screen Markdown notebook built for smooth continuous writing without "
                 "lag or freezing.\n\n"
                 "• Live Markdown highlighting, formatting toolbar, HTML preview & Find/Replace\n"
-                "• Rolling 2–3 page buffer auto-purges oldest top text effortlessly"
+                "• Rolling limit (2–100 pages) auto-purges oldest top text + optional random line/word colors"
             ),
             btn_text="Open Text Writer  →",
             app_key="textwriter",

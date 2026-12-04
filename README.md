@@ -1,4 +1,4 @@
-# Hyper Set Tools v2.1.0
+# Hyper Set Tools v2.1.1
 
 **Cross-Platform Media, File & Markdown Automation Suite** — by **Chotu TPP**
 
@@ -13,8 +13,8 @@ Download the latest installers for your operating system from the **[GitHub Rele
 | Operating System | Recommended Installer | Alternative / Portable | What's Included |
 | :--- | :--- | :--- | :--- |
 | **Windows (10/11)** | `HyperSetTools_Setup.exe` | `HyperVideoWin.exe` | Offline all-in-one installer (Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, shortcuts, docs & source) |
-| **Ubuntu / Debian / Linux** | `HyperSetTools_2.1.0_linux_amd64.deb` | `HyperSetTools_2.1.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB libs, FFmpeg integration, docs & source |
-| **macOS (Apple Silicon & Intel)** | `HyperSetTools_2.1.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+| **Ubuntu / Debian / Linux** | `HyperSetTools_2.1.1_linux_amd64.deb` | `HyperSetTools_2.1.1_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB libs, FFmpeg integration, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_2.1.1_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
 
 ---
 
@@ -37,9 +37,10 @@ All four applications open from a unified **Welcome Screen** featuring quick swi
    - Fast bulk file/folder renaming with **Sequential (`prefix_0001.ext`)** and **Template** token modes (`{name}`, `{num}`, `{ext}`, `{date}`, `{parent}`), plus live conflict detection.
    - Two-phase atomic rename engine (swap-safe for case changes or swaps like `A <-> B`), persistent **Undo** history across restarts, and CSV mapping export.
 
-4. **✍️ Text Writer (Freeze-Proof Rolling 2–3 Page Markdown Notebook)**
+4. **✍️ Text Writer (Freeze-Proof Rolling Markdown Notebook)**
    - Clean notebook workspace with full Markdown formatting toolbar (`H1`–`H3`, **Bold**, *Italic*, Strikethrough, Code, Code Blocks, Blockquotes, Bullet/Numbered/Task Lists, Tables, Links, Horizontal Rules, Timestamps), syntax highlighting, `Ctrl+F` Find & Replace, `.md` / `.html` export, and **Split / Write / Preview** views.
-   - **Rolling Auto-Purge Engine:** Holds up to **2–3 pages** (`~6,000–9,000` characters) and automatically purges the oldest text at the top whenever new text exceeds the limit — keeping typing instant and lag-free without freezing even on massive pastes, with optional asynchronous background archiving of purged text to `.md`.
+   - **Configurable Max Pages (`2` to `100` Pages):** Pick `2, 3, 5, 10, 15, 25, 50, or 100 Pages` (`~6,000–300,000` chars); automatically purges oldest top text without freezing even on massive pastes, with optional background archiving to `.md`.
+   - **Random Line & Word Colors:** Switch top **Colors** mode between `Standard Markdown`, `Random Line Colors`, and `Random Word Colors` (plus **Shuffle**) to display each line or word in vibrant random colors across both editor and preview.
 
 ---
 

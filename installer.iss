@@ -2,7 +2,7 @@
 ; Cross-app Fluent UI Suite (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer)
 
 #define MyAppName "Hyper Set Tools"
-#define MyAppVersion "2.1.0"
+#define MyAppVersion "2.1.1"
 #define MyAppPublisher "Chotu TPP"
 #define MyAppExeName "HyperVideoWin.exe"
 #define MyAppAssocName MyAppName + " Video Project"

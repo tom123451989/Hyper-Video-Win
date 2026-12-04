@@ -106,13 +106,56 @@ def test_text_writer_gui_rolling_purge_and_md_features(qapp):
     # Latest lines at tail must be preserved cleanly
     assert "Line 02999" in remaining
 
-    # 3. Switch rolling capacity to 2 Pages (6,000 chars) -> enforces immediate trim
+    # 3. Verify extended max pages dropdown (beyond 3 pages: 5, 10, 15, 25, 50, 100)
+    page_values = [tw.combo_pages.itemData(i) for i in range(tw.combo_pages.count())]
+    for expected_pg in (2, 3, 5, 10, 15, 25, 50, 100):
+        assert expected_pg in page_values
+
+    # Switch rolling capacity to 2 Pages (6,000 chars) -> enforces immediate trim
     tw.combo_pages.setCurrentIndex(0)
     qapp.processEvents()
     assert tw._max_chars == 6000
     assert len(tw.editor.toPlainText()) <= 6000
 
-    # 4. Test Markdown formatting toolbar & View mode switching
+    # Switch rolling capacity above 3 pages -> 25 Pages (75,000 chars)
+    idx_25 = tw.combo_pages.findData(25)
+    assert idx_25 >= 0
+    tw.combo_pages.setCurrentIndex(idx_25)
+    qapp.processEvents()
+    assert tw._pages_limit == 25
+    assert tw._max_chars == 75000
+
+    # 4. Test Random Line Colors and Random Word Colors + Shuffle
+    tw.editor.setPlainText("# Line One Header\nSecond colorful line\nThird vibrant line words")
+    idx_line = tw.combo_color_mode.findData("line")
+    assert idx_line >= 0
+    tw.combo_color_mode.setCurrentIndex(idx_line)
+    qapp.processEvents()
+    assert tw._color_mode == "line"
+    assert tw.btn_shuffle_colors.isEnabled()
+    line_html = tw.preview.toHtml()
+    assert "color:" in line_html
+
+    old_seed = tw._color_seed
+    tw.btn_shuffle_colors.click()
+    qapp.processEvents()
+    assert tw._color_seed != old_seed
+
+    idx_word = tw.combo_color_mode.findData("word")
+    assert idx_word >= 0
+    tw.combo_color_mode.setCurrentIndex(idx_word)
+    qapp.processEvents()
+    assert tw._color_mode == "word"
+    word_html = tw.preview.toHtml()
+    assert "color:" in word_html
+
+    # Back to Standard Markdown for formatting assertions
+    tw.combo_color_mode.setCurrentIndex(0)
+    qapp.processEvents()
+    assert tw._color_mode == "standard"
+    assert not tw.btn_shuffle_colors.isEnabled()
+
+    # 5. Test Markdown formatting toolbar & View mode switching
     tw.editor.setPlainText("Notebook Heading")
     tw.editor.selectAll()
     tw.btn_bold.click()
@@ -134,7 +177,11 @@ def test_text_writer_gui_rolling_purge_and_md_features(qapp):
     tw.combo_view.setCurrentIndex(0)
     assert not tw.editor_container.isHidden() and not tw.preview_container.isHidden()
 
-    # 5. Test Return Home & Persistence across restarts
+    # Re-enable Random Line Colors before save to verify DB persistence of both page limit (25) & color mode ("line")
+    tw.combo_color_mode.setCurrentIndex(idx_line)
+    qapp.processEvents()
+
+    # 6. Test Return Home & Persistence across restarts
     tw.btn_home.click()
     qapp.processEvents()
     assert win.app_stack.currentIndex() == 0
@@ -144,7 +191,9 @@ def test_text_writer_gui_rolling_purge_and_md_features(qapp):
     win.close()
 
     win2 = MainWindow(db_path=db_path)
-    assert win2.textwriter_workspace._pages_limit == 2
+    assert win2.textwriter_workspace._pages_limit == 25
+    assert win2.textwriter_workspace._color_mode == "line"
+    assert win2.textwriter_workspace.btn_shuffle_colors.isEnabled()
     assert "**Notebook Heading**" in win2.textwriter_workspace.editor.toPlainText()
     win2.textwriter_workspace.shutdown()
     win2.db.close()

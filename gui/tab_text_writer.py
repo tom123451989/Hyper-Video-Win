@@ -27,10 +27,13 @@ from core.database import JobDatabase
 from core.text_writer_engine import (
     DEFAULT_CHARS_PER_PAGE,
     DEFAULT_PAGES,
+    PAGE_LIMIT_OPTIONS,
     PurgedArchiveWriter,
     compute_max_chars,
     compute_text_stats,
     compute_trim_pos,
+    new_color_seed,
+    pick_random_color,
 )
 from gui.components import FluentCard, get_current_theme
 
@@ -53,16 +56,25 @@ A fast, **freeze-proof rolling Markdown notebook** built into Hyper Set Tools.
 
 
 class MarkdownHighlighter(QSyntaxHighlighter):
-    """Lightweight regex-based Markdown syntax highlighter for Dark & Light modes."""
+    """Lightweight regex-based Markdown syntax highlighter with optional random line/word colors."""
 
     def __init__(self, document, theme: str = "dark"):
         super().__init__(document)
         self.theme = theme.lower()
+        self.color_mode = "standard"  # 'standard', 'line', or 'word'
+        self.color_seed = 1337
+        self._word_re = re.compile(r"\S+")
         self._build_rules()
 
     def set_theme(self, theme: str) -> None:
         self.theme = theme.lower()
         self._build_rules()
+        self.rehighlight()
+
+    def set_color_mode(self, mode: str, seed: Optional[int] = None) -> None:
+        self.color_mode = (mode or "standard").lower()
+        if seed is not None:
+            self.color_seed = int(seed)
         self.rehighlight()
 
     def _build_rules(self) -> None:
@@ -148,6 +160,25 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             for m in pattern.finditer(text):
                 self.setFormat(m.start(), m.end() - m.start(), fmt)
 
+        # Apply random line or word colors cleanly on top while preserving font weights/styles
+        if self.color_mode == "line" and text:
+            blk_idx = self.currentBlock().blockNumber()
+            color_hex = pick_random_color(blk_idx, self.color_seed, self.theme)
+            qcol = QColor(color_hex)
+            for i in range(len(text)):
+                fmt = self.format(i)
+                fmt.setForeground(qcol)
+                self.setFormat(i, 1, fmt)
+        elif self.color_mode == "word" and text:
+            blk_idx = self.currentBlock().blockNumber()
+            for w_idx, m in enumerate(self._word_re.finditer(text)):
+                color_hex = pick_random_color(blk_idx * 97 + w_idx, self.color_seed, self.theme)
+                qcol = QColor(color_hex)
+                for i in range(m.start(), m.end()):
+                    fmt = self.format(i)
+                    fmt.setForeground(qcol)
+                    self.setFormat(i, 1, fmt)
+
 
 class TextWriterWorkspace(QWidget):
     """Rolling 2-3 Page Markdown Notebook Workspace for Hyper Set Tools."""
@@ -163,6 +194,8 @@ class TextWriterWorkspace(QWidget):
         self._pages_limit: int = DEFAULT_PAGES
         self._chars_per_page: int = DEFAULT_CHARS_PER_PAGE
         self._max_chars: int = compute_max_chars(self._pages_limit, self._chars_per_page)
+        self._color_mode: str = "standard"
+        self._color_seed: int = new_color_seed()
         self._is_trimming: bool = False
         self._initialized: bool = False
         self.total_purged_chars: int = 0
@@ -241,9 +274,9 @@ class TextWriterWorkspace(QWidget):
         buf_l.setContentsMargins(10, 10, 10, 10)
         buf_l.setSpacing(5)
 
-        lbl_buf_hdr = QLabel("ROLLING BUFFER (2–3 PAGES)")
-        lbl_buf_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #3aa0ff; letter-spacing: 0.5px;")
-        buf_l.addWidget(lbl_buf_hdr)
+        self.lbl_buf_hdr = QLabel("ROLLING BUFFER (MAX 3 PAGES)")
+        self.lbl_buf_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #3aa0ff; letter-spacing: 0.5px;")
+        buf_l.addWidget(self.lbl_buf_hdr)
 
         self.prog_buffer = QProgressBar()
         self.prog_buffer.setRange(0, 100)
@@ -327,23 +360,28 @@ class TextWriterWorkspace(QWidget):
         m_layout.setContentsMargins(16, 12, 16, 12)
         m_layout.setSpacing(8)
 
-        # Top Controls Strip: Rolling Limit, View Mode, Font Size, Auto-Archive
+        # Top Controls Strip: Max Pages, View Mode, Text Color Mode, Font Size, Auto-Archive
         ctrl_frame = QFrame()
         ctrl_frame.setObjectName("Card")
-        ctrl_row = QHBoxLayout(ctrl_frame)
-        ctrl_row.setContentsMargins(12, 8, 12, 8)
+        ctrl_col = QVBoxLayout(ctrl_frame)
+        ctrl_col.setContentsMargins(12, 8, 12, 8)
+        ctrl_col.setSpacing(6)
+
+        ctrl_row = QHBoxLayout()
         ctrl_row.setSpacing(10)
 
         lbl_hdr = QLabel("✍️ Markdown Notebook")
         lbl_hdr.setStyleSheet("font-size: 15px; font-weight: 700; background: transparent; border: none;")
         ctrl_row.addWidget(lbl_hdr)
 
-        ctrl_row.addWidget(QLabel("Rolling Limit:"))
+        ctrl_row.addWidget(QLabel("Max Pages:"))
         self.combo_pages = QComboBox()
-        self.combo_pages.addItem("2 Pages (~6,000 chars)", 2)
-        self.combo_pages.addItem("3 Pages (~9,000 chars)", 3)
-        self.combo_pages.setCurrentIndex(1)  # Default 3 pages
-        self.combo_pages.setToolTip("Automatically purges oldest top text once active buffer exceeds 2–3 pages")
+        for pg in PAGE_LIMIT_OPTIONS:
+            self.combo_pages.addItem(f"{pg} Pages (~{pg * DEFAULT_CHARS_PER_PAGE:,} chars)", pg)
+        default_idx = self.combo_pages.findData(DEFAULT_PAGES)
+        if default_idx >= 0:
+            self.combo_pages.setCurrentIndex(default_idx)
+        self.combo_pages.setToolTip("Automatically purges oldest top text once active buffer exceeds the selected page limit")
         self.combo_pages.currentIndexChanged.connect(self._on_page_limit_changed)
         ctrl_row.addWidget(self.combo_pages)
 
@@ -352,6 +390,22 @@ class TextWriterWorkspace(QWidget):
         self.combo_view.addItems(["Split (Write + Preview)", "Write Only", "Preview Only"])
         self.combo_view.currentIndexChanged.connect(self._on_view_mode_changed)
         ctrl_row.addWidget(self.combo_view)
+
+        ctrl_row.addWidget(QLabel("Colors:"))
+        self.combo_color_mode = QComboBox()
+        self.combo_color_mode.addItem("Standard Markdown", "standard")
+        self.combo_color_mode.addItem("🎨 Random Line Colors", "line")
+        self.combo_color_mode.addItem("🌈 Random Word Colors", "word")
+        self.combo_color_mode.setToolTip("Display each line or word in vibrant random colors across both editor and preview")
+        self.combo_color_mode.currentIndexChanged.connect(self._on_color_mode_changed)
+        ctrl_row.addWidget(self.combo_color_mode)
+
+        self.btn_shuffle_colors = QPushButton("🎲 Shuffle")
+        self.btn_shuffle_colors.setCursor(Qt.PointingHandCursor)
+        self.btn_shuffle_colors.setEnabled(False)
+        self.btn_shuffle_colors.setToolTip("Generate a new random color mix for lines/words")
+        self.btn_shuffle_colors.clicked.connect(self._shuffle_colors)
+        ctrl_row.addWidget(self.btn_shuffle_colors)
 
         ctrl_row.addWidget(QLabel("Font:"))
         self.spin_font = QSpinBox()
@@ -362,26 +416,33 @@ class TextWriterWorkspace(QWidget):
         ctrl_row.addWidget(self.spin_font)
 
         ctrl_row.addStretch()
+        ctrl_col.addLayout(ctrl_row)
 
-        self.chk_auto_archive = QCheckBox("Archive purged text")
+        arch_row = QHBoxLayout()
+        arch_row.setSpacing(8)
+
+        self.chk_auto_archive = QCheckBox("Archive purged text to file")
         self.chk_auto_archive.setToolTip(
             "Optional: Appends older purged chunks to a .md file asynchronously in the background"
         )
         self.chk_auto_archive.toggled.connect(self._on_archive_toggled)
-        ctrl_row.addWidget(self.chk_auto_archive)
+        arch_row.addWidget(self.chk_auto_archive)
 
         self.edit_archive_path = QLineEdit()
-        self.edit_archive_path.setPlaceholderText("Archive .md path...")
-        self.edit_archive_path.setMaximumWidth(175)
+        self.edit_archive_path.setPlaceholderText("Optional archive .md file path...")
+        self.edit_archive_path.setMaximumWidth(280)
         self.edit_archive_path.setEnabled(False)
-        ctrl_row.addWidget(self.edit_archive_path)
+        arch_row.addWidget(self.edit_archive_path)
 
         self.btn_browse_archive = QPushButton("📁")
         self.btn_browse_archive.setFixedWidth(34)
         self.btn_browse_archive.setEnabled(False)
         self.btn_browse_archive.setToolTip("Choose .md file to receive purged text chunks")
         self.btn_browse_archive.clicked.connect(self._browse_archive_path)
-        ctrl_row.addWidget(self.btn_browse_archive)
+        arch_row.addWidget(self.btn_browse_archive)
+
+        arch_row.addStretch()
+        ctrl_col.addLayout(arch_row)
 
         m_layout.addWidget(ctrl_frame)
 
@@ -598,6 +659,8 @@ class TextWriterWorkspace(QWidget):
         text = self.editor.toPlainText()
         stats = compute_text_stats(text, pages=self._pages_limit, chars_per_page=self._chars_per_page)
         self.prog_buffer.setValue(int(round(stats.fill_percent)))
+        if hasattr(self, "lbl_buf_hdr"):
+            self.lbl_buf_hdr.setText(f"ROLLING BUFFER (MAX {self._pages_limit} PAGES)")
         self.lbl_pages_stat.setText(f"Pages: {stats.pages_used:.2f} / {self._pages_limit}.0")
         self.lbl_chars_stat.setText(f"Chars: {stats.chars:,} / {stats.max_chars:,}")
         self.lbl_words_stat.setText(f"Words: {stats.words:,}  •  Lines: {stats.lines:,}")
@@ -612,10 +675,44 @@ class TextWriterWorkspace(QWidget):
         ratio = vbar.value() / float(old_max) if old_max > 0 else 0.0
 
         self.preview.setMarkdown(self.editor.toPlainText())
+        if self._color_mode in ("line", "word"):
+            self._apply_random_preview_colors()
 
         new_max = vbar.maximum()
         if new_max > 0:
             vbar.setValue(int(round(ratio * new_max)))
+
+    def _apply_random_preview_colors(self) -> None:
+        """Apply random per-line or per-word foreground colors cleanly to rendered preview."""
+        doc = self.preview.document()
+        theme = get_current_theme()
+        cur = QTextCursor(doc)
+        blk = doc.begin()
+        blk_idx = 0
+        word_re = re.compile(r"\S+")
+
+        cur.beginEditBlock()
+        while blk.isValid():
+            text = blk.text()
+            if text:
+                if self._color_mode == "line":
+                    color_hex = pick_random_color(blk_idx, self._color_seed, theme)
+                    fmt = QTextCharFormat()
+                    fmt.setForeground(QColor(color_hex))
+                    cur.setPosition(blk.position())
+                    cur.setPosition(blk.position() + len(text), QTextCursor.KeepAnchor)
+                    cur.mergeCharFormat(fmt)
+                elif self._color_mode == "word":
+                    for w_idx, m in enumerate(word_re.finditer(text)):
+                        color_hex = pick_random_color(blk_idx * 97 + w_idx, self._color_seed, theme)
+                        fmt = QTextCharFormat()
+                        fmt.setForeground(QColor(color_hex))
+                        cur.setPosition(blk.position() + m.start())
+                        cur.setPosition(blk.position() + m.end(), QTextCursor.KeepAnchor)
+                        cur.mergeCharFormat(fmt)
+            blk = blk.next()
+            blk_idx += 1
+        cur.endEditBlock()
 
     # ------------------------------------------------------------------
     # Controls & Settings Persistence
@@ -632,6 +729,27 @@ class TextWriterWorkspace(QWidget):
             self.lbl_status.setText(
                 f"Rolling buffer set to {self._pages_limit} pages ({self._max_chars:,} chars max)."
             )
+
+    def _on_color_mode_changed(self) -> None:
+        mode = self.combo_color_mode.currentData() or "standard"
+        self._color_mode = str(mode)
+        self.btn_shuffle_colors.setEnabled(self._color_mode in ("line", "word"))
+        self.highlighter.set_color_mode(self._color_mode, self._color_seed)
+        self._update_preview()
+        self._save_settings()
+        label_map = {
+            "standard": "Standard Markdown syntax colors",
+            "line": "Random per-line text colors enabled",
+            "word": "Random per-word text colors enabled",
+        }
+        self.lbl_status.setText(label_map.get(self._color_mode, "Updated color mode."))
+
+    def _shuffle_colors(self) -> None:
+        self._color_seed = new_color_seed()
+        self.highlighter.set_color_mode(self._color_mode, self._color_seed)
+        self._update_preview()
+        self._save_settings()
+        self.lbl_status.setText("Shuffled random line/word text colors.")
 
     def _on_view_mode_changed(self, idx: int) -> None:
         if idx == 0:
@@ -683,11 +801,31 @@ class TextWriterWorkspace(QWidget):
 
         pages_str = self.db.get_setting("textwriter_pages", "3") or "3"
         pages = int(pages_str) if pages_str.isdigit() else DEFAULT_PAGES
-        self._pages_limit = 2 if pages == 2 else 3
+        idx_pg = self.combo_pages.findData(pages)
+        if idx_pg < 0:
+            pages = DEFAULT_PAGES
+            idx_pg = self.combo_pages.findData(DEFAULT_PAGES)
+        self._pages_limit = pages
         self._max_chars = compute_max_chars(self._pages_limit, self._chars_per_page)
         self.combo_pages.blockSignals(True)
-        self.combo_pages.setCurrentIndex(0 if self._pages_limit == 2 else 1)
+        if idx_pg >= 0:
+            self.combo_pages.setCurrentIndex(idx_pg)
         self.combo_pages.blockSignals(False)
+
+        color_mode = (self.db.get_setting("textwriter_color_mode", "standard") or "standard").lower()
+        seed_str = self.db.get_setting("textwriter_color_seed", "") or ""
+        if seed_str.isdigit():
+            self._color_seed = int(seed_str)
+        idx_cm = self.combo_color_mode.findData(color_mode)
+        if idx_cm < 0:
+            color_mode = "standard"
+            idx_cm = 0
+        self._color_mode = color_mode
+        self.combo_color_mode.blockSignals(True)
+        self.combo_color_mode.setCurrentIndex(idx_cm)
+        self.combo_color_mode.blockSignals(False)
+        self.btn_shuffle_colors.setEnabled(self._color_mode in ("line", "word"))
+        self.highlighter.set_color_mode(self._color_mode, self._color_seed)
 
         view_idx = int(self.db.get_setting("textwriter_view_mode", "0") or "0")
         self.combo_view.blockSignals(True)
@@ -727,6 +865,8 @@ class TextWriterWorkspace(QWidget):
         if not self.db or not getattr(self, "_initialized", False):
             return
         self.db.set_setting("textwriter_pages", str(self._pages_limit))
+        self.db.set_setting("textwriter_color_mode", self._color_mode)
+        self.db.set_setting("textwriter_color_seed", str(self._color_seed))
         self.db.set_setting("textwriter_view_mode", str(self.combo_view.currentIndex()))
         self.db.set_setting("textwriter_font_size", str(self.spin_font.value()))
         self.db.set_setting("textwriter_auto_archive", "1" if self.chk_auto_archive.isChecked() else "0")
