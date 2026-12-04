@@ -2,7 +2,7 @@
 
 **Cross-Platform Media, File & Markdown Automation Suite** — by **Chotu TPP**
 
-Available natively for **Windows 11/10**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** with hardware-accelerated FFmpeg encoding, dark & light Fluent UI themes, bundled source code, offline HTML documentation, and persistent user data across upgrades and uninstalls.
+Available natively for **Windows 11/10**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** with hardware-accelerated FFmpeg encoding, 4 studio GUI themes (**Dark Fluent**, **Light Fluent**, **Liquid Glass**, and **Neumorphism Soft-UI**), bundled source code, offline HTML documentation, and persistent user data across upgrades and uninstalls.
 
 ---
 

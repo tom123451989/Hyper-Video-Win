@@ -22,7 +22,10 @@ from core.database import JobDatabase
 from core.ffmpeg_engine import JobProgress, FFmpegProcessController
 from core.mp4auto_engine import MP4AutoEngine, MP4ScanResult, MP4CycleResult
 from core.process_utils import open_path
-from gui.components import FluentCard, StatusBadge, BannerAlert, get_current_theme
+from gui.components import (
+    FluentCard, StatusBadge, BannerAlert, get_current_theme,
+    create_theme_selector, sync_theme_selector,
+)
 
 
 class MP4AutoBridge(QObject):
@@ -40,6 +43,7 @@ class MP4AutoWorkspace(QWidget):
     """Complete Windows 11 Fluent Workspace for MP4Auto Processor."""
     switch_home_requested = Signal()
     theme_toggle_requested = Signal()
+    theme_selected = Signal(str)
     about_requested = Signal()
 
     def __init__(self, hardware_mgr: HardwareManager, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
@@ -143,6 +147,9 @@ class MP4AutoWorkspace(QWidget):
         self.btn_about.setCursor(Qt.PointingHandCursor)
         self.btn_about.clicked.connect(self.about_requested.emit)
         s_layout.addWidget(self.btn_about)
+
+        self.combo_theme = create_theme_selector(self.theme_selected.emit)
+        s_layout.addWidget(self.combo_theme)
 
         self.btn_theme_toggle = QPushButton("☀️ Light Mode")
         self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
@@ -541,7 +548,10 @@ class MP4AutoWorkspace(QWidget):
             bar.setValue(bar.maximum())
 
     def update_theme_ui(self, theme_name: str) -> None:
-        if theme_name.lower() == "light":
+        key = (theme_name or "dark").lower()
+        if hasattr(self, "combo_theme"):
+            sync_theme_selector(self.combo_theme, key)
+        if key in ("light", "neumorphism"):
             self.btn_theme_toggle.setText("🌙 Dark Mode")
         else:
             self.btn_theme_toggle.setText("☀️ Light Mode")

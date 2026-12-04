@@ -31,7 +31,8 @@ LIGHT_RANDOM_PALETTE = (
 
 def pick_random_color(index: int, seed: int, theme: str = "dark") -> str:
     """Pick a vivid, readable color from the theme palette using a stable seeded mix."""
-    palette = LIGHT_RANDOM_PALETTE if (theme or "").lower() == "light" else DARK_RANDOM_PALETTE
+    is_light_surface = (theme or "").lower() in ("light", "neumorphism", "neumorphic", "soft")
+    palette = LIGHT_RANDOM_PALETTE if is_light_surface else DARK_RANDOM_PALETTE
     # Golden-ratio integer mix gives visually well-distributed pseudo-random colors per line/word
     mixed = ((index + 1) * 2654435761 ^ (seed * 2246822519)) & 0xFFFFFFFF
     return palette[mixed % len(palette)]

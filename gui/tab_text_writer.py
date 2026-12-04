@@ -35,7 +35,11 @@ from core.text_writer_engine import (
     new_color_seed,
     pick_random_color,
 )
-from gui.components import FluentCard, get_current_theme
+from gui.components import (
+    FluentCard, get_current_theme,
+    create_theme_selector, sync_theme_selector,
+)
+from gui.theme import is_dark_theme
 
 
 DEFAULT_WELCOME_NOTE = """# Welcome to Text Writer
@@ -78,7 +82,7 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.rehighlight()
 
     def _build_rules(self) -> None:
-        is_dark = (self.theme != "light")
+        is_dark = is_dark_theme(self.theme)
 
         self.rules = []
 
@@ -181,9 +185,10 @@ class MarkdownHighlighter(QSyntaxHighlighter):
 
 
 class TextWriterWorkspace(QWidget):
-    """Rolling 2-3 Page Markdown Notebook Workspace for Hyper Set Tools."""
+    """Rolling Page Markdown Notebook Workspace for Hyper Set Tools."""
     switch_home_requested = Signal()
     theme_toggle_requested = Signal()
+    theme_selected = Signal(str)
     about_requested = Signal()
 
     def __init__(self, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
@@ -341,6 +346,9 @@ class TextWriterWorkspace(QWidget):
         self.btn_about.setCursor(Qt.PointingHandCursor)
         self.btn_about.clicked.connect(self.about_requested.emit)
         s_layout.addWidget(self.btn_about)
+
+        self.combo_theme = create_theme_selector(self.theme_selected.emit)
+        s_layout.addWidget(self.combo_theme)
 
         self.btn_theme_toggle = QPushButton("☀️ Light Mode")
         self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
@@ -1072,12 +1080,39 @@ class TextWriterWorkspace(QWidget):
         self.lbl_status.setText("Copied entire active note to clipboard.")
 
     def update_theme_ui(self, theme_name: str) -> None:
-        is_light = (theme_name.lower() == "light")
-        self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light else "☀️ Light Mode")
+        key = (theme_name or "dark").lower()
+        if hasattr(self, "combo_theme"):
+            sync_theme_selector(self.combo_theme, key)
+        is_light_surface = not is_dark_theme(key)
+        self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light_surface else "☀️ Light Mode")
         if hasattr(self, "highlighter"):
-            self.highlighter.set_theme(theme_name)
+            self.highlighter.set_theme(key)
 
-        if is_light:
+        if key == "liquid_glass":
+            css = (
+                "body { color: #F2F7FF; font-family: 'Segoe UI', sans-serif; line-height: 1.6; }"
+                "h1, h2, h3 { color: #5BE8FF; }"
+                "code, pre { background-color: rgba(255,255,255,28); color: #A6F0FF; padding: 2px 5px; border-radius: 4px; }"
+                "blockquote { border-left: 3px solid #4AE8FF; padding-left: 10px; color: #BEE0FF; }"
+                "table { border-collapse: collapse; margin: 8px 0; }"
+                "th, td { border: 1px solid rgba(175,225,255,60); padding: 6px 10px; }"
+                "a { color: #6CEBFF; }"
+            )
+            ed_style = "QPlainTextEdit { background: rgba(7, 18, 38, 175); color: #F2F7FF; border: none; border-radius: 10px; }"
+            pv_style = "QTextBrowser { background: rgba(7, 18, 38, 175); color: #F2F7FF; border: none; border-radius: 10px; }"
+        elif key == "neumorphism":
+            css = (
+                "body { color: #1E2738; font-family: 'Segoe UI', sans-serif; line-height: 1.6; }"
+                "h1, h2, h3 { color: #365CE0; }"
+                "code, pre { background-color: #D7DFE9; color: #9E2A47; padding: 2px 5px; border-radius: 4px; }"
+                "blockquote { border-left: 3px solid #4D74F9; padding-left: 10px; color: #526078; }"
+                "table { border-collapse: collapse; margin: 8px 0; }"
+                "th, td { border: 1px solid #C0CAD8; padding: 6px 10px; }"
+                "a { color: #365CE0; }"
+            )
+            ed_style = "QPlainTextEdit { background: #E9EEF5; color: #1E2738; border: none; border-radius: 10px; }"
+            pv_style = "QTextBrowser { background: #E9EEF5; color: #1E2738; border: none; border-radius: 10px; }"
+        elif is_light_surface:
             css = (
                 "body { color: #1B1B1E; font-family: 'Segoe UI', sans-serif; line-height: 1.6; }"
                 "h1, h2, h3 { color: #005A9E; }"

@@ -122,12 +122,37 @@ def test_theme_switching(qapp):
     assert "🌙 Dark Mode" in win.btn_theme_toggle.text()
     assert "#F3F3F3" in win.styleSheet()
 
-    # Toggle back to dark mode
+    # Switch to Liquid Glass mode (check QSS, WelcomeCard drop shadow effect & selector sync across workspaces)
+    idx_glass = win.welcome_screen.combo_theme.findData("liquid_glass")
+    assert idx_glass >= 0
+    win.welcome_screen.combo_theme.setCurrentIndex(idx_glass)
+    qapp.processEvents()
+    assert win.current_theme == "liquid_glass"
+    assert win.db.get_setting("theme") == "liquid_glass"
+    assert "rgba(255, 255, 255" in win.styleSheet()
+    assert win.welcome_screen.card_hypervideo.graphicsEffect() is not None
+    assert win.mp4auto_workspace.combo_theme.currentData() == "liquid_glass"
+    assert win.renamer_workspace.combo_theme.currentData() == "liquid_glass"
+    assert win.textwriter_workspace.combo_theme.currentData() == "liquid_glass"
+
+    # Switch to Neumorphism mode (check soft clay palette, shadow effect & selector sync)
+    idx_neu = win.textwriter_workspace.combo_theme.findData("neumorphism")
+    assert idx_neu >= 0
+    win.textwriter_workspace.combo_theme.setCurrentIndex(idx_neu)
+    qapp.processEvents()
+    assert win.current_theme == "neumorphism"
+    assert win.db.get_setting("theme") == "neumorphism"
+    assert "#E3E8F0" in win.styleSheet()
+    assert win.welcome_screen.card_textwriter.graphicsEffect() is not None
+    assert win.tab_settings.combo_theme.currentData() == "neumorphism"
+
+    # Toggle back to dark mode (effects removed cleanly)
     win._toggle_theme()
     assert win.current_theme == "dark"
     assert win.db.get_setting("theme") == "dark"
     assert "☀️ Light Mode" in win.btn_theme_toggle.text()
     assert "#1e1e1e" in win.styleSheet()
+    assert win.welcome_screen.card_hypervideo.graphicsEffect() is None
 
     win.db.close()
     win.close()

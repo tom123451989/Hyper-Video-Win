@@ -16,8 +16,11 @@ from core.hardware import HardwareManager
 from core.scheduler import JobScheduler
 from core.ffmpeg_engine import JobProgress, VideoEngine
 
-from gui.theme import get_theme_stylesheet
-from gui.components import BannerAlert, StatusBadge, set_current_theme, get_current_theme
+from gui.theme import get_theme_stylesheet, apply_theme_effects
+from gui.components import (
+    BannerAlert, StatusBadge, set_current_theme, get_current_theme,
+    create_theme_selector, sync_theme_selector,
+)
 from gui.tab_queue import TabQueue
 from gui.tab_active import TabActive
 from gui.tab_hardware import TabHardware
@@ -69,6 +72,7 @@ class MainWindow(QMainWindow):
         self.welcome_screen = WelcomeScreen(self.hardware_mgr)
         self.welcome_screen.app_selected.connect(self.switch_app)
         self.welcome_screen.theme_toggle_requested.connect(self._toggle_theme)
+        self.welcome_screen.theme_selected.connect(self.set_theme)
         self.welcome_screen.about_requested.connect(lambda: self.show_about_dialog("Hyper Set Tools"))
         self.app_stack.addWidget(self.welcome_screen)
 
@@ -86,6 +90,7 @@ class MainWindow(QMainWindow):
         self.mp4auto_workspace = MP4AutoWorkspace(self.hardware_mgr, db=self.db)
         self.mp4auto_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
         self.mp4auto_workspace.theme_toggle_requested.connect(self._toggle_theme)
+        self.mp4auto_workspace.theme_selected.connect(self.set_theme)
         self.mp4auto_workspace.about_requested.connect(lambda: self.show_about_dialog("MP4Auto Processor"))
         self.app_stack.addWidget(self.mp4auto_workspace)
 
@@ -93,6 +98,7 @@ class MainWindow(QMainWindow):
         self.renamer_workspace = RenamerWorkspace(db=self.db)
         self.renamer_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
         self.renamer_workspace.theme_toggle_requested.connect(self._toggle_theme)
+        self.renamer_workspace.theme_selected.connect(self.set_theme)
         self.renamer_workspace.about_requested.connect(lambda: self.show_about_dialog("HyperBatch Renamer"))
         self.app_stack.addWidget(self.renamer_workspace)
 
@@ -100,6 +106,7 @@ class MainWindow(QMainWindow):
         self.textwriter_workspace = TextWriterWorkspace(db=self.db)
         self.textwriter_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
         self.textwriter_workspace.theme_toggle_requested.connect(self._toggle_theme)
+        self.textwriter_workspace.theme_selected.connect(self.set_theme)
         self.textwriter_workspace.about_requested.connect(lambda: self.show_about_dialog("Text Writer"))
         self.app_stack.addWidget(self.textwriter_workspace)
 
@@ -192,7 +199,10 @@ class MainWindow(QMainWindow):
         self.btn_about.clicked.connect(lambda: self.show_about_dialog("HyperVideo Win"))
         s_layout.addWidget(self.btn_about)
 
-        # Theme toggle button
+        # Theme style selector + Dark/Light quick toggle
+        self.combo_theme = create_theme_selector(self.set_theme)
+        s_layout.addWidget(self.combo_theme)
+
         self.btn_theme_toggle = QPushButton("☀️ Light Mode")
         self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
         self.btn_theme_toggle.clicked.connect(self._toggle_theme)
@@ -299,28 +309,26 @@ class MainWindow(QMainWindow):
             self.tab_queue.output_edit.setText(def_out)
 
     def _toggle_theme(self) -> None:
-        new_theme = "light" if self.current_theme == "dark" else "dark"
+        new_theme = "dark" if self.current_theme in ("light", "neumorphism") else "light"
         self.set_theme(new_theme)
 
     def set_theme(self, theme_name: str) -> None:
-        self.current_theme = theme_name.lower()
+        self.current_theme = (theme_name or "dark").lower()
         self.db.set_setting("theme", self.current_theme)
         set_current_theme(self.current_theme)
         self.setStyleSheet(get_theme_stylesheet(self.current_theme))
+        apply_theme_effects(self, self.current_theme)
 
-        # Update sidebar toggle button
-        if self.current_theme == "light":
+        # Update sidebar toggle button & combo selectors cleanly
+        if self.current_theme in ("light", "neumorphism"):
             self.btn_theme_toggle.setText("🌙 Dark Mode")
-            if hasattr(self, "tab_settings"):
-                self.tab_settings.combo_theme.blockSignals(True)
-                self.tab_settings.combo_theme.setCurrentIndex(1)
-                self.tab_settings.combo_theme.blockSignals(False)
         else:
             self.btn_theme_toggle.setText("☀️ Light Mode")
-            if hasattr(self, "tab_settings"):
-                self.tab_settings.combo_theme.blockSignals(True)
-                self.tab_settings.combo_theme.setCurrentIndex(0)
-                self.tab_settings.combo_theme.blockSignals(False)
+
+        if hasattr(self, "combo_theme"):
+            sync_theme_selector(self.combo_theme, self.current_theme)
+        if hasattr(self, "tab_settings") and hasattr(self.tab_settings, "combo_theme"):
+            sync_theme_selector(self.tab_settings.combo_theme, self.current_theme)
 
         # Update badges and gauges
         if hasattr(self, "welcome_screen"):

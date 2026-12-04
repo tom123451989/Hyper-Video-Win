@@ -7,10 +7,12 @@ import math
 from typing import Optional, Callable, Any
 from PySide6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QWidget, QProgressBar, QSizePolicy
+    QWidget, QProgressBar, QSizePolicy, QComboBox
 )
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont, QColor
+
+from gui.theme import is_dark_theme, THEME_CHOICES
 
 _ACTIVE_THEME = "dark"
 
@@ -19,7 +21,30 @@ def get_current_theme() -> str:
 
 def set_current_theme(theme_name: str) -> None:
     global _ACTIVE_THEME
-    _ACTIVE_THEME = theme_name.lower()
+    _ACTIVE_THEME = (theme_name or "dark").lower()
+
+
+def create_theme_selector(on_selected: Callable[[str], None], parent: Optional[QWidget] = None) -> QComboBox:
+    """Create a shared GUI theme switcher dropdown (Dark, Light, Liquid Glass, Neumorphism)."""
+    combo = QComboBox(parent)
+    combo.setToolTip("Switch Suite GUI Style (Dark Fluent, Light Fluent, Liquid Glass, Neumorphism)")
+    combo.setCursor(Qt.PointingHandCursor)
+    for key, label in THEME_CHOICES:
+        combo.addItem(label, key)
+    sync_theme_selector(combo, _ACTIVE_THEME)
+    combo.currentIndexChanged.connect(lambda _: on_selected(combo.currentData() or "dark"))
+    return combo
+
+
+def sync_theme_selector(combo: QComboBox, theme_name: str) -> None:
+    """Synchronize a theme selector QComboBox without triggering signals."""
+    key = (theme_name or "dark").lower()
+    idx = combo.findData(key)
+    if idx < 0:
+        idx = 0
+    combo.blockSignals(True)
+    combo.setCurrentIndex(idx)
+    combo.blockSignals(False)
 
 class FluentCard(QFrame):
     """Modern Windows 11 elevated card panel."""
@@ -79,12 +104,21 @@ class MetricGauge(QFrame):
         self.apply_theme(_ACTIVE_THEME)
 
     def apply_theme(self, theme: str) -> None:
-        bg = "#1a1a1a" if theme == "dark" else "#E5E5E5"
-        chunk = "#0078D4" if theme == "dark" else "#0067B8"
+        key = (theme or "dark").lower()
+        if key in ("liquid_glass", "glass", "liquid"):
+            bg = "rgba(8, 20, 42, 165)"
+            chunk = "#3CEFFF"
+        elif key in ("neumorphism", "neumorphic", "soft"):
+            bg = "#D4DCE8"
+            chunk = "#4D74F9"
+        else:
+            bg = "#1a1a1a" if key == "dark" else "#E5E5E5"
+            chunk = "#0078D4" if key == "dark" else "#0067B8"
+
         if self._current_pct > 90:
             chunk = "#E81123"
         elif self._current_pct > 75:
-            chunk = "#FFB900" if theme == "dark" else "#C78500"
+            chunk = "#FFB900" if is_dark_theme(key) else "#C78500"
 
         self.progress.setStyleSheet(f"""
             QProgressBar {{ background-color: {bg}; border: none; border-radius: 3px; }}
@@ -113,7 +147,7 @@ class StatusBadge(QLabel):
         self._status = status
         status_lower = status.lower()
 
-        is_dark = (_ACTIVE_THEME == "dark")
+        is_dark = is_dark_theme(_ACTIVE_THEME)
         dark_colors = {
             "queued": ("#2b2b2b", "#A6A6A6"),
             "running": ("#004e8c", "#60CDFF"),
@@ -168,7 +202,7 @@ class BannerAlert(QFrame):
         layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(12)
 
-        is_dark = (_ACTIVE_THEME == "dark")
+        is_dark = is_dark_theme(_ACTIVE_THEME)
         if is_dark:
             border_color = "#FFB900" if level == "warning" else ("#0078D4" if level == "info" else "#E81123")
             bg_color = "#2a2415" if level == "warning" else ("#152433" if level == "info" else "#331619")

@@ -15,6 +15,7 @@ from PySide6.QtGui import QPixmap, QCursor, QDesktopServices
 
 from core.hardware import HardwareManager
 from core.process_utils import open_path
+from gui.components import create_theme_selector, sync_theme_selector
 
 GITHUB_REPO_URL = "https://github.com/tom123451989/Hyper-Video-Win"
 
@@ -163,9 +164,10 @@ class ClickableAppCard(QFrame):
 
 
 class WelcomeScreen(QWidget):
-    """Startup landing screen allowing users to launch either workspace."""
-    app_selected = Signal(str)  # 'hypervideo' or 'mp4auto'
+    """Startup landing screen allowing users to launch any workspace."""
+    app_selected = Signal(str)
     theme_toggle_requested = Signal()
+    theme_selected = Signal(str)
     about_requested = Signal()
 
     def __init__(self, hardware_mgr: HardwareManager, parent: Optional[QWidget] = None):
@@ -220,6 +222,9 @@ class WelcomeScreen(QWidget):
         self.btn_about.setCursor(Qt.PointingHandCursor)
         self.btn_about.clicked.connect(self.about_requested.emit)
         top_bar.addWidget(self.btn_about)
+
+        self.combo_theme = create_theme_selector(self.theme_selected.emit)
+        top_bar.addWidget(self.combo_theme)
 
         self.btn_theme = QPushButton("☀️ Light Mode")
         self.btn_theme.setObjectName("ThemeToggleBtn")
@@ -367,7 +372,10 @@ class WelcomeScreen(QWidget):
         return card, btn
 
     def update_theme_ui(self, theme_name: str) -> None:
-        if theme_name.lower() == "light":
+        key = (theme_name or "dark").lower()
+        if hasattr(self, "combo_theme"):
+            sync_theme_selector(self.combo_theme, key)
+        if key in ("light", "neumorphism"):
             self.btn_theme.setText("🌙 Dark Mode")
         else:
             self.btn_theme.setText("☀️ Light Mode")

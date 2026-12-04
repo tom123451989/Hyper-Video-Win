@@ -19,13 +19,18 @@ from PySide6.QtGui import QPixmap, QColor
 
 from core.database import JobDatabase
 from core.renamer_engine import RenamerEngine, RenamePreviewRow
-from gui.components import FluentCard, BannerAlert, get_current_theme
+from gui.components import (
+    FluentCard, BannerAlert, get_current_theme,
+    create_theme_selector, sync_theme_selector,
+)
+from gui.theme import is_dark_theme
 
 
 class RenamerWorkspace(QWidget):
     """Complete Windows 11 Fluent Workspace for HyperBatch Renamer."""
     switch_home_requested = Signal()
     theme_toggle_requested = Signal()
+    theme_selected = Signal(str)
     about_requested = Signal()
 
     def __init__(self, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
@@ -105,6 +110,9 @@ class RenamerWorkspace(QWidget):
         self.btn_about.setCursor(Qt.PointingHandCursor)
         self.btn_about.clicked.connect(self.about_requested.emit)
         s_layout.addWidget(self.btn_about)
+
+        self.combo_theme = create_theme_selector(self.theme_selected.emit)
+        s_layout.addWidget(self.combo_theme)
 
         self.btn_theme_toggle = QPushButton("☀️ Light Mode")
         self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
@@ -322,7 +330,10 @@ class RenamerWorkspace(QWidget):
         self.btn_undo.setEnabled(len(self.history) > 0)
 
     def update_theme_ui(self, theme_name: str) -> None:
-        if theme_name.lower() == "light":
+        key = (theme_name or "dark").lower()
+        if hasattr(self, "combo_theme"):
+            sync_theme_selector(self.combo_theme, key)
+        if key in ("light", "neumorphism"):
             self.btn_theme_toggle.setText("🌙 Dark Mode")
         else:
             self.btn_theme_toggle.setText("☀️ Light Mode")
@@ -438,7 +449,7 @@ class RenamerWorkspace(QWidget):
                 template=self.edit_template.text(),
                 sort_mode=self.combo_sort.currentText(),
             )
-            is_dark = (get_current_theme() == "dark")
+            is_dark = is_dark_theme(get_current_theme())
             self.table_preview.setRowCount(len(self.preview_rows))
 
             planned = 0

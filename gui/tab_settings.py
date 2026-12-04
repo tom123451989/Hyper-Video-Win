@@ -15,7 +15,8 @@ from PySide6.QtCore import Qt, Signal
 
 from core.database import JobDatabase
 from core.process_utils import find_ffmpeg_binary, open_path
-from gui.components import FluentCard
+from gui.components import FluentCard, sync_theme_selector
+from gui.theme import THEME_CHOICES
 
 class TabSettings(QWidget):
     settings_saved = Signal()
@@ -80,19 +81,16 @@ class TabSettings(QWidget):
         scroll_layout.addWidget(card_concurrency)
 
         # 2. Appearance & Theme Card
-        card_theme = FluentCard("🎨 Appearance & Theme Palette", "Switch between Windows 11 Fluent Dark and Light modes")
+        card_theme = FluentCard("🎨 Appearance & GUI Style", "Switch seamlessly between Fluent Dark, Light, Liquid Glass & Neumorphism")
         theme_row = QHBoxLayout()
-        lbl_theme = QLabel("Theme Mode:")
+        lbl_theme = QLabel("GUI Theme Style:")
         lbl_theme.setStyleSheet("font-weight: 600;")
         self.combo_theme = QComboBox()
-        self.combo_theme.addItem("Dark Theme (Default)")
-        self.combo_theme.addItem("Light Theme")
+        for key, label in THEME_CHOICES:
+            self.combo_theme.addItem(label, key)
 
         current_saved_theme = (self.db.get_setting("theme", "dark") or "dark").lower()
-        if current_saved_theme == "light":
-            self.combo_theme.setCurrentIndex(1)
-        else:
-            self.combo_theme.setCurrentIndex(0)
+        sync_theme_selector(self.combo_theme, current_saved_theme)
 
         self.combo_theme.currentIndexChanged.connect(self._on_theme_combo_changed)
 
@@ -212,7 +210,7 @@ class TabSettings(QWidget):
             QMessageBox.warning(self, "Optimization Failed", str(e))
 
     def _on_theme_combo_changed(self, index: int) -> None:
-        theme = "light" if index == 1 else "dark"
+        theme = (self.combo_theme.itemData(index) or "dark").lower()
         self.db.set_setting("theme", theme)
         self.theme_changed.emit(theme)
 
@@ -222,7 +220,7 @@ class TabSettings(QWidget):
         self.db.set_setting("default_output_dir", self.edit_def_output.text().strip())
         self.db.set_setting("ffmpeg_path", self.edit_ffmpeg.text().strip())
         self.db.set_setting("ffprobe_path", self.edit_probe.text().strip())
-        theme = "light" if self.combo_theme.currentIndex() == 1 else "dark"
+        theme = (self.combo_theme.currentData() or "dark").lower()
         self.db.set_setting("theme", theme)
         self.theme_changed.emit(theme)
         QMessageBox.information(self, "Saved", "Preferences have been updated successfully.")
