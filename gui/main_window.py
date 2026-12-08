@@ -3,10 +3,11 @@
 from __future__ import annotations
 import os
 import sys
+import datetime
 from typing import Optional, List
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QPushButton,
-    QLabel, QStackedWidget, QFrame, QMessageBox, QApplication
+    QLabel, QStackedWidget, QFrame, QMessageBox, QApplication, QFileDialog
 )
 from PySide6.QtCore import Qt, QTimer, QObject, Signal
 from PySide6.QtGui import QIcon, QFont, QPixmap
@@ -30,6 +31,8 @@ from gui.welcome_screen import WelcomeScreen
 from gui.tab_mp4auto import MP4AutoWorkspace
 from gui.tab_renamer import RenamerWorkspace
 from gui.tab_text_writer import TextWriterWorkspace
+from gui.tab_mantra_jaap import MantraJaapWorkspace
+from gui.tab_spreadsheet import SpreadsheetWorkspace
 from gui.about_dialog import AboutDialog
 
 class SchedulerBridge(QObject):
@@ -74,6 +77,10 @@ class MainWindow(QMainWindow):
         self.welcome_screen.theme_toggle_requested.connect(self._toggle_theme)
         self.welcome_screen.theme_selected.connect(self.set_theme)
         self.welcome_screen.about_requested.connect(lambda: self.show_about_dialog("Hyper Set Tools"))
+        self.welcome_screen.global_db_import_requested.connect(self.prompt_import_global_database)
+        self.welcome_screen.global_db_export_db_requested.connect(lambda: self.prompt_export_global_database("db"))
+        self.welcome_screen.global_db_export_json_requested.connect(lambda: self.prompt_export_global_database("json"))
+        self.welcome_screen.global_db_open_dir_requested.connect(self._open_db_directory)
         self.app_stack.addWidget(self.welcome_screen)
 
         # Page 1: HyperVideo Win Workspace
@@ -109,6 +116,22 @@ class MainWindow(QMainWindow):
         self.textwriter_workspace.theme_selected.connect(self.set_theme)
         self.textwriter_workspace.about_requested.connect(lambda: self.show_about_dialog("Text Writer"))
         self.app_stack.addWidget(self.textwriter_workspace)
+
+        # Page 5: Mantra Jaap Workspace
+        self.mantra_workspace = MantraJaapWorkspace(db=self.db)
+        self.mantra_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
+        self.mantra_workspace.theme_toggle_requested.connect(self._toggle_theme)
+        self.mantra_workspace.theme_selected.connect(self.set_theme)
+        self.mantra_workspace.about_requested.connect(lambda: self.show_about_dialog("Mantra Jaap"))
+        self.app_stack.addWidget(self.mantra_workspace)
+
+        # Page 6: HyperSheets Grid Workspace
+        self.spreadsheet_workspace = SpreadsheetWorkspace(db=self.db)
+        self.spreadsheet_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
+        self.spreadsheet_workspace.theme_toggle_requested.connect(self._toggle_theme)
+        self.spreadsheet_workspace.theme_selected.connect(self.set_theme)
+        self.spreadsheet_workspace.about_requested.connect(lambda: self.show_about_dialog("HyperSheets Grid"))
+        self.app_stack.addWidget(self.spreadsheet_workspace)
 
         # Always show Welcome Screen on startup
         self.app_stack.setCurrentIndex(0)
@@ -226,7 +249,7 @@ class MainWindow(QMainWindow):
 
         s_layout.addWidget(lbl_hw_badge)
 
-        lbl_version = QLabel("v2.0 • Hyper Set Tools • By Chotu TPP")
+        lbl_version = QLabel("v2.3 • Hyper Set Tools • By Chotu TPP")
         lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px;")
         s_layout.addWidget(lbl_version)
 
@@ -281,6 +304,149 @@ class MainWindow(QMainWindow):
 
         self.tab_settings.theme_changed.connect(self.set_theme)
         self.tab_settings.settings_saved.connect(self._apply_saved_settings)
+        self.tab_settings.global_db_import_requested.connect(self.prompt_import_global_database)
+        self.tab_settings.global_db_export_requested.connect(lambda: self.prompt_export_global_database("db"))
+
+    # ------------------------------------------------------------------
+    # Global Database Backup, Import & Live Multi-App Reload
+    # ------------------------------------------------------------------
+
+    def _open_db_directory(self) -> None:
+        from core.process_utils import open_path
+        db_dir = os.path.dirname(self.db.db_path)
+        if os.path.exists(db_dir):
+            open_path(db_dir)
+
+    def flush_all_workspaces_to_db(self) -> None:
+        """Persist any pending edits across all 6 apps into SQLite before backup/export."""
+        if hasattr(self, "mp4auto_workspace"):
+            self.mp4auto_workspace._save_settings()
+        if hasattr(self, "renamer_workspace"):
+            self.renamer_workspace._save_settings()
+        if hasattr(self, "textwriter_workspace"):
+            self.textwriter_workspace._save_settings()
+        if hasattr(self, "mantra_workspace"):
+            self.mantra_workspace.save_now()
+        if hasattr(self, "spreadsheet_workspace"):
+            self.spreadsheet_workspace.save_now()
+
+    def reload_all_from_db(self) -> None:
+        """Reload theme, settings, queues, history, and all 6 app workspaces live from DB."""
+        self._apply_saved_settings()
+        saved_theme = (self.db.get_setting("theme", "dark") or "dark").lower()
+        self.set_theme(saved_theme)
+        if hasattr(self, "tab_settings"):
+            self.tab_settings.reload_from_db()
+        if hasattr(self, "tab_queue"):
+            self.tab_queue.refresh_queue()
+        if hasattr(self, "tab_history"):
+            self.tab_history.refresh_history()
+        if hasattr(self, "mp4auto_workspace"):
+            self.mp4auto_workspace.reload_from_db()
+        if hasattr(self, "renamer_workspace"):
+            self.renamer_workspace.reload_from_db()
+        if hasattr(self, "textwriter_workspace"):
+            self.textwriter_workspace.reload_from_db()
+        if hasattr(self, "mantra_workspace"):
+            self.mantra_workspace.reload_from_db()
+        if hasattr(self, "spreadsheet_workspace"):
+            self.spreadsheet_workspace.reload_from_db()
+
+    def export_global_database_file(self, dest_path: str) -> dict:
+        """Flush all workspaces and export full SQLite .db or Global .json backup."""
+        self.flush_all_workspaces_to_db()
+        if dest_path.lower().endswith(".json"):
+            self.db.export_global_json(dest_path)
+            return self.db.get_table_counts()
+        return self.db.export_global_db(dest_path)
+
+    def import_global_database_file(self, src_path: str, merge_mode: str = "replace") -> dict:
+        """Stop pending debounce saves, import DB/JSON atomically, and live-reload all 6 apps."""
+        for attr in ("textwriter_workspace", "mantra_workspace", "spreadsheet_workspace"):
+            w = getattr(self, attr, None)
+            if w is not None and hasattr(w, "_save_timer"):
+                w._save_timer.stop()
+        res = self.db.import_global_database(src_path, merge_mode=merge_mode)
+        self.reload_all_from_db()
+        return res
+
+    def prompt_export_global_database(self, default_ext: str = "db") -> None:
+        stamp = datetime.date.today().isoformat()
+        ext = "json" if default_ext == "json" else "db"
+        default_name = f"HyperSetTools_GlobalBackup_{stamp}.{ext}"
+        flt = "SQLite Database (*.db);;Global JSON Backup (*.json)"
+        sel_default = "Global JSON Backup (*.json)" if ext == "json" else "SQLite Database (*.db)"
+        path, sel_flt = QFileDialog.getSaveFileName(self, "Export Global Database (All 6 Apps)", default_name, flt, sel_default)
+        if not path:
+            return
+        if "JSON" in sel_flt and not path.lower().endswith(".json"):
+            path += ".json"
+        elif "SQLite" in sel_flt and "." not in os.path.basename(path):
+            path += ".db"
+        try:
+            counts = self.export_global_database_file(path)
+            QMessageBox.information(
+                self,
+                "Global Database Exported",
+                f"Exported complete backup for all 6 apps to:\n{path}\n\n"
+                f"• Video Jobs: {counts.get('jobs', 0)}\n"
+                f"• Spreadsheets: {counts.get('spreadsheets', 0)}\n"
+                f"• App Settings / Drafts / Mantra Jaap States: {counts.get('app_settings', 0)}",
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Export Failed", str(exc))
+
+    def prompt_import_global_database(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Global Database Backup (All 6 Apps)",
+            "",
+            "Hyper Set Tools Backups (*.db *.sqlite *.sqlite3 *.json);;SQLite Database (*.db *.sqlite *.sqlite3);;Global JSON Backup (*.json);;All Files (*.*)",
+        )
+        if not path:
+            return
+        try:
+            info = self.db.inspect_global_backup(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Invalid Database File", str(exc))
+            return
+
+        c = info["counts"]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Import Global Database")
+        box.setText(
+            f"Verified {info['format'].upper()} backup:\n\"{os.path.basename(path)}\"\n\n"
+            f"• Video Jobs: {c.get('jobs', 0)}\n"
+            f"• Spreadsheets (HyperSheets Grid): {c.get('spreadsheets', 0)}\n"
+            f"• Settings / Text Writer / Mantra Jaap / Tools: {c.get('app_settings', 0)} records\n\n"
+            "Choose how to import this database across all 6 apps "
+            "(an automatic pre-import safety backup of your current DB will be created first):"
+        )
+        btn_replace = box.addButton("Replace All Apps Data", QMessageBox.AcceptRole)
+        btn_merge = box.addButton("Merge With Existing Data", QMessageBox.ActionRole)
+        btn_cancel = box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(btn_replace)
+        box.exec()
+
+        clicked = box.clickedButton()
+        if clicked == btn_cancel or clicked is None:
+            return
+        mode = "merge" if clicked == btn_merge else "replace"
+        try:
+            res = self.import_global_database_file(path, merge_mode=mode)
+            rc = res["counts"]
+            QMessageBox.information(
+                self,
+                "Global Database Imported",
+                f"Successfully imported ({mode.upper()}) and reloaded all 6 apps!\n\n"
+                f"• Video Jobs: {rc.get('jobs', 0)}\n"
+                f"• Spreadsheets: {rc.get('spreadsheets', 0)}\n"
+                f"• App Settings / States: {rc.get('app_settings', 0)}\n\n"
+                f"Safety backup saved at:\n{res.get('safety_backup', '')}",
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Import Failed", str(exc))
 
     def _apply_saved_settings(self) -> None:
         """Apply updated settings dynamically across scheduler, engines, and UI."""
@@ -339,6 +505,10 @@ class MainWindow(QMainWindow):
             self.renamer_workspace.update_theme_ui(self.current_theme)
         if hasattr(self, "textwriter_workspace"):
             self.textwriter_workspace.update_theme_ui(self.current_theme)
+        if hasattr(self, "mantra_workspace"):
+            self.mantra_workspace.update_theme_ui(self.current_theme)
+        if hasattr(self, "spreadsheet_workspace"):
+            self.spreadsheet_workspace.update_theme_ui(self.current_theme)
         if hasattr(self, "tab_queue"):
             self.tab_queue.refresh_queue()
             self.tab_queue._update_forecast()
@@ -369,6 +539,10 @@ class MainWindow(QMainWindow):
             self.app_stack.setCurrentIndex(3)
         elif key == "textwriter":
             self.app_stack.setCurrentIndex(4)
+        elif key in ("mantrajaap", "mantra"):
+            self.app_stack.setCurrentIndex(5)
+        elif key in ("spreadsheet", "hypersheets", "sheets", "excel"):
+            self.app_stack.setCurrentIndex(6)
 
     def _navigate_to(self, index: int) -> None:
         if hasattr(self, "app_stack"):
@@ -555,6 +729,10 @@ class MainWindow(QMainWindow):
                 self.renamer_workspace._save_settings()
             if hasattr(self, "textwriter_workspace"):
                 self.textwriter_workspace.shutdown()
+            if hasattr(self, "mantra_workspace"):
+                self.mantra_workspace.shutdown()
+            if hasattr(self, "spreadsheet_workspace"):
+                self.spreadsheet_workspace.shutdown()
             if hasattr(self, "scheduler"):
                 self.scheduler.shutdown()
             if hasattr(self, "db"):

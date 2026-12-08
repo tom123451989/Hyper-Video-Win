@@ -1,5 +1,5 @@
 """Welcome Screen for Hyper Set Tools Suite.
-Presents the selectable workspaces: HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, and Text Writer.
+Presents the selectable workspaces: HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, and Mantra Jaap.
 """
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ import sys
 from typing import Optional
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
-    QFrame, QSizePolicy, QDialog, QMessageBox
+    QFrame, QSizePolicy, QDialog, QMessageBox, QScrollArea, QToolButton, QMenu
 )
 from PySide6.QtCore import Qt, Signal, QUrl
 from PySide6.QtGui import QPixmap, QCursor, QDesktopServices
@@ -72,8 +72,8 @@ class SourceCodeDialog(QDialog):
 
         if self.source_dir:
             lbl_info = QLabel(
-                f"Full Python source code (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, tests, docs, "
-                f"PyInstaller spec, and Windows/Linux/macOS installers) is available locally at:\n\n"
+                f"Full Python source code (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap, "
+                f"tests, docs, PyInstaller spec, and Windows/Linux/macOS installers) is available locally at:\n\n"
                 f"{self.source_dir}"
             )
         else:
@@ -169,6 +169,10 @@ class WelcomeScreen(QWidget):
     theme_toggle_requested = Signal()
     theme_selected = Signal(str)
     about_requested = Signal()
+    global_db_import_requested = Signal()
+    global_db_export_db_requested = Signal()
+    global_db_export_json_requested = Signal()
+    global_db_open_dir_requested = Signal()
 
     def __init__(self, hardware_mgr: HardwareManager, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -177,8 +181,8 @@ class WelcomeScreen(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(36, 28, 36, 28)
-        root.setSpacing(20)
+        root.setContentsMargins(28, 16, 28, 12)
+        root.setSpacing(10)
 
         # Top header bar: branding + hardware summary + theme switcher
         top_bar = QHBoxLayout()
@@ -198,7 +202,7 @@ class WelcomeScreen(QWidget):
             lbl_icon.setPixmap(pix)
             top_bar.addWidget(lbl_icon)
 
-        lbl_suite = QLabel("Hyper Set Tools • v2.0 Production • By Chotu TPP")
+        lbl_suite = QLabel("Hyper Set Tools • v2.3")
         lbl_suite.setStyleSheet("font-size: 14px; font-weight: 700;")
         top_bar.addWidget(lbl_suite)
 
@@ -209,6 +213,21 @@ class WelcomeScreen(QWidget):
         self.lbl_hw = QLabel(hw_text)
         self.lbl_hw.setStyleSheet("font-size: 12px; font-weight: 600; color: #0078D4; padding: 0 8px;")
         top_bar.addWidget(self.lbl_hw)
+
+        self.btn_global_db = QToolButton()
+        self.btn_global_db.setText("🗄️ Global DB ▾")
+        self.btn_global_db.setObjectName("ThemeToggleBtn")
+        self.btn_global_db.setCursor(Qt.PointingHandCursor)
+        self.btn_global_db.setPopupMode(QToolButton.InstantPopup)
+        self.btn_global_db.setToolTip("Import or export the unified database for all 6 apps")
+        db_menu = QMenu(self)
+        db_menu.addAction("📥 Import Global Database (.db / .json)...", self.global_db_import_requested.emit)
+        db_menu.addAction("📤 Export Global Database (.db)...", self.global_db_export_db_requested.emit)
+        db_menu.addAction("📄 Export Global Backup (.json)...", self.global_db_export_json_requested.emit)
+        db_menu.addSeparator()
+        db_menu.addAction("📂 Open Database Folder", self.global_db_open_dir_requested.emit)
+        self.btn_global_db.setMenu(db_menu)
+        top_bar.addWidget(self.btn_global_db)
 
         self.btn_source_code = QPushButton("💻 Source Code")
         self.btn_source_code.setObjectName("ThemeToggleBtn")
@@ -234,11 +253,9 @@ class WelcomeScreen(QWidget):
 
         root.addLayout(top_bar)
 
-        root.addStretch(1)
-
         # Hero Section
         hero_box = QVBoxLayout()
-        hero_box.setSpacing(10)
+        hero_box.setSpacing(3)
 
         lbl_hero = QLabel("Choose Your Application Workspace")
         lbl_hero.setObjectName("WelcomeHeroTitle")
@@ -253,26 +270,35 @@ class WelcomeScreen(QWidget):
         self.lbl_sub.setAlignment(Qt.AlignCenter)
         self.lbl_sub.setWordWrap(True)
         self.lbl_sub.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        self.lbl_sub.setMinimumHeight(28)
-        self.lbl_sub.setContentsMargins(16, 2, 16, 6)
+        self.lbl_sub.setMinimumHeight(22)
+        self.lbl_sub.setContentsMargins(16, 0, 16, 2)
         hero_box.addWidget(self.lbl_sub)
 
         root.addLayout(hero_box)
-        root.addSpacing(12)
 
-        # 2x2 Responsive Grid of Workspace Cards
-        cards_grid = QGridLayout()
-        cards_grid.setSpacing(16)
-        cards_grid.setContentsMargins(12, 0, 12, 0)
+        # Responsive 3 x 2 Grid of 6 Workspace Cards
+        cards_scroll = QScrollArea()
+        cards_scroll.setObjectName("WelcomeScroll")
+        cards_scroll.setWidgetResizable(True)
+        cards_scroll.setFrameShape(QFrame.NoFrame)
+        cards_scroll.viewport().setObjectName("WelcomeScrollHost")
+        cards_scroll.setStyleSheet(
+            "QScrollArea#WelcomeScroll { background: transparent; border: none; } "
+            "QWidget#WelcomeScrollHost { background: transparent; }"
+        )
+
+        cards_host = QWidget()
+        cards_host.setObjectName("WelcomeScrollHost")
+        cards_grid = QGridLayout(cards_host)
+        cards_grid.setSpacing(10)
+        cards_grid.setContentsMargins(6, 2, 6, 4)
 
         self.card_hypervideo, self.btn_open_hypervideo = self._make_app_card(
             tag="⚡  MULTI-ROUND SPEED & CONCAT",
             title="HyperVideo Win",
             desc=(
-                "High-speed recursive video speedup, stream-copy joining, studio audio processing, "
-                "and multi-GPU batch queue management.\n\n"
-                "• Uncapped speedup factor (0.001x to 1T×), joins & full repeat rounds\n"
-                "• Sub-second lossless join (-c copy) & load-balanced NVENC / AMF / QSV / VideoToolbox / CPU"
+                "Recursive video speedup (0.001x–1T×), lossless join (-c copy), studio audio & "
+                "multi-GPU batch queue (NVENC / AMF / QSV / CPU)."
             ),
             btn_text="Open HyperVideo Win  →",
             app_key="hypervideo",
@@ -283,10 +309,8 @@ class WelcomeScreen(QWidget):
             tag="🎬  CUMULATIVE PREFIX MP4 MERGER",
             title="MP4Auto Processor",
             desc=(
-                "Automated folder scanner and cumulative cycle merger that combines numbered MP4 "
-                "clips into an exact target duration with summed suffix naming.\n\n"
-                "• Cumulative cycles (SSH1+SSH2 → SSH3) & exact target duration matching\n"
-                "• Auto-Keep Latest MP4s retention (1–1000) to prune older clips cleanly"
+                "Scans prefix clips, merges cumulative cycles (SSH1+SSH2→SSH3) to target duration "
+                "& enforces auto-keep retention (1–1000)."
             ),
             btn_text="Open MP4Auto Processor  →",
             app_key="mp4auto",
@@ -297,39 +321,59 @@ class WelcomeScreen(QWidget):
             tag="📝  SAFE BULK FILE RENAMER",
             title="HyperBatch Renamer",
             desc=(
-                "Safe batch file renaming utility with live table preview, conflict prevention, "
-                "and instant multi-level undo support.\n\n"
-                "• Sequential numbering & Custom Templates ({prefix} {number} {name} {ext})\n"
-                "• Two-phase atomic swap-safe renaming, persistent Undo History & CSV export"
+                "Sequential & custom template batch renaming ({prefix}{number}{name}{ext}), conflict "
+                "guard, two-phase swap undo & CSV export."
             ),
             btn_text="Open HyperBatch Renamer  →",
             app_key="renamer",
         )
-        cards_grid.addWidget(self.card_renamer, 1, 0)
+        cards_grid.addWidget(self.card_renamer, 0, 2)
 
         self.card_textwriter, self.btn_open_textwriter = self._make_app_card(
             tag="✍️  ROLLING MARKDOWN NOTEBOOK",
             title="Text Writer",
             desc=(
-                "Modern split-screen Markdown notebook built for smooth continuous writing without "
-                "lag or freezing.\n\n"
-                "• Live Markdown highlighting, formatting toolbar, HTML preview & Find/Replace\n"
-                "• Rolling limit (2–100 pages) auto-purges oldest top text + optional random line/word colors"
+                "Split-screen Markdown notebook with freeze-proof 2–100 page rolling auto-purge, "
+                "Find/Replace, random line/word colors & HTML export."
             ),
             btn_text="Open Text Writer  →",
             app_key="textwriter",
         )
-        cards_grid.addWidget(self.card_textwriter, 1, 1)
+        cards_grid.addWidget(self.card_textwriter, 1, 0)
 
-        cards_grid.setColumnStretch(0, 1)
-        cards_grid.setColumnStretch(1, 1)
+        self.card_mantrajaap, self.btn_open_mantrajaap = self._make_app_card(
+            tag="ॐ  SACRED JAAP & MALA COUNTER",
+            title="Mantra Jaap",
+            desc=(
+                "Daily jaap tracker with deity photo, isolated sessions, digital + physical 108-bead "
+                "malas, Space + custom key mapping & Android JSON backups."
+            ),
+            btn_text="Open Mantra Jaap  →",
+            app_key="mantrajaap",
+        )
+        cards_grid.addWidget(self.card_mantrajaap, 1, 1)
 
-        root.addLayout(cards_grid)
-        root.addStretch(2)
+        self.card_spreadsheet, self.btn_open_spreadsheet = self._make_app_card(
+            tag="📊  FORMULAS, MERGES & DB WORKBOOKS",
+            title="HyperSheets Grid",
+            desc=(
+                "Desktop spreadsheet with formulas (=SUM/=IF/=COUNTIF), colors, borders, merges, "
+                "Undo/Redo, SQLite workbooks & .xlsx/.csv/.json/PDF export."
+            ),
+            btn_text="Open HyperSheets Grid  →",
+            app_key="spreadsheet",
+        )
+        cards_grid.addWidget(self.card_spreadsheet, 1, 2)
+
+        for col in range(3):
+            cards_grid.setColumnStretch(col, 1)
+
+        cards_scroll.setWidget(cards_host)
+        root.addWidget(cards_scroll, 10)
 
         # Subtle footer note
         lbl_footer = QLabel(
-            "Hyper Set Tools v2.1 • Developed by Chotu TPP • All 4 workspaces share unified database retention & Dark/Light themes."
+            "Hyper Set Tools v2.3 • Developed by Chotu TPP • All 6 workspaces share unified database retention & 4 themes."
         )
         lbl_footer.setObjectName("WelcomeHeroSub")
         lbl_footer.setAlignment(Qt.AlignCenter)
@@ -340,9 +384,10 @@ class WelcomeScreen(QWidget):
         self, tag: str, title: str, desc: str, btn_text: str, app_key: str
     ) -> tuple[ClickableAppCard, QPushButton]:
         card = ClickableAppCard()
-        card.setMinimumWidth(300)
+        card.setMinimumWidth(250)
         c_layout = QVBoxLayout(card)
-        c_layout.setSpacing(8)
+        c_layout.setContentsMargins(16, 14, 16, 14)
+        c_layout.setSpacing(5)
 
         lbl_tag = QLabel(tag)
         lbl_tag.setObjectName("WelcomeCardTag")
@@ -360,10 +405,10 @@ class WelcomeScreen(QWidget):
         lbl_desc.setStyleSheet("background: transparent; border: none;")
         c_layout.addWidget(lbl_desc, 1)
 
-        c_layout.addSpacing(6)
+        c_layout.addSpacing(4)
         btn = QPushButton(btn_text)
         btn.setObjectName("PrimaryBtn")
-        btn.setMinimumHeight(38)
+        btn.setMinimumHeight(34)
         btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(lambda: self.app_selected.emit(app_key))
         c_layout.addWidget(btn)

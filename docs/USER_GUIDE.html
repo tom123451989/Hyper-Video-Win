@@ -142,9 +142,9 @@
     <header>
       <h1>Hyper Set Tools — Complete Documentation</h1>
       <div class="meta">
-        <span class="badge">v2.1 Production</span>
+        <span class="badge">v2.3 Production</span>
         <span class="badge">Developer: Chotu TPP</span>
-        <span>Cross-Platform Video, File &amp; Markdown Productivity Suite</span>
+        <span>Cross-Platform Video, File, Markdown, Mantra Jaap &amp; Spreadsheet Suite</span>
       </div>
     </header>
 
@@ -154,23 +154,27 @@
       <a href="#mp4auto">3. MP4Auto Processor Guide</a>
       <a href="#renamer">4. HyperBatch Renamer Guide</a>
       <a href="#textwriter">5. Text Writer Guide</a>
-      <a href="#hardware">6. GPU &amp; Audio Engine</a>
-      <a href="#troubleshooting">7. Troubleshooting &amp; Backup</a>
+      <a href="#mantrajaap">6. Mantra Jaap Guide</a>
+      <a href="#hypersheets">7. HyperSheets Grid Guide</a>
+      <a href="#hardware">8. GPU &amp; Audio Engine</a>
+      <a href="#troubleshooting">9. Troubleshooting &amp; Backup</a>
     </nav>
 
     <section id="overview">
       <h2>1. Overview &amp; Welcome Screen</h2>
       <p>
-        <strong>Hyper Set Tools</strong> combines four specialized desktop productivity &amp; media automation apps inside one suite created by <strong>Chotu TPP</strong> for Windows, Ubuntu/Linux, and macOS:
+        <strong>Hyper Set Tools</strong> combines six specialized desktop productivity &amp; media automation apps inside one suite created by <strong>Chotu TPP</strong> for Windows, Ubuntu/Linux, and macOS:
       </p>
       <ul>
         <li><strong>HyperVideo Win</strong>: Recursive multi-round video speed-up (up to 1 Trillion &times;), lossless stream-copy joining, concurrent batch queues, crash recovery, and detailed round history analytics.</li>
         <li><strong>MP4Auto Processor</strong>: Folder-wide cumulative MP4 merging based on filename prefixes (e.g., <code>SSH1.mp4</code>, <code>SSH2.mp4</code> &rarr; <code>SSH3.mp4</code>), hitting an exact target duration automatically with optional folder retention limits (1–1000).</li>
         <li><strong>HyperBatch Renamer</strong>: Safe bulk file renaming utility with live preview table, conflict detection, custom templates, two-phase swap-safe renaming, persistent undo history, and CSV export.</li>
         <li><strong>Text Writer</strong>: Modern split-screen Markdown notebook with a freeze-proof rolling 2–3 page buffer that automatically purges oldest top text as you keep writing.</li>
+        <li><strong>Mantra Jaap</strong>: Calm offline-first daily jaap counter with deity photo upload, isolated mantra sessions, unified digital + physical 108-bead mala tracking, Space + custom mapped key shortcut, smart undo, gentle audio chimes, and Android Capacitor JSON backup compatibility.</li>
+        <li><strong>HyperSheets Grid</strong>: Full desktop spreadsheet workspace with live formulas, cell fills/borders/merges, sort &amp; filter, Find/Replace, Undo/Redo, multi-sheet tabs, SQLite workbook library, and Excel (<code>.xlsx</code>), <code>.csv</code>, <code>.tsv</code>, <code>.json</code>, <code>.html</code>, and PDF support.</li>
       </ul>
       <div class="callout">
-        <strong>Switching Workspaces, GUI Styles &amp; Source Access Anytime:</strong> All four apps share a <strong>🏠 Switch App / Home</strong> button, a 4-theme GUI switcher (<strong>Dark Fluent</strong>, <strong>Light Fluent</strong>, <strong>💎 Liquid Glass</strong>, and <strong>🫧 Neumorphism</strong>), and a unified database. On the Welcome Screen, click <strong>💻 Source Code</strong> to access the bundled source code for development.
+        <strong>Switching Workspaces, GUI Styles &amp; Source Access Anytime:</strong> All six apps share a <strong>🏠 Switch App / Home</strong> button, a 4-theme GUI switcher (<strong>Dark Fluent</strong>, <strong>Light Fluent</strong>, <strong>💎 Liquid Glass</strong>, and <strong>🫧 Neumorphism</strong>), and a unified database. On the Welcome Screen, click <strong>💻 Source Code</strong> to access the bundled source code for development.
       </div>
     </section>
 
@@ -267,8 +271,34 @@ Cycle 2 merges [SSH1, SSH2, SSH3]   -> Output = SSH(1+2+3) = SSH6.mp4 (target du
       </ul>
     </section>
 
+    <section id="mantrajaap">
+      <h2>6. How to Use Mantra Jaap (Digital &amp; Physical Mala Counter)</h2>
+      <p>
+        <strong>Mantra Jaap</strong> brings your Android offline mantra counter directly to desktop with deity pictures, editable mantra text, multiple practice sessions, unified digital + physical bead tracking, dual Space + custom keyboard key mapping, and seamless JSON backup compatibility.
+      </p>
+      <ul>
+        <li><strong>Mantras &amp; Deity Picture:</strong> Switch mantras or click <em>＋ New Mantra</em>, click the top-center tile to upload/change/remove a deity image (auto-resized &amp; stored offline), and edit your mantra title and scrollable text with instant auto-save.</li>
+        <li><strong>Sessions &amp; Counting:</strong> Create isolated practice sessions (<em>＋ Session</em>), tap <strong>＋ COUNT JAAP (+1)</strong> or press <code>Space</code> / your mapped custom key (<em>🎯 Map Key</em>) to count, and click <strong>📿 ＋ Add Physical Mala (108 beads)</strong> to log physical mala rounds using quick presets (<code>+1, +2, +5, +11, +16, +21, +108</code>) or any custom integer.</li>
+        <li><strong>Unified Breakdown &amp; Smart Undo:</strong> View combined total jaap alongside <code>App</code> vs <code>Physical</code> counts, mala progress bar, and optional gentle sound chime feedback on taps and 108-mala completions. Clicking <strong>↶ Undo</strong> cleanly reverts either a single tap or an entire logged physical mala entry.</li>
+        <li><strong>Android Backup Compatibility:</strong> Export or import <code>MantraJaap_Backup_*.json</code> backups cleanly between your Android phone and Windows PC.</li>
+      </ul>
+    </section>
+
+    <section id="hypersheets">
+      <h2>7. How to Use HyperSheets Grid (Desktop Spreadsheet &amp; Formula Studio)</h2>
+      <p>
+        <strong>HyperSheets Grid</strong> provides a full Google Sheets / Excel style tabular workspace stored persistently inside your unified SQLite database (<code>hyper_video.db</code>) with multi-workbook management and open/export file compatibility.
+      </p>
+      <ul>
+        <li><strong>Grid, Styles &amp; Merging:</strong> Edit cells inline or via the <code>fx</code> formula bar, customize font family/size, Bold/Italic/Underline/Strikethrough, background fills, text colors, per-side cell borders, horizontal &amp; vertical alignments, text wrap, currency/percent/decimal formatting, and <strong>Merge / Unmerge Cells</strong>.</li>
+        <li><strong>Formulas &amp; Selection Analytics:</strong> Evaluate <code>=SUM</code>, <code>=AVERAGE</code>, <code>=COUNT</code>, <code>=COUNTA</code>, <code>=MIN</code>, <code>=MAX</code>, <code>=COUNTIF</code>, <code>=SUMIF</code>, <code>=IF</code>, <code>=IFERROR</code>, <code>=CONCAT</code>, <code>=ROUND</code>, arithmetic, ranges, cross-sheet refs (<code>Sheet2!A1</code>), and live selection Sum / Average / Count telemetry.</li>
+        <li><strong>Clipboard, Fill, Sort, Filter &amp; Undo:</strong> Cut/Copy/Paste (<code>Ctrl+X/C/V</code>) seamlessly with Excel/Google Sheets TSV or rich internal styles, Fill Down/Right (<code>Ctrl+D/R</code>), Sort A&rarr;Z / Z&rarr;A, filter rows, Find &amp; Replace (<code>Ctrl+F/H</code>), insert/delete rows &amp; columns, and multi-step Undo/Redo (<code>Ctrl+Z/Y</code>).</li>
+        <li><strong>SQLite Workbook Library &amp; File I/O:</strong> Create, rename, duplicate, switch, and delete saved workbooks inside SQLite DB, load the sample grouped directory sheet, and Open/Export real <code>.xlsx</code> (preserving styles, fills, borders, formulas &amp; merges), <code>.csv</code>, <code>.tsv</code>, <code>.json</code>, <code>.html</code>, and <code>.pdf</code>.</li>
+      </ul>
+    </section>
+
     <section id="hardware">
-      <h2>6. Hardware Acceleration &amp; Audio Engine</h2>
+      <h2>8. Hardware Acceleration &amp; Audio Engine</h2>
       <ul>
         <li><strong>NVIDIA NVENC:</strong> Supports <code>h264_nvenc</code>, <code>hevc_nvenc</code>, and <code>av1_nvenc</code> with multi-GPU load balancing.</li>
         <li><strong>AMD AMF:</strong> Probes and targets <code>h264_amf</code>, <code>hevc_amf</code>, and <code>av1_amf</code> on Radeon GPUs.</li>
@@ -280,16 +310,16 @@ Cycle 2 merges [SSH1, SSH2, SSH3]   -> Output = SSH(1+2+3) = SSH6.mp4 (target du
     </section>
 
     <section id="troubleshooting">
-      <h2>7. Troubleshooting &amp; Installation Tips</h2>
+      <h2>9. Troubleshooting &amp; Installation Tips</h2>
       <ul>
         <li><strong>FFmpeg Not Found?</strong> The Hyper Set Tools installers check for FFmpeg automatically and bundle or install it cleanly. You can also set custom paths in HyperVideo Win &rarr; <em>Settings &amp; Diagnostics</em>.</li>
-        <li><strong>Database Location:</strong> Job queues, MP4Auto/Renamer preferences, and Text Writer drafts are stored in <code>hyper_video.db</code> (Windows: <code>%LOCALAPPDATA%\HyperVideoWin</code>, Ubuntu/Linux: <code>~/.local/share/HyperVideoWin</code>, macOS: <code>~/Library/Application Support/HyperVideoWin</code>) and preserved across upgrades.</li>
+        <li><strong>Database Location &amp; Global Import/Export:</strong> Job queues, MP4Auto/Renamer preferences, Text Writer drafts, Mantra Jaap counts/images/shortcuts, and HyperSheets workbooks are stored in <code>hyper_video.db</code> (Windows: <code>%LOCALAPPDATA%\HyperVideoWin</code>, Ubuntu/Linux: <code>~/.local/share/HyperVideoWin</code>, macOS: <code>~/Library/Application Support/HyperVideoWin</code>). Use <strong>🗄️ Global DB ▾</strong> on the Welcome Screen or <em>HyperVideo Win &rarr; Settings &amp; Diagnostics</em> to export/import a single <code>.db</code> or <code>.json</code> backup across all 6 apps with live reload and automatic pre-import safety backup.</li>
         <li><strong>Corrupted MP4s in Folder:</strong> MP4Auto Processor skips unreadable/incomplete MP4s automatically so long batch jobs never stall on one bad file.</li>
       </ul>
     </section>
 
     <footer>
-      <strong>Hyper Set Tools v2.1 Production</strong> &bull; Developed by <strong>Chotu TPP</strong>
+      <strong>Hyper Set Tools v2.3 Production</strong> &bull; Developed by <strong>Chotu TPP</strong>
     </footer>
   </div>
 </body>

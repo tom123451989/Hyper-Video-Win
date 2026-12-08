@@ -62,7 +62,7 @@ class AboutDialog(QDialog):
         info_col = QVBoxLayout()
         info_col.setSpacing(3)
 
-        lbl_title = QLabel("Hyper Set Tools — Production Edition (v2.1.2)")
+        lbl_title = QLabel("Hyper Set Tools — Production Edition (v2.3.0)")
         lbl_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         info_col.addWidget(lbl_title)
 
@@ -71,7 +71,7 @@ class AboutDialog(QDialog):
         info_col.addWidget(lbl_dev)
 
         lbl_apps = QLabel(
-            f"Active Workspace: {self.active_app}  |  Includes: HyperVideo Win, MP4Auto Processor, HyperBatch Renamer & Text Writer"
+            f"Active Workspace: {self.active_app}  |  Includes: HyperVideo Win, MP4Auto, HyperBatch Renamer, Text Writer, Mantra Jaap & HyperSheets Grid"
         )
         lbl_apps.setObjectName("CardSub")
         info_col.addWidget(lbl_apps)
@@ -171,6 +171,20 @@ class AboutDialog(QDialog):
             <li><b>Optional Background Archive:</b> Enable <i>Archive purged text to file</i> to append trimmed text to a <code>.md</code> file asynchronously without slowing typing.</li>
           </ul>
 
+          <h3 style="color: #3aa0ff;">ॐ 5. Mantra Jaap (Digital &amp; Physical Mala Counter)</h3>
+          <ul>
+            <li><b>Multi-Mantra &amp; Sessions:</b> Create multiple mantras with top-center deity photo, editable scrollable text, and isolated practice sessions.</li>
+            <li><b>Unified Digital + Physical Mala Counting:</b> Tap <b>COUNT JAAP (+1)</b> (or press <code>Space</code> or any custom mapped keyboard key via <b>Map Key</b>) and log completed physical beads via <b>Add Physical Mala (108 beads)</b>. Undo supports both single counts and full physical mala entries cleanly.</li>
+            <li><b>Android Capacitor JSON Backup Portability:</b> Import and export JSON backups compatible with your Android Mantra Jaap app; all data auto-saves persistently inside <code>hyper_video.db</code>.</li>
+          </ul>
+
+          <h3 style="color: #3aa0ff;">📊 6. HyperSheets Grid (Desktop Spreadsheet &amp; Formula Studio)</h3>
+          <ul>
+            <li><b>Full Grid &amp; Styling Tools:</b> Edit cells directly or via the <code>fx</code> formula bar, merge/unmerge blocks, color fills &amp; text, apply borders, horizontal/vertical alignment, text wrap, font families/sizes, and number formats (<code>₹</code>, <code>$</code>, <code>%</code>, decimals).</li>
+            <li><b>Live Formula Engine &amp; Data Tools:</b> Supports <code>=SUM</code>, <code>=AVERAGE</code>, <code>=COUNT</code>, <code>=COUNTA</code>, <code>=COUNTIF</code>, <code>=SUMIF</code>, <code>=IF</code>, <code>=IFERROR</code>, <code>=CONCAT</code>, <code>=ROUND</code>, arithmetic, ranges, cross-sheet references, Fill Down/Right (<code>Ctrl+D</code>/<code>Ctrl+R</code>), Sort, Filter, Find/Replace (<code>Ctrl+F</code>), and Undo/Redo (<code>Ctrl+Z</code>/<code>Ctrl+Y</code>).</li>
+            <li><b>SQLite Workbook Library &amp; File I/O:</b> Create, open, duplicate, rename, and delete workbooks stored cleanly in <code>hyper_video.db</code>, or open/export Excel (<code>.xlsx</code>), <code>.csv</code>, <code>.tsv</code>, <code>.json</code>, <code>.html</code>, and PDF.</li>
+          </ul>
+
           <p style="margin-top: 10px;">
             👉 Click <b>"Open Complete Offline User Guide"</b> below for detailed formulas, screenshots workflow, and troubleshooting!
           </p>
@@ -193,9 +207,9 @@ class AboutDialog(QDialog):
           <h3 style="color: #3aa0ff; margin-top: 4px;">📦 Application Details</h3>
           <ul>
             <li><b>Suite Name:</b> Hyper Set Tools</li>
-            <li><b>Version:</b> 2.1.2 Production Edition</li>
+            <li><b>Version:</b> 2.3.0 Production Edition</li>
             <li><b>Developer:</b> Chotu TPP</li>
-            <li><b>Included Modules:</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer &amp; Text Writer</li>
+            <li><b>Included Modules:</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap &amp; HyperSheets Grid</li>
             <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Fluent UI)</li>
           </ul>
 

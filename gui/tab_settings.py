@@ -21,6 +21,8 @@ from gui.theme import THEME_CHOICES
 class TabSettings(QWidget):
     settings_saved = Signal()
     theme_changed = Signal(str)
+    global_db_import_requested = Signal()
+    global_db_export_requested = Signal()
 
     def __init__(self, db: JobDatabase, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -124,18 +126,38 @@ class TabSettings(QWidget):
         scroll_layout.addWidget(card_ffmpeg)
 
         # 3. Database Maintenance Card
-        card_db = FluentCard("🗄️ Database & Storage Maintenance", "SQLite job history database management")
+        card_db = FluentCard("🗄️ Global Database & Storage Maintenance", "Backup, restore, and maintain unified SQLite storage for all 6 apps")
 
         lbl_db_path = QLabel(f"Database File: {self.db.db_path}")
         lbl_db_path.setObjectName("CardSub")
         card_db.add_widget(lbl_db_path)
+
+        global_row = QHBoxLayout()
+        btn_import_global = QPushButton("📥 Import Global Database (.db / .json)...")
+        btn_import_global.setObjectName("PrimaryBtn")
+        btn_import_global.setCursor(Qt.PointingHandCursor)
+        btn_import_global.setToolTip(
+            "Import a full Hyper Set Tools database (.db or .json) to restore or merge all 6 apps' data"
+        )
+        btn_import_global.clicked.connect(self.global_db_import_requested.emit)
+        global_row.addWidget(btn_import_global)
+
+        btn_export_global = QPushButton("📤 Export Global DB Backup (.db / .json)...")
+        btn_export_global.setCursor(Qt.PointingHandCursor)
+        btn_export_global.setToolTip(
+            "Export one self-contained backup of all 6 apps (HyperVideo, MP4Auto, Renamer, Text Writer, Mantra Jaap & HyperSheets)"
+        )
+        btn_export_global.clicked.connect(self.global_db_export_requested.emit)
+        global_row.addWidget(btn_export_global)
+        global_row.addStretch()
+        card_db.add_layout(global_row)
 
         db_btn_row = QHBoxLayout()
         btn_open_db = QPushButton("📂 Open DB Directory")
         btn_open_db.clicked.connect(self._open_db_dir)
         db_btn_row.addWidget(btn_open_db)
 
-        btn_export_json = QPushButton("📥 Export History (JSON)")
+        btn_export_json = QPushButton("📄 Export Video History (JSON)")
         btn_export_json.clicked.connect(self._export_history_json)
         db_btn_row.addWidget(btn_export_json)
 
@@ -151,7 +173,7 @@ class TabSettings(QWidget):
         # 4. System Diagnostics Card
         card_diag = FluentCard("ℹ️ System Runtime Information", "Environment versions and system architecture")
         diag_lines = [
-            f"• Suite: Hyper Set Tools v2.0 (by Chotu TPP)",
+            f"• Suite: Hyper Set Tools v2.3.0 (by Chotu TPP)",
             f"• Python Runtime: {sys.version.split()[0]} ({sys.platform})",
             f"• Operating System: Windows 11 Fluent UI Shell",
             f"• Database Engine: SQLite 3 (WAL Mode Active)",
@@ -208,6 +230,18 @@ class TabSettings(QWidget):
             QMessageBox.information(self, "Optimized", "SQLite database vacuum completed successfully.")
         except Exception as e:
             QMessageBox.warning(self, "Optimization Failed", str(e))
+
+    def reload_from_db(self) -> None:
+        """Refresh UI fields cleanly from database without overwriting settings."""
+        self.spin_concurrency.setValue(int(self.db.get_setting("max_concurrent_jobs", "2") or "2"))
+        self.spin_margin.setValue(float(self.db.get_setting("disk_safety_margin_gb", "2.0") or "2.0"))
+        self.edit_def_output.setText(self.db.get_setting("default_output_dir", "") or "")
+        self.edit_ffmpeg.setText(self.db.get_setting("ffmpeg_path", "") or find_ffmpeg_binary("ffmpeg"))
+        self.edit_probe.setText(self.db.get_setting("ffprobe_path", "") or find_ffmpeg_binary("ffprobe"))
+        saved_theme = (self.db.get_setting("theme", "dark") or "dark").lower()
+        self.combo_theme.blockSignals(True)
+        sync_theme_selector(self.combo_theme, saved_theme)
+        self.combo_theme.blockSignals(False)
 
     def _on_theme_combo_changed(self, index: int) -> None:
         theme = (self.combo_theme.itemData(index) or "dark").lower()

@@ -1,0 +1,1348 @@
+"""Mantra Jaap Workspace View for Hyper Set Tools.
+
+Native PySide6 4-theme implementation of the Android Mantra Jaap app:
+deity picture upload/resize, editable scrollable mantra text, +1 digital
+jaap counter + Spacebar shortcut + gentle sound chime, physical mala
+addition (+1, +2, +5, +11, +16, +21, +108 or custom), unified digital +
+physical tracking breakdown, multi-mantra & multi-session isolation,
+smart undo (single tap or full physical mala), JSON backup import/export
+100% compatible with Capacitor Android backups, and SQLite WAL persistence.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import os
+import sys
+from typing import Optional
+
+from PySide6.QtCore import Qt, Signal, QTimer, QBuffer, QIODevice, QByteArray, QEvent, QObject
+from PySide6.QtGui import QPixmap, QImage, QPainter, QPainterPath, QKeySequence
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpinBox,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+    QAbstractButton,
+)
+
+from core.database import JobDatabase
+from core.mantra_jaap_engine import (
+    DEFAULT_MALA_SIZE,
+    SoundChimePlayer,
+    active_mantra,
+    active_session,
+    add_physical_malas,
+    clear_custom_shortcut,
+    compute_mala_progress,
+    compute_suite_summary,
+    create_mantra,
+    create_session,
+    delete_mantra,
+    delete_session,
+    export_backup_json,
+    format_history_label,
+    get_custom_shortcut,
+    increment_jaap,
+    load_state_from_db,
+    record_event,
+    reset_active_session,
+    save_state_to_db,
+    set_custom_shortcut,
+    switch_mantra,
+    switch_session,
+    undo_last_action,
+    validate_and_import_backup,
+)
+from gui.components import (
+    FluentCard,
+    create_theme_selector,
+    get_current_theme,
+    sync_theme_selector,
+)
+from gui.theme import is_dark_theme
+
+
+def _format_display_dt(iso_str: str) -> str:
+    """Format an ISO UTC timestamp cleanly to local short display string."""
+    if not iso_str:
+        return ""
+    try:
+        cleaned = iso_str.replace("Z", "+00:00")
+        dt = datetime.datetime.fromisoformat(cleaned)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone()
+        return dt.strftime("%b %d, %Y %I:%M %p")
+    except Exception:
+        return iso_str[:16]
+
+
+def _encode_deity_image_data_uri(file_path: str) -> str:
+    """Load, resize to <= 600px, and encode image cleanly as JPEG base64 data URI."""
+    img = QImage(file_path)
+    if img.isNull():
+        raise ValueError("Selected image format could not be decoded.")
+    max_dim = 600
+    if max(img.width(), img.height()) > max_dim:
+        img = img.scaled(max_dim, max_dim, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.WriteOnly)
+    ok = img.save(buf, "JPG", 75)
+    buf.close()
+    if not ok:
+        raise ValueError("Could not compress deity image.")
+    b64 = base64.b64encode(bytes(ba)).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}"
+
+
+def _pixmap_from_data_uri(data_uri: str, size: int = 140) -> Optional[QPixmap]:
+    """Decode base64 data URI into a cleanly rounded square thumbnail QPixmap."""
+    if not data_uri or "base64," not in data_uri:
+        return None
+    try:
+        payload = data_uri.split("base64,", 1)[1]
+        raw = base64.b64decode(payload)
+        src = QPixmap()
+        if not src.loadFromData(raw):
+            return None
+
+        scaled = src.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        x_off = max(0, (scaled.width() - size) // 2)
+        y_off = max(0, (scaled.height() - size) // 2)
+        cropped = scaled.copy(x_off, y_off, size, size)
+
+        rounded = QPixmap(size, size)
+        rounded.fill(Qt.transparent)
+        painter = QPainter(rounded)
+        painter.setRenderHint(QPainter.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(0, 0, size, size, 20, 20)
+        painter.setClipPath(path)
+        painter.drawPixmap(0, 0, cropped)
+        painter.end()
+        return rounded
+    except Exception:
+        return None
+
+
+class PhysicalMalaDialog(QDialog):
+    """Modal dialog for logging completed physical bead malas cleanly."""
+
+    PRESETS = (1, 2, 5, 11, 16, 21, 108)
+
+    def __init__(self, current_count: int, mala_size: int = DEFAULT_MALA_SIZE, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.current_count = max(0, int(current_count))
+        self.mala_size = max(1, int(mala_size))
+        self.selected_malas = 1
+        self.setWindowTitle("Add Physical Mala")
+        self.resize(460, 355)
+        self._build_ui()
+        self._update_preview()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        lbl_title = QLabel("📿 Add Physical Mala")
+        lbl_title.setStyleSheet("font-size: 18px; font-weight: 700;")
+        layout.addWidget(lbl_title)
+
+        lbl_desc = QLabel(
+            f"Enter the number of malas completed with physical beads. Each mala adds {self.mala_size} jaap to your unified session total."
+        )
+        lbl_desc.setObjectName("CardSub")
+        lbl_desc.setWordWrap(True)
+        layout.addWidget(lbl_desc)
+
+        # Stepper + Custom integer input
+        step_row = QHBoxLayout()
+        step_row.setSpacing(8)
+        self.btn_minus = QPushButton("−")
+        self.btn_minus.setFixedSize(44, 40)
+        self.btn_minus.setCursor(Qt.PointingHandCursor)
+        self.btn_minus.clicked.connect(lambda: self.spin_malas.setValue(max(1, self.spin_malas.value() - 1)))
+
+        self.spin_malas = QSpinBox()
+        self.spin_malas.setRange(1, 100000)
+        self.spin_malas.setValue(1)
+        self.spin_malas.setMinimumHeight(40)
+        self.spin_malas.setAlignment(Qt.AlignCenter)
+        self.spin_malas.setStyleSheet(
+            "QSpinBox { font-size: 17px; font-weight: 700; } "
+            "QSpinBox::up-button, QSpinBox::down-button { width: 0px; border: none; }"
+        )
+        self.spin_malas.valueChanged.connect(self._update_preview)
+
+        self.btn_plus = QPushButton("＋")
+        self.btn_plus.setFixedSize(44, 40)
+        self.btn_plus.setCursor(Qt.PointingHandCursor)
+        self.btn_plus.clicked.connect(lambda: self.spin_malas.setValue(min(100000, self.spin_malas.value() + 1)))
+
+        step_row.addWidget(self.btn_minus)
+        step_row.addWidget(self.spin_malas, 1)
+        step_row.addWidget(self.btn_plus)
+        layout.addLayout(step_row)
+
+        # Quick preset chips
+        chips_row = QHBoxLayout()
+        chips_row.setSpacing(6)
+        self.chip_buttons: list[tuple[int, QPushButton]] = []
+        for val in self.PRESETS:
+            b = QPushButton(f"+{val}")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _, v=val: self.spin_malas.setValue(v))
+            chips_row.addWidget(b)
+            self.chip_buttons.append((val, b))
+        layout.addLayout(chips_row)
+
+        # Live calculation preview card
+        preview_card = QFrame()
+        preview_card.setObjectName("NestedOptionsFrame")
+        preview_card.setMinimumHeight(74)
+        p_layout = QVBoxLayout(preview_card)
+        p_layout.setContentsMargins(14, 12, 14, 12)
+        p_layout.setSpacing(6)
+
+        row1 = QHBoxLayout()
+        row1.addWidget(QLabel("Jaap to add:"), 1)
+        accent = "#3AA0FF" if is_dark_theme(get_current_theme()) else "#005A9E"
+        self.lbl_add_preview = QLabel("+108 jaap")
+        self.lbl_add_preview.setStyleSheet(f"font-size: 14px; font-weight: 700; color: {accent};")
+        row1.addWidget(self.lbl_add_preview)
+        p_layout.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("New unified total:"), 1)
+        self.lbl_total_preview = QLabel("108 jaap")
+        self.lbl_total_preview.setStyleSheet("font-size: 13px; font-weight: 700;")
+        row2.addWidget(self.lbl_total_preview)
+        p_layout.addLayout(row2)
+        layout.addWidget(preview_card)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.clicked.connect(self.reject)
+        self.btn_confirm = QPushButton("Add to Count")
+        self.btn_confirm.setObjectName("PrimaryBtn")
+        self.btn_confirm.setCursor(Qt.PointingHandCursor)
+        self.btn_confirm.clicked.connect(self._on_confirm)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(self.btn_confirm)
+        layout.addLayout(btn_row)
+
+    def _update_preview(self) -> None:
+        val = self.spin_malas.value()
+        to_add = val * self.mala_size
+        new_tot = self.current_count + to_add
+        self.lbl_add_preview.setText(f"+{to_add:,} jaap ({val} × {self.mala_size})")
+        self.lbl_total_preview.setText(f"{new_tot:,} jaap")
+        for chip_val, btn in self.chip_buttons:
+            btn.setChecked(chip_val == val)
+
+    def _on_confirm(self) -> None:
+        self.selected_malas = self.spin_malas.value()
+        self.accept()
+
+
+class MantraJaapWorkspace(QWidget):
+    """Complete Windows 11 Fluent UI Workspace for Mantra Jaap."""
+
+    switch_home_requested = Signal()
+    theme_toggle_requested = Signal()
+    theme_selected = Signal(str)
+    about_requested = Signal()
+
+    def __init__(self, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.db = db
+        self.state = load_state_from_db(self.db)
+        self.chime = SoundChimePlayer()
+        self._is_loading_ui = False
+
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(120)
+        self._save_timer.timeout.connect(self.save_now)
+
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.setInterval(2600)
+        self._toast_timer.timeout.connect(self._clear_status_toast)
+
+        self._accent_hex = "#60CDFF" if is_dark_theme(get_current_theme()) else "#005A9E"
+        self._capturing_custom_key = False
+        self._build_ui()
+        self.setFocusPolicy(Qt.ClickFocus)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+        self.update_theme_ui(get_current_theme())
+        self._refresh_all_ui()
+
+    def _stop_capture_custom_key(self) -> None:
+        self._capturing_custom_key = False
+        if hasattr(self, "btn_map_key"):
+            self.btn_map_key.setText("🎯 Map Key")
+            self.btn_map_key.setObjectName("")
+            self.btn_map_key.style().unpolish(self.btn_map_key)
+            self.btn_map_key.style().polish(self.btn_map_key)
+
+    def _start_capture_custom_key(self) -> None:
+        if self._capturing_custom_key:
+            self._stop_capture_custom_key()
+            return
+        self._capturing_custom_key = True
+        self.btn_map_key.setText("Press Key... (Esc)")
+        self.btn_map_key.setObjectName("PrimaryBtn")
+        self.btn_map_key.style().unpolish(self.btn_map_key)
+        self.btn_map_key.style().polish(self.btn_map_key)
+        self.setFocus()
+        self.show_toast("Press any keyboard key to map as +1 shortcut (Esc cancels)")
+
+    def _on_clear_custom_key(self) -> None:
+        self._stop_capture_custom_key()
+        clear_custom_shortcut(self.state)
+        self.save_now()
+        self._refresh_shortcut_ui()
+        self.show_toast("Custom key cleared — Spacebar active")
+
+    @staticmethod
+    def _format_qt_key_label(key_code: int, event_text: str = "") -> str:
+        if key_code in (Qt.Key_Return, Qt.Key_Enter):
+            return "Enter"
+        if key_code == Qt.Key_Backspace:
+            return "Backspace"
+        if key_code == Qt.Key_Tab:
+            return "Tab"
+        seq = QKeySequence(key_code).toString(QKeySequence.NativeText).strip()
+        if seq:
+            return seq
+        cleaned = (event_text or "").strip().upper()
+        return cleaned if cleaned else f"Key {key_code}"
+
+    def _is_custom_key_match(self, key_code: int) -> bool:
+        custom_code, _ = get_custom_shortcut(self.state)
+        if custom_code is None:
+            return False
+        if key_code == custom_code:
+            return True
+        if custom_code in (Qt.Key_Return, Qt.Key_Enter) and key_code in (Qt.Key_Return, Qt.Key_Enter):
+            return True
+        return False
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if not self.isVisible():
+            if self._capturing_custom_key:
+                self._stop_capture_custom_key()
+            return False
+
+        win = self.window()
+        if isinstance(watched, QWidget) and win is not None:
+            if watched is not win and not win.isAncestorOf(watched):
+                return False
+
+        if QApplication.activeModalWidget() is not None:
+            return False
+
+        if self._capturing_custom_key:
+            if event.type() == QEvent.ShortcutOverride:
+                event.accept()
+                return True
+            if event.type() == QEvent.KeyPress:
+                k = int(event.key())
+                if k in (
+                    int(Qt.Key_Shift),
+                    int(Qt.Key_Control),
+                    int(Qt.Key_Alt),
+                    int(Qt.Key_AltGr),
+                    int(Qt.Key_Meta),
+                    int(Qt.Key_unknown),
+                ):
+                    return True
+                if k == int(Qt.Key_Escape):
+                    self._stop_capture_custom_key()
+                    self.show_toast("Key mapping cancelled")
+                    return True
+                if k == int(Qt.Key_Space):
+                    self.show_toast("Space is always active for +1! Press another key (Esc cancels)")
+                    return True
+                label = self._format_qt_key_label(k, event.text())
+                set_custom_shortcut(self.state, k, label)
+                self.save_now()
+                self._stop_capture_custom_key()
+                self._refresh_shortcut_ui()
+                self.show_toast(f"Mapped '{label}' + Space to count +1")
+                return True
+
+        if event.type() == QEvent.KeyPress and not event.isAutoRepeat():
+            mods = event.modifiers()
+            if mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+                return False
+            fw = QApplication.focusWidget()
+            if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox)):
+                return False
+
+            k = int(event.key())
+            if self._is_custom_key_match(k):
+                self._on_count_clicked()
+                event.accept()
+                return True
+            if k == int(Qt.Key_Space) and not isinstance(fw, QAbstractButton):
+                self._on_count_clicked()
+                event.accept()
+                return True
+
+        return False
+
+    def hideEvent(self, event) -> None:
+        if self._capturing_custom_key:
+            self._stop_capture_custom_key()
+        super().hideEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        super().keyPressEvent(event)
+
+    def _build_ui(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # 1. Left Sidebar (unified across Hyper Set Tools)
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(240)
+        s_layout = QVBoxLayout(sidebar)
+        s_layout.setContentsMargins(8, 14, 8, 14)
+        s_layout.setSpacing(6)
+
+        self.btn_home = QPushButton("🏠  Switch App / Home")
+        self.btn_home.setObjectName("HomeSwitchBtn")
+        self.btn_home.setCursor(Qt.PointingHandCursor)
+        self.btn_home.setToolTip("Return to Welcome Screen")
+        self.btn_home.clicked.connect(self._go_home)
+        s_layout.addWidget(self.btn_home)
+
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(12, 6, 12, 4)
+        brand_row.setSpacing(10)
+
+        icon_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "resources",
+            "icon.png",
+        )
+        if hasattr(sys, "_MEIPASS"):
+            icon_path = os.path.join(sys._MEIPASS, "resources", "icon.png")
+        if os.path.exists(icon_path):
+            lbl_icon = QLabel()
+            lbl_icon.setPixmap(QPixmap(icon_path).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            brand_row.addWidget(lbl_icon)
+
+        lbl_brand = QLabel("Mantra Jaap")
+        lbl_brand.setObjectName("SidebarTitle")
+        brand_row.addWidget(lbl_brand, 1)
+        s_layout.addLayout(brand_row)
+
+        lbl_sub = QLabel("Sacred Jaap & Mala Tracker")
+        lbl_sub.setObjectName("SidebarSub")
+        s_layout.addWidget(lbl_sub)
+
+        nav_btn = QPushButton("📿  Jaap Practice Counter")
+        nav_btn.setObjectName("NavBtn")
+        nav_btn.setCheckable(True)
+        nav_btn.setChecked(True)
+        s_layout.addWidget(nav_btn)
+
+        self.btn_sidebar_import = QPushButton("📥  Import JSON Backup...")
+        self.btn_sidebar_import.setObjectName("NavBtn")
+        self.btn_sidebar_import.setCursor(Qt.PointingHandCursor)
+        self.btn_sidebar_import.clicked.connect(self.import_backup)
+        s_layout.addWidget(self.btn_sidebar_import)
+
+        self.btn_sidebar_export = QPushButton("📤  Export JSON Backup...")
+        self.btn_sidebar_export.setObjectName("NavBtn")
+        self.btn_sidebar_export.setCursor(Qt.PointingHandCursor)
+        self.btn_sidebar_export.clicked.connect(self.export_backup)
+        s_layout.addWidget(self.btn_sidebar_export)
+
+        s_layout.addStretch()
+
+        self.lbl_sidebar_mala = QLabel("📿 0 malas • Space = +1")
+        self.lbl_sidebar_mala.setStyleSheet("color: #60CDFF; font-size: 11px; padding: 4px 12px; font-weight: 600;")
+        s_layout.addWidget(self.lbl_sidebar_mala)
+
+        self.btn_about = QPushButton("ℹ️  About & Docs")
+        self.btn_about.setObjectName("ThemeToggleBtn")
+        self.btn_about.setCursor(Qt.PointingHandCursor)
+        self.btn_about.clicked.connect(self.about_requested.emit)
+        s_layout.addWidget(self.btn_about)
+
+        self.combo_theme = create_theme_selector(self.theme_selected.emit)
+        s_layout.addWidget(self.combo_theme)
+
+        self.btn_theme_toggle = QPushButton("☀️ Light Mode")
+        self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
+        self.btn_theme_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
+        s_layout.addWidget(self.btn_theme_toggle)
+
+        lbl_ver = QLabel("v2.3 • Hyper Set Tools • By Chotu TPP")
+        lbl_ver.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-top: 6px;")
+        s_layout.addWidget(lbl_ver)
+
+        root.addWidget(sidebar)
+
+        # 2. Main Scrollable Workspace Area
+        scroll = QScrollArea()
+        scroll.setObjectName("MantraScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setObjectName("MantraScrollHost")
+        scroll.setStyleSheet(
+            "QScrollArea#MantraScroll { background: transparent; border: none; } "
+            "QWidget#MantraScrollHost { background: transparent; }"
+        )
+
+        content_widget = QWidget()
+        content_widget.setObjectName("MantraScrollHost")
+        c_layout = QVBoxLayout(content_widget)
+        c_layout.setContentsMargins(24, 18, 24, 24)
+        c_layout.setSpacing(14)
+
+        # Top Practice Bar + Status Toast
+        top_hdr = QHBoxLayout()
+        hdr_text = QVBoxLayout()
+        hdr_text.setSpacing(2)
+        self.lbl_eyebrow = QLabel("YOUR PERSONAL PRACTICE  •  SAVES AUTOMATICALLY")
+        self.lbl_eyebrow.setStyleSheet(f"font-size: 10px; letter-spacing: 1.5px; font-weight: 700; color: {self._accent_hex};")
+        lbl_main_title = QLabel("Mantra Jaap")
+        lbl_main_title.setStyleSheet("font-size: 24px; font-weight: 800;")
+        hdr_text.addWidget(self.lbl_eyebrow)
+        hdr_text.addWidget(lbl_main_title)
+        top_hdr.addLayout(hdr_text, 1)
+
+        self.lbl_toast = QLabel("")
+        self.lbl_toast.setStyleSheet(
+            "font-size: 12px; font-weight: 600; color: #3AA0FF; padding: 6px 12px;"
+        )
+        self.lbl_toast.setVisible(False)
+        top_hdr.addWidget(self.lbl_toast)
+
+        self.btn_options = QPushButton("⚙️ Manage Options")
+        self.btn_options.setCursor(Qt.PointingHandCursor)
+        self.btn_options.setToolTip("Delete current mantra/session or adjust mala size")
+        self.btn_options.clicked.connect(self._open_manage_options)
+        top_hdr.addWidget(self.btn_options)
+        c_layout.addLayout(top_hdr)
+
+        # 2-Column Responsive Top Cards: Mantra Details (Left) & Live Counter (Right)
+        top_split = QHBoxLayout()
+        top_split.setSpacing(14)
+
+        # ---- Left Card: Mantra Picker, Deity Picture, Name, Mantra Text ----
+        card_mantra = FluentCard(
+            "🪔 Mantra & Deity Picture",
+            "Select, create, or edit mantras cleanly (scroll inside Mantra Text for long chants)."
+        )
+        card_mantra.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+        pick_row = QHBoxLayout()
+        pick_row.setSpacing(8)
+        self.combo_mantra = QComboBox()
+        self.combo_mantra.setMinimumHeight(36)
+        self.combo_mantra.currentIndexChanged.connect(self._on_mantra_selected)
+        self.btn_new_mantra = QPushButton("＋ New Mantra")
+        self.btn_new_mantra.setCursor(Qt.PointingHandCursor)
+        self.btn_new_mantra.clicked.connect(self._on_new_mantra)
+        pick_row.addWidget(self.combo_mantra, 1)
+        pick_row.addWidget(self.btn_new_mantra)
+        card_mantra.add_layout(pick_row)
+
+        # Deity Picture Top Center
+        deity_wrap = QVBoxLayout()
+        deity_wrap.setAlignment(Qt.AlignCenter)
+        deity_wrap.setSpacing(6)
+        self.btn_deity_image = QPushButton("＋\nUpload Deity\nPicture")
+        self.btn_deity_image.setFixedSize(140, 140)
+        self.btn_deity_image.setCursor(Qt.PointingHandCursor)
+        self.btn_deity_image.setStyleSheet(
+            "border: 2px dashed rgba(130, 160, 210, 0.45); border-radius: 22px; font-weight: 600; font-size: 12px;"
+        )
+        self.btn_deity_image.clicked.connect(self._on_deity_image_clicked)
+        lbl_deity_hint = QLabel("Deity picture · top center · click to upload, change, or remove")
+        lbl_deity_hint.setObjectName("CardSub")
+        lbl_deity_hint.setAlignment(Qt.AlignCenter)
+        deity_wrap.addWidget(self.btn_deity_image, 0, Qt.AlignCenter)
+        deity_wrap.addWidget(lbl_deity_hint)
+        card_mantra.add_layout(deity_wrap)
+
+        lbl_name = QLabel("MANTRA / DEITY NAME")
+        lbl_name.setObjectName("CardSub")
+        lbl_name.setStyleSheet("font-size: 11px; font-weight: 700;")
+        self.edit_mantra_name = QLineEdit()
+        self.edit_mantra_name.setMaxLength(100)
+        self.edit_mantra_name.setPlaceholderText("e.g. Shri Narasimha mantra")
+        self.edit_mantra_name.textChanged.connect(self._on_mantra_name_changed)
+        card_mantra.add_widget(lbl_name)
+        card_mantra.add_widget(self.edit_mantra_name)
+
+        lbl_text = QLabel("MANTRA TEXT")
+        lbl_text.setObjectName("CardSub")
+        lbl_text.setStyleSheet("font-size: 11px; font-weight: 700;")
+        self.edit_mantra_text = QPlainTextEdit()
+        self.edit_mantra_text.setPlaceholderText("Enter or paste your mantra here...")
+        self.edit_mantra_text.setMinimumHeight(140)
+        self.edit_mantra_text.textChanged.connect(self._on_mantra_text_changed)
+        card_mantra.add_widget(lbl_text)
+        card_mantra.add_widget(self.edit_mantra_text)
+
+        top_split.addWidget(card_mantra, 1)
+
+        # ---- Right Card: Session Picker + Unified Counter Panel ----
+        card_counter = FluentCard(
+            "📿 Live Jaap & Mala Counter",
+            "Isolated sessions per mantra with unified Digital + Physical Bead counting."
+        )
+        card_counter.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+        sess_row = QHBoxLayout()
+        sess_row.setSpacing(8)
+        self.combo_session = QComboBox()
+        self.combo_session.setMinimumHeight(36)
+        self.combo_session.currentIndexChanged.connect(self._on_session_selected)
+        self.btn_new_session = QPushButton("＋ Session")
+        self.btn_new_session.setCursor(Qt.PointingHandCursor)
+        self.btn_new_session.clicked.connect(self._on_new_session)
+        sess_row.addWidget(self.combo_session, 1)
+        sess_row.addWidget(self.btn_new_session)
+        card_counter.add_layout(sess_row)
+
+        # Counter Panel Frame
+        counter_box = QFrame()
+        counter_box.setObjectName("NestedOptionsFrame")
+        cb_layout = QVBoxLayout(counter_box)
+        cb_layout.setContentsMargins(18, 16, 18, 16)
+        cb_layout.setSpacing(10)
+
+        lbl_tot_cap = QLabel("TOTAL JAAP IN THIS SESSION")
+        lbl_tot_cap.setObjectName("CardSub")
+        lbl_tot_cap.setAlignment(Qt.AlignCenter)
+        lbl_tot_cap.setStyleSheet("font-size: 11px; font-weight: 700; letter-spacing: 1px;")
+        cb_layout.addWidget(lbl_tot_cap)
+
+        self.lbl_count_display = QLabel("0")
+        self.lbl_count_display.setAlignment(Qt.AlignCenter)
+        self.lbl_count_display.setStyleSheet("font-size: 54px; font-weight: 800; padding: 2px 0;")
+        cb_layout.addWidget(self.lbl_count_display)
+
+        # Mala progress row & bar
+        self.mala_info_widget = QWidget()
+        mala_v = QVBoxLayout(self.mala_info_widget)
+        mala_v.setContentsMargins(0, 0, 0, 0)
+        mala_v.setSpacing(6)
+
+        mala_hdr = QHBoxLayout()
+        self.lbl_malas_done = QLabel("0 malas completed")
+        self.lbl_malas_done.setObjectName("CardSub")
+        self.lbl_mala_bead = QLabel("0 / 108 in current mala")
+        self.lbl_mala_bead.setObjectName("CardSub")
+        mala_hdr.addWidget(self.lbl_malas_done)
+        mala_hdr.addStretch()
+        mala_hdr.addWidget(self.lbl_mala_bead)
+        mala_v.addLayout(mala_hdr)
+
+        self.mala_progress = QProgressBar()
+        self.mala_progress.setRange(0, 108)
+        self.mala_progress.setValue(0)
+        self.mala_progress.setTextVisible(False)
+        self.mala_progress.setFixedHeight(8)
+        mala_v.addWidget(self.mala_progress)
+
+        self.lbl_breakdown = QLabel("")
+        self.lbl_breakdown.setAlignment(Qt.AlignCenter)
+        self.lbl_breakdown.setStyleSheet("font-size: 12px; font-weight: 600; color: #3AA0FF;")
+        self.lbl_breakdown.setVisible(False)
+        mala_v.addWidget(self.lbl_breakdown)
+
+        cb_layout.addWidget(self.mala_info_widget)
+
+        # Big +1 Count Button
+        self.btn_count = QPushButton("＋   COUNT JAAP   (+1)")
+        self.btn_count.setObjectName("PrimaryBtn")
+        self.btn_count.setMinimumHeight(64)
+        self.btn_count.setFocusPolicy(Qt.NoFocus)
+        self.btn_count.setCursor(Qt.PointingHandCursor)
+        self.btn_count.setStyleSheet("font-size: 17px; font-weight: 800; letter-spacing: 1px;")
+        self.btn_count.clicked.connect(self._on_count_clicked)
+        cb_layout.addWidget(self.btn_count)
+
+        # Physical Mala Button
+        self.btn_add_physical_mala = QPushButton("📿  ＋ Add Physical Mala (108 beads)")
+        self.btn_add_physical_mala.setMinimumHeight(44)
+        self.btn_add_physical_mala.setCursor(Qt.PointingHandCursor)
+        self.btn_add_physical_mala.setStyleSheet("font-weight: 700; font-size: 13px;")
+        self.btn_add_physical_mala.clicked.connect(self._on_add_physical_mala)
+        cb_layout.addWidget(self.btn_add_physical_mala)
+
+        # Undo + Reset Row
+        act_row = QHBoxLayout()
+        act_row.setSpacing(10)
+        self.btn_undo = QPushButton("↶ Undo")
+        self.btn_undo.setMinimumHeight(38)
+        self.btn_undo.setCursor(Qt.PointingHandCursor)
+        self.btn_undo.clicked.connect(self._on_undo_clicked)
+
+        self.btn_reset = QPushButton("Reset session")
+        self.btn_reset.setObjectName("DangerBtn")
+        self.btn_reset.setMinimumHeight(38)
+        self.btn_reset.setCursor(Qt.PointingHandCursor)
+        self.btn_reset.clicked.connect(self._on_reset_clicked)
+
+        act_row.addWidget(self.btn_undo, 1)
+        act_row.addWidget(self.btn_reset, 1)
+        cb_layout.addLayout(act_row)
+
+        # Toggles (Mala tracking & Desktop Sound Bell)
+        self.chk_mala_enabled = QCheckBox("Track malas (108 jaap per mala)")
+        self.chk_mala_enabled.toggled.connect(self._on_mala_toggled)
+        cb_layout.addWidget(self.chk_mala_enabled)
+
+        self.chk_sound_feedback = QCheckBox("Sound chime feedback on tap && mala completion (Space = +1)")
+        self.chk_sound_feedback.toggled.connect(self._on_sound_toggled)
+        cb_layout.addWidget(self.chk_sound_feedback)
+
+        # Dual Shortcut Mapper (Spacebar + any user-chosen Custom Key)
+        key_row_frame = QFrame()
+        key_row_frame.setObjectName("NestedOptionsFrame")
+        kr_layout = QHBoxLayout(key_row_frame)
+        kr_layout.setContentsMargins(10, 6, 10, 6)
+        kr_layout.setSpacing(8)
+
+        lbl_k = QLabel("⌨️ Custom +1 Key:")
+        lbl_k.setStyleSheet("font-weight: 600; font-size: 12px;")
+        kr_layout.addWidget(lbl_k)
+
+        self.lbl_custom_key = QLabel("Space only")
+        self.lbl_custom_key.setStyleSheet(f"font-weight: 700; font-size: 12px; color: {self._accent_hex};")
+        kr_layout.addWidget(self.lbl_custom_key, 1)
+
+        self.btn_map_key = QPushButton("🎯 Map Key")
+        self.btn_map_key.setFocusPolicy(Qt.NoFocus)
+        self.btn_map_key.setCursor(Qt.PointingHandCursor)
+        self.btn_map_key.setToolTip("Click then press any keyboard key to count +1 alongside Spacebar")
+        self.btn_map_key.clicked.connect(self._start_capture_custom_key)
+        kr_layout.addWidget(self.btn_map_key)
+
+        self.btn_clear_key = QPushButton("Reset")
+        self.btn_clear_key.setFocusPolicy(Qt.NoFocus)
+        self.btn_clear_key.setCursor(Qt.PointingHandCursor)
+        self.btn_clear_key.setToolTip("Reset back to Spacebar only")
+        self.btn_clear_key.clicked.connect(self._on_clear_custom_key)
+        kr_layout.addWidget(self.btn_clear_key)
+        cb_layout.addWidget(key_row_frame)
+
+        card_counter.add_widget(counter_box)
+        top_split.addWidget(card_counter, 1)
+        c_layout.addLayout(top_split)
+
+        # 3. Bottom Card: Practice Summary, Recent Top-2 History & JSON Backup
+        card_history = FluentCard(
+            "📜 Jaap History & Android-Compatible Backup",
+            "Showing the latest 2 entries for this mantra (full history & images preserved in SQLite & JSON backups)."
+        )
+        hdr_btns = QHBoxLayout()
+        hdr_btns.setSpacing(8)
+
+        # 3 Summary Chips
+        self.lbl_sum_mantras, chip_m = self._make_summary_chip("MANTRAS", "1")
+        self.lbl_sum_sessions, chip_s = self._make_summary_chip("SESSIONS", "1")
+        self.lbl_sum_totals, chip_t = self._make_summary_chip("CURRENT TOTALS", "0")
+        hdr_btns.addWidget(chip_m, 1)
+        hdr_btns.addWidget(chip_s, 1)
+        hdr_btns.addWidget(chip_t, 1)
+
+        backup_col = QVBoxLayout()
+        backup_col.setSpacing(6)
+        self.btn_import = QPushButton("📥 Import Backup (.json)")
+        self.btn_import.setCursor(Qt.PointingHandCursor)
+        self.btn_import.clicked.connect(self.import_backup)
+        self.btn_export = QPushButton("📤 Export Backup (.json)")
+        self.btn_export.setCursor(Qt.PointingHandCursor)
+        self.btn_export.clicked.connect(self.export_backup)
+        backup_col.addWidget(self.btn_import)
+        backup_col.addWidget(self.btn_export)
+        hdr_btns.addLayout(backup_col)
+        card_history.add_layout(hdr_btns)
+
+        self.history_rows_container = QVBoxLayout()
+        self.history_rows_container.setSpacing(6)
+        card_history.add_layout(self.history_rows_container)
+
+        c_layout.addWidget(card_history)
+        scroll.setWidget(content_widget)
+        root.addWidget(scroll, 1)
+
+    @staticmethod
+    def _make_summary_chip(title: str, init_val: str) -> tuple[QLabel, QFrame]:
+        chip = QFrame()
+        chip.setObjectName("TelemetryChip")
+        lay = QVBoxLayout(chip)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(2)
+        t_lbl = QLabel(title)
+        t_lbl.setObjectName("ChipTitle")
+        t_lbl.setAlignment(Qt.AlignCenter)
+        v_lbl = QLabel(init_val)
+        v_lbl.setObjectName("ChipValue")
+        v_lbl.setAlignment(Qt.AlignCenter)
+        lay.addWidget(t_lbl)
+        lay.addWidget(v_lbl)
+        return v_lbl, chip
+
+    def show_toast(self, message: str) -> None:
+        self.lbl_toast.setText(f"✨ {message}")
+        self.lbl_toast.setVisible(True)
+        self._toast_timer.start()
+
+    def _clear_status_toast(self) -> None:
+        self.lbl_toast.setVisible(False)
+
+    def schedule_save(self) -> None:
+        self._save_timer.start()
+
+    def save_now(self) -> None:
+        self._save_timer.stop()
+        save_state_to_db(self.db, self.state)
+
+    def _go_home(self) -> None:
+        self.save_now()
+        self.switch_home_requested.emit()
+
+    def reload_from_db(self) -> None:
+        self._save_timer.stop()
+        self._stop_capture_custom_key()
+        self.state = load_state_from_db(self.db)
+        self._refresh_all_ui()
+
+    def shutdown(self) -> None:
+        self._stop_capture_custom_key()
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.removeEventFilter(self)
+            except Exception:
+                pass
+        self.save_now()
+
+    def _refresh_shortcut_ui(self) -> None:
+        kc, kl = get_custom_shortcut(self.state)
+        if kc is not None and kl:
+            self.lbl_custom_key.setText(f"Space + {kl}")
+            self.btn_clear_key.setEnabled(True)
+            shortcut_desc = f"Space / {kl}"
+        else:
+            self.lbl_custom_key.setText("Space only (None mapped)")
+            self.btn_clear_key.setEnabled(False)
+            shortcut_desc = "Space"
+        self.chk_sound_feedback.setText(f"Sound chime feedback on tap && mala completion ({shortcut_desc} = +1)")
+        m = active_mantra(self.state)
+        done = compute_mala_progress(m)["completed_malas"]
+        self.lbl_sidebar_mala.setText(f"📿 {done} malas • {shortcut_desc} = +1")
+
+    def _refresh_all_ui(self) -> None:
+        self._is_loading_ui = True
+        try:
+            m = active_mantra(self.state)
+            # Populate mantra selector
+            self.combo_mantra.clear()
+            for item in self.state["mantras"]:
+                self.combo_mantra.addItem(item.get("name") or "Untitled mantra", item["id"])
+            m_idx = next((i for i, it in enumerate(self.state["mantras"]) if it["id"] == m["id"]), 0)
+            self.combo_mantra.setCurrentIndex(m_idx)
+
+            # Deity image
+            img_uri = m.get("image") or ""
+            pix = _pixmap_from_data_uri(img_uri, 136) if img_uri else None
+            if pix is not None:
+                self.btn_deity_image.setIcon(pix)
+                self.btn_deity_image.setIconSize(pix.size())
+                self.btn_deity_image.setText("")
+                self.btn_deity_image.setStyleSheet("border: 2px solid #3AA0FF; border-radius: 22px; padding: 0px;")
+            else:
+                self.btn_deity_image.setIcon(QPixmap())
+                self.btn_deity_image.setText("＋\nUpload Deity\nPicture")
+                self.btn_deity_image.setStyleSheet(
+                    "border: 2px dashed rgba(130, 160, 210, 0.45); border-radius: 22px; font-weight: 600; font-size: 12px;"
+                )
+
+            # Mantra Name & Text
+            if self.edit_mantra_name.text() != (m.get("name") or ""):
+                self.edit_mantra_name.setText(m.get("name") or "")
+            if self.edit_mantra_text.toPlainText() != (m.get("text") or ""):
+                self.edit_mantra_text.setPlainText(m.get("text") or "")
+
+            # Sessions combo
+            self.combo_session.clear()
+            for sess in m["sessions"]:
+                self.combo_session.addItem(sess.get("name") or "Untitled session", sess["id"])
+            s_idx = next((i for i, s in enumerate(m["sessions"]) if s["id"] == m.get("activeSessionId")), 0)
+            self.combo_session.setCurrentIndex(s_idx)
+
+            # Toggles & Mala size labels
+            mala_size = max(1, int(m.get("malaSize") or DEFAULT_MALA_SIZE))
+            self.chk_mala_enabled.setChecked(m.get("malaEnabled", True))
+            self.chk_mala_enabled.setText(f"Track malas ({mala_size} jaap per mala)")
+            self.btn_add_physical_mala.setText(f"📿  ＋ Add Physical Mala ({mala_size} beads)")
+            self.chk_sound_feedback.setChecked(m.get("vibrationEnabled", True))
+            self._refresh_shortcut_ui()
+
+            self._refresh_counter_and_history_dom()
+        finally:
+            self._is_loading_ui = False
+
+    def _refresh_counter_and_history_dom(self) -> None:
+        m = active_mantra(self.state)
+        prog = compute_mala_progress(m)
+
+        self.lbl_count_display.setText(f"{prog['count']:,}")
+        self.btn_undo.setEnabled(prog["count"] > 0)
+
+        self.mala_info_widget.setVisible(bool(prog["mala_enabled"]))
+        done = prog["completed_malas"]
+        self.lbl_malas_done.setText(f"{done} {'mala' if done == 1 else 'malas'} completed")
+        self.lbl_mala_bead.setText(f"{prog['current_in_mala']} / {prog['mala_size']} in current mala")
+        self.mala_progress.setRange(0, prog["mala_size"])
+        self.mala_progress.setValue(prog["current_in_mala"])
+        kc, kl = get_custom_shortcut(self.state)
+        shortcut_desc = f"Space / {kl}" if (kc is not None and kl) else "Space"
+        self.lbl_sidebar_mala.setText(f"📿 {done} malas • {shortcut_desc} = +1")
+
+        if prog["physical_count"] > 0:
+            pm = prog["physical_malas"]
+            self.lbl_breakdown.setText(
+                f"App: {prog['digital_count']:,}  ·  Physical: {prog['physical_count']:,} ({pm} {'mala' if pm == 1 else 'malas'})"
+            )
+            self.lbl_breakdown.setVisible(True)
+        else:
+            self.lbl_breakdown.setVisible(False)
+
+        # Summary chips
+        summary = compute_suite_summary(self.state)
+        self.lbl_sum_mantras.setText(str(summary["mantras"]))
+        self.lbl_sum_sessions.setText(str(summary["sessions"]))
+        self.lbl_sum_totals.setText(f"{summary['totals']:,}")
+
+        # History rows (latest 2 visible cleanly matching Android behavior)
+        while self.history_rows_container.count():
+            child = self.history_rows_container.takeAt(0)
+            w = child.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+        entries = (m.get("history") or [])[:2]
+        if not entries:
+            empty_lbl = QLabel("Your jaap activity will appear here.")
+            empty_lbl.setObjectName("CardSub")
+            empty_lbl.setAlignment(Qt.AlignCenter)
+            self.history_rows_container.addWidget(empty_lbl)
+        else:
+            for item in entries:
+                row_frame = QFrame()
+                row_frame.setObjectName("NestedOptionsFrame")
+                rl = QHBoxLayout(row_frame)
+                rl.setContentsMargins(12, 8, 12, 8)
+                rl.setSpacing(10)
+
+                dot = QLabel("●")
+                gold_dot = "#E0B065" if self._accent_hex == "#60CDFF" else "#9A6700"
+                dot_col = self._accent_hex if item.get("type") == "physical_mala" else gold_dot
+                dot.setStyleSheet(f"color: {dot_col}; font-size: 12px;")
+                rl.addWidget(dot)
+
+                copy_col = QVBoxLayout()
+                copy_col.setSpacing(1)
+                lbl_act = QLabel(format_history_label(item))
+                lbl_act.setStyleSheet("font-weight: 600; font-size: 12.5px;")
+                lbl_dt = QLabel(_format_display_dt(item.get("at", "")))
+                lbl_dt.setObjectName("CardSub")
+                lbl_dt.setStyleSheet("font-size: 11px;")
+                copy_col.addWidget(lbl_act)
+                copy_col.addWidget(lbl_dt)
+                rl.addLayout(copy_col, 1)
+
+                cnt_lbl = QLabel(f"{int(item.get('count') or 0):,}")
+                cnt_lbl.setStyleSheet(f"font-weight: 700; font-size: 13px; color: {self._accent_hex};")
+                rl.addWidget(cnt_lbl)
+                self.history_rows_container.addWidget(row_frame)
+
+    def _on_mantra_selected(self, idx: int) -> None:
+        if self._is_loading_ui or idx < 0:
+            return
+        mid = self.combo_mantra.itemData(idx)
+        if not mid:
+            return
+        switch_mantra(self.state, mid)
+        self.save_now()
+        self._refresh_all_ui()
+
+    def _on_new_mantra(self) -> None:
+        name, ok = QInputDialog.getText(
+            self,
+            "New Mantra",
+            "Give this mantra a name (you can type or paste the mantra text next):",
+        )
+        if not ok:
+            return
+        clean = name.strip()
+        if not clean:
+            self.show_toast("Please enter a mantra name.")
+            return
+        create_mantra(self.state, clean)
+        self.save_now()
+        self._refresh_all_ui()
+        self.show_toast("Mantra created")
+
+    def _on_mantra_name_changed(self, text: str) -> None:
+        if self._is_loading_ui:
+            return
+        m = active_mantra(self.state)
+        m["name"] = text
+        idx = self.combo_mantra.currentIndex()
+        if idx >= 0:
+            self.combo_mantra.setItemText(idx, text or "Untitled mantra")
+        self.schedule_save()
+
+    def _on_mantra_text_changed(self) -> None:
+        if self._is_loading_ui:
+            return
+        m = active_mantra(self.state)
+        m["text"] = self.edit_mantra_text.toPlainText()
+        self.schedule_save()
+
+    def _on_session_selected(self, idx: int) -> None:
+        if self._is_loading_ui or idx < 0:
+            return
+        sid = self.combo_session.itemData(idx)
+        if not sid:
+            return
+        m = active_mantra(self.state)
+        switch_session(m, sid)
+        self.save_now()
+        self._refresh_all_ui()
+
+    def _on_new_session(self) -> None:
+        name, ok = QInputDialog.getText(
+            self,
+            "New Jaap Session",
+            "Create a separate session for this mantra (its counter starts at zero):",
+        )
+        if not ok:
+            return
+        clean = name.strip()
+        if not clean:
+            self.show_toast("Please enter a session name.")
+            return
+        m = active_mantra(self.state)
+        create_session(m, clean)
+        self.save_now()
+        self._refresh_all_ui()
+        self.show_toast("Session created")
+
+    def _play_feedback(self, kind: str) -> None:
+        m = active_mantra(self.state)
+        if m.get("vibrationEnabled", True):
+            self.chime.play(kind)
+
+    def _on_count_clicked(self) -> None:
+        m = active_mantra(self.state)
+        new_count, mala_completed = increment_jaap(m)
+        self.schedule_save()
+        self._refresh_counter_and_history_dom()
+        if mala_completed:
+            self._play_feedback("mala_complete")
+            mala_size = max(1, int(m.get("malaSize") or DEFAULT_MALA_SIZE))
+            self.show_toast(f"Mala completed! {new_count // mala_size} mala(s) ({new_count:,} jaap)")
+        else:
+            self._play_feedback("count")
+
+    def _on_add_physical_mala(self) -> None:
+        m = active_mantra(self.state)
+        mala_size = max(1, int(m.get("malaSize") or DEFAULT_MALA_SIZE))
+        dlg = PhysicalMalaDialog(m.get("count", 0), mala_size=mala_size, parent=self)
+        win = self.window()
+        if win:
+            dlg.setStyleSheet(win.styleSheet())
+        if dlg.exec() == QDialog.Accepted:
+            added, _ = add_physical_malas(m, dlg.selected_malas)
+            self.save_now()
+            self._refresh_counter_and_history_dom()
+            self._play_feedback("success")
+            n = dlg.selected_malas
+            self.show_toast(f"Added {n} physical mala{'s' if n > 1 else ''} (+{added:,} jaap)!")
+
+    def _on_undo_clicked(self) -> None:
+        m = active_mantra(self.state)
+        ok, msg = undo_last_action(m)
+        if not ok:
+            return
+        self.save_now()
+        self._refresh_counter_and_history_dom()
+        self._play_feedback("undo")
+        self.show_toast(msg)
+
+    def _on_reset_clicked(self) -> None:
+        m = active_mantra(self.state)
+        ans = QMessageBox.question(
+            self,
+            "Reset Session",
+            "Reset this session count to zero?\nHistory entries will be preserved.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans != QMessageBox.Yes:
+            return
+        reset_active_session(m)
+        self.save_now()
+        self._refresh_counter_and_history_dom()
+        self.show_toast("Session reset")
+
+    def _on_mala_toggled(self, checked: bool) -> None:
+        if self._is_loading_ui:
+            return
+        m = active_mantra(self.state)
+        m["malaEnabled"] = bool(checked)
+        self.save_now()
+        self._refresh_counter_and_history_dom()
+
+    def _on_sound_toggled(self, checked: bool) -> None:
+        if self._is_loading_ui:
+            return
+        m = active_mantra(self.state)
+        m["vibrationEnabled"] = bool(checked)
+        self.save_now()
+        if checked:
+            self._play_feedback("count")
+            self.show_toast("Sound chime feedback enabled")
+        else:
+            self.show_toast("Sound chime feedback disabled")
+
+    def _on_deity_image_clicked(self) -> None:
+        m = active_mantra(self.state)
+        if m.get("image"):
+            box = QMessageBox(self)
+            box.setWindowTitle("Deity Picture")
+            box.setText("Change or remove the current deity picture?")
+            btn_change = box.addButton("Change Picture...", QMessageBox.AcceptRole)
+            btn_remove = box.addButton("Remove Picture", QMessageBox.DestructiveRole)
+            box.addButton("Cancel", QMessageBox.RejectRole)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked == btn_remove:
+                m["image"] = ""
+                record_event(m, "image")
+                self.save_now()
+                self._refresh_all_ui()
+                self.show_toast("Deity picture removed")
+                return
+            if clicked != btn_change:
+                return
+
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Deity Picture",
+            "",
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
+        )
+        if not path:
+            return
+        if os.path.getsize(path) > 10 * 1024 * 1024:
+            self.show_toast("Please choose an image under 10 MB.")
+            return
+        try:
+            m["image"] = _encode_deity_image_data_uri(path)
+            record_event(m, "image")
+            self.save_now()
+            self._refresh_all_ui()
+            self.show_toast("Deity picture saved")
+        except Exception as exc:
+            QMessageBox.warning(self, "Image Error", f"Could not load image:\n{exc}")
+
+    def _open_manage_options(self) -> None:
+        m = active_mantra(self.state)
+        s = active_session(m)
+        items = [
+            f"1 — Delete current mantra ({m.get('name', 'Untitled')})",
+            f"2 — Delete current session ({s.get('name', 'Session')})",
+            f"3 — Change beads per mala (currently {m.get('malaSize', DEFAULT_MALA_SIZE)})",
+        ]
+        choice, ok = QInputDialog.getItem(
+            self,
+            "Mantra Jaap Options",
+            "Choose an action:",
+            items,
+            0,
+            False,
+        )
+        if not ok or not choice:
+            return
+
+        if choice.startswith("1"):
+            if len(self.state["mantras"]) <= 1:
+                self.show_toast("Cannot delete the only mantra.")
+                return
+            ans = QMessageBox.question(
+                self,
+                "Delete Mantra",
+                f"Delete mantra \"{m.get('name')}\" and all its sessions?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ans == QMessageBox.Yes:
+                success, msg = delete_mantra(self.state, m["id"])
+                if success:
+                    self.save_now()
+                    self._refresh_all_ui()
+                self.show_toast(msg)
+        elif choice.startswith("2"):
+            if len(m["sessions"]) <= 1:
+                self.show_toast("Cannot delete the only session.")
+                return
+            ans = QMessageBox.question(
+                self,
+                "Delete Session",
+                f"Delete session \"{s.get('name')}\"?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ans == QMessageBox.Yes:
+                success, msg = delete_session(m, s["id"])
+                if success:
+                    self.save_now()
+                    self._refresh_all_ui()
+                self.show_toast(msg)
+        elif choice.startswith("3"):
+            new_sz, ok_sz = QInputDialog.getInt(
+                self,
+                "Mala Bead Size",
+                "Number of beads per mala:",
+                int(m.get("malaSize") or DEFAULT_MALA_SIZE),
+                1,
+                10000,
+                1,
+            )
+            if ok_sz:
+                m["malaSize"] = new_sz
+                self.save_now()
+                self._refresh_all_ui()
+                self.show_toast(f"Mala size set to {new_sz} beads")
+
+    def export_backup(self) -> None:
+        self.save_now()
+        date_str = datetime.date.today().isoformat()
+        default_name = f"MantraJaap_Backup_{date_str}.json"
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Mantra Jaap Backup (Android & Windows Compatible)",
+            default_name,
+            "JSON Backup (*.json)",
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(export_backup_json(self.state))
+            self.show_toast(f"Backup exported: {os.path.basename(path)}")
+        except Exception as exc:
+            QMessageBox.critical(self, "Export Error", f"Could not export backup:\n{exc}")
+
+    def import_backup(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Mantra Jaap Backup (.json)",
+            "",
+            "JSON Backup (*.json);;All Files (*.*)",
+        )
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:
+                imported = validate_and_import_backup(f.read())
+            ans = QMessageBox.question(
+                self,
+                "Restore Backup",
+                f"Restore {len(imported['mantras'])} mantra(s) from \"{os.path.basename(path)}\"?\n\n"
+                "This will replace your current Mantra Jaap data.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ans != QMessageBox.Yes:
+                return
+            kc, kl = get_custom_shortcut(self.state)
+            if kc and not imported.get("customKeyCode"):
+                set_custom_shortcut(imported, kc, kl)
+            self.state = imported
+            self.save_now()
+            self._refresh_all_ui()
+            self.show_toast("Backup restored successfully!")
+        except Exception as exc:
+            QMessageBox.warning(self, "Import Failed", str(exc))
+
+    def update_theme_ui(self, theme_name: str) -> None:
+        key = (theme_name or "dark").lower()
+        dark = is_dark_theme(key)
+        self._accent_hex = "#60CDFF" if dark else "#005A9E"
+
+        if hasattr(self, "combo_theme"):
+            sync_theme_selector(self.combo_theme, key)
+        if not dark:
+            self.btn_theme_toggle.setText("🌙 Dark Mode")
+        else:
+            self.btn_theme_toggle.setText("☀️ Light Mode")
+
+        if hasattr(self, "lbl_sidebar_mala"):
+            self.lbl_sidebar_mala.setStyleSheet(
+                f"color: {self._accent_hex}; font-size: 11px; padding: 4px 12px; font-weight: 600;"
+            )
+        if hasattr(self, "lbl_eyebrow"):
+            self.lbl_eyebrow.setStyleSheet(
+                f"font-size: 10px; letter-spacing: 1.5px; font-weight: 700; color: {self._accent_hex};"
+            )
+        if hasattr(self, "lbl_toast"):
+            self.lbl_toast.setStyleSheet(
+                f"font-size: 12px; font-weight: 600; color: {self._accent_hex}; padding: 6px 12px;"
+            )
+        if hasattr(self, "lbl_breakdown"):
+            self.lbl_breakdown.setStyleSheet(
+                f"font-size: 12px; font-weight: 600; color: {self._accent_hex};"
+            )
+        if hasattr(self, "lbl_custom_key"):
+            self.lbl_custom_key.setStyleSheet(
+                f"font-weight: 700; font-size: 12px; color: {self._accent_hex};"
+            )
+        if hasattr(self, "history_rows_container"):
+            self._refresh_all_ui()

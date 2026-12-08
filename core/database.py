@@ -152,9 +152,20 @@ class JobDatabase:
                 );
                 """)
 
+                conn.execute("""
+                CREATE TABLE IF NOT EXISTS spreadsheets (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    data_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """)
+
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_rounds_job_id ON rounds(job_id);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_time ON hardware_metrics(timestamp);")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_spreadsheets_updated ON spreadsheets(updated_at DESC);")
 
     def create_job(self, params: Dict[str, Any]) -> str:
         """Create a new video speedup/join job record."""
@@ -381,3 +392,235 @@ class JobDatabase:
             conn = self.get_connection()
             with conn:
                 conn.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);", (key, str(value)))
+
+    # ------------------------------------------------------------------
+    # Global Database Export, Inspection & Import (All 6 Apps Data)
+    # ------------------------------------------------------------------
+
+    _GLOBAL_TABLES = ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets")
+
+    def get_table_counts(self) -> Dict[str, int]:
+        """Return row counts for every application table in hyper_video.db."""
+        with self._lock:
+            conn = self.get_connection()
+            counts: Dict[str, int] = {}
+            for tbl in self._GLOBAL_TABLES:
+                try:
+                    row = conn.execute(f"SELECT COUNT(*) AS cnt FROM {tbl};").fetchone()
+                    counts[tbl] = int(row["cnt"]) if row else 0
+                except sqlite3.Error:
+                    counts[tbl] = 0
+            return counts
+
+    def export_global_db(self, dest_path: str) -> Dict[str, int]:
+        """Export a self-contained single-file SQLite snapshot of all 6 apps cleanly from WAL."""
+        dest_abs = os.path.abspath(dest_path)
+        if os.path.abspath(self.db_path) == dest_abs:
+            raise ValueError("Destination path must be different from the active database file.")
+        os.makedirs(os.path.dirname(dest_abs) or ".", exist_ok=True)
+        with self._lock:
+            conn = self.get_connection()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            if os.path.exists(dest_abs):
+                os.remove(dest_abs)
+            dest_conn = sqlite3.connect(dest_abs, timeout=30.0)
+            try:
+                conn.backup(dest_conn)
+                dest_conn.execute("PRAGMA journal_mode=DELETE;")
+                dest_conn.commit()
+            finally:
+                dest_conn.close()
+            return self.get_table_counts()
+
+    def export_global_json(self, dest_path: Optional[str] = None) -> str:
+        """Export all 6 apps' tables (jobs, rounds, app_settings, spreadsheets) to JSON."""
+        with self._lock:
+            conn = self.get_connection()
+            tables: Dict[str, List[Dict[str, Any]]] = {}
+            for tbl in ("jobs", "rounds", "app_settings", "spreadsheets"):
+                rows = conn.execute(f"SELECT * FROM {tbl};").fetchall()
+                tables[tbl] = [dict(r) for r in rows]
+            payload = json.dumps(
+                {
+                    "format": "hyper-set-tools-global-v1",
+                    "exportedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "tables": tables,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        if dest_path:
+            os.makedirs(os.path.dirname(os.path.abspath(dest_path)) or ".", exist_ok=True)
+            with open(dest_path, "w", encoding="utf-8") as f:
+                f.write(payload)
+        return payload
+
+    @classmethod
+    def inspect_global_backup(cls, src_path: str) -> Dict[str, Any]:
+        """Validate a .db or global .json file and summarize recoverable records."""
+        if not src_path or not os.path.isfile(src_path):
+            raise ValueError("Selected backup file does not exist.")
+
+        with open(src_path, "rb") as f:
+            header = f.read(16)
+
+        if header.startswith(b"SQLite format 3\x00"):
+            s_conn = sqlite3.connect(src_path, timeout=15.0)
+            s_conn.row_factory = sqlite3.Row
+            try:
+                cur = s_conn.execute("SELECT name FROM sqlite_master WHERE type='table';")
+                present = {r["name"] for r in cur.fetchall()}
+                known = present & set(cls._GLOBAL_TABLES)
+                if not known:
+                    raise ValueError(
+                        "This SQLite database does not contain any Hyper Set Tools tables "
+                        "(expected jobs, app_settings, or spreadsheets)."
+                    )
+                counts: Dict[str, int] = {}
+                for tbl in cls._GLOBAL_TABLES:
+                    if tbl in present:
+                        row = s_conn.execute(f"SELECT COUNT(*) AS cnt FROM {tbl};").fetchone()
+                        counts[tbl] = int(row["cnt"]) if row else 0
+                    else:
+                        counts[tbl] = 0
+                return {"format": "sqlite", "valid": True, "tables": sorted(known), "counts": counts}
+            except sqlite3.DatabaseError as exc:
+                raise ValueError(f"Unreadable SQLite database file: {exc}") from exc
+            finally:
+                s_conn.close()
+
+        # Fallback: inspect JSON global backup
+        try:
+            with open(src_path, "r", encoding="utf-8-sig") as f:
+                parsed = json.loads(f.read())
+        except Exception as exc:
+            raise ValueError("File is neither a valid SQLite (.db) database nor a valid Global JSON backup.") from exc
+
+        if not isinstance(parsed, dict) or parsed.get("format") != "hyper-set-tools-global-v1" or not isinstance(parsed.get("tables"), dict):
+            raise ValueError(
+                "JSON file is not a Hyper Set Tools Global Database Backup "
+                "(expected format 'hyper-set-tools-global-v1')."
+            )
+        tbls = parsed["tables"]
+        counts = {
+            t: len(tbls.get(t, [])) if isinstance(tbls.get(t), list) else 0
+            for t in ("jobs", "rounds", "app_settings", "spreadsheets")
+        }
+        return {"format": "json", "valid": True, "tables": list(counts.keys()), "counts": counts}
+
+    def import_global_database(
+        self,
+        src_path: str,
+        merge_mode: str = "replace",
+        create_safety_backup: bool = True,
+    ) -> Dict[str, Any]:
+        """Import a global .db or .json backup across all 6 apps safely inside one transaction.
+
+        Args:
+            src_path: Path to `.db`/`.sqlite`/`.json` global backup file.
+            merge_mode: `'replace'` (full restore) or `'merge'` (keep + update/add incoming rows).
+            create_safety_backup: Save a timestamped pre-import `.db` backup before mutating.
+        """
+        src_abs = os.path.abspath(src_path)
+        if os.path.abspath(self.db_path) == src_abs:
+            raise ValueError("Cannot import the currently active database file onto itself.")
+
+        info = self.inspect_global_backup(src_abs)
+        mode = (merge_mode or "replace").lower()
+        if mode not in ("replace", "merge"):
+            mode = "replace"
+
+        with self._lock:
+            safety_path = ""
+            if create_safety_backup:
+                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                stem, ext = os.path.splitext(self.db_path)
+                safety_path = f"{stem}.pre_import_{stamp}{ext or '.db'}"
+                self.export_global_db(safety_path)
+
+            src_tables: Dict[str, List[Dict[str, Any]]] = {}
+            if info["format"] == "sqlite":
+                s_conn = sqlite3.connect(src_abs, timeout=15.0)
+                s_conn.row_factory = sqlite3.Row
+                try:
+                    cur = s_conn.execute("SELECT name FROM sqlite_master WHERE type='table';")
+                    present = {r["name"] for r in cur.fetchall()}
+                    for tbl in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets"):
+                        if tbl in present:
+                            rows = s_conn.execute(f"SELECT * FROM {tbl};").fetchall()
+                            src_tables[tbl] = [dict(r) for r in rows]
+                finally:
+                    s_conn.close()
+            else:
+                with open(src_abs, "r", encoding="utf-8-sig") as f:
+                    parsed = json.loads(f.read())
+                src_tables = parsed.get("tables", {})
+
+            conn = self.get_connection()
+            dst_cols_by_tbl: Dict[str, List[str]] = {}
+            for tbl in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets"):
+                dst_cols_by_tbl[tbl] = [r["name"] for r in conn.execute(f"PRAGMA table_info({tbl});").fetchall()]
+
+            imported_counts: Dict[str, int] = {t: 0 for t in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets")}
+            with conn:
+                if mode == "replace":
+                    # Delete in FK-safe order
+                    for tbl in ("rounds", "jobs", "hardware_metrics", "app_settings", "spreadsheets"):
+                        conn.execute(f"DELETE FROM {tbl};")
+
+                # Preserve union of mantras when merging two Mantra Jaap states
+                merged_mantra_json: Optional[str] = None
+                if mode == "merge":
+                    cur_mj_row = conn.execute("SELECT value FROM app_settings WHERE key = 'mantra_jaap_state';").fetchone()
+                    inc_mj_val = next(
+                        (r.get("value") for r in src_tables.get("app_settings", []) if r.get("key") == "mantra_jaap_state"),
+                        None,
+                    )
+                    if cur_mj_row and inc_mj_val:
+                        try:
+                            cur_mj = json.loads(cur_mj_row["value"])
+                            inc_mj = json.loads(inc_mj_val)
+                            cur_by_id = {m["id"]: m for m in cur_mj.get("mantras", []) if isinstance(m, dict) and m.get("id")}
+                            for im in inc_mj.get("mantras", []):
+                                if isinstance(im, dict) and im.get("id"):
+                                    cur_by_id[im["id"]] = im
+                            cur_mj["mantras"] = list(cur_by_id.values())
+                            merged_mantra_json = json.dumps(cur_mj, ensure_ascii=False)
+                        except Exception:
+                            merged_mantra_json = None
+
+                # Copy rows column-intersection-safely (supports older schema versions cleanly)
+                for tbl in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets"):
+                    rows = src_tables.get(tbl, [])
+                    if not rows:
+                        continue
+                    valid_cols = set(dst_cols_by_tbl[tbl])
+                    for row in rows:
+                        if not isinstance(row, dict):
+                            continue
+                        if tbl == "app_settings" and row.get("key") == "mantra_jaap_state" and merged_mantra_json is not None:
+                            row = dict(row)
+                            row["value"] = merged_mantra_json
+                        # Skip orphan rounds if parent job not imported/present
+                        cols = [c for c in row.keys() if c in valid_cols]
+                        if not cols:
+                            continue
+                        placeholders = ", ".join(["?"] * len(cols))
+                        col_sql = ", ".join(cols)
+                        verb = "INSERT OR REPLACE"
+                        # Note: rounds autoincrement id may collide in merge mode if reusing IDs from another DB;
+                        # omit PK id on merge so (job_id, round_idx) unique conflict replaces cleanly
+                        if mode == "merge" and tbl in ("rounds", "hardware_metrics") and "id" in cols:
+                            cols = [c for c in cols if c != "id"]
+                            placeholders = ", ".join(["?"] * len(cols))
+                            col_sql = ", ".join(cols)
+                        try:
+                            conn.execute(
+                                f"{verb} INTO {tbl} ({col_sql}) VALUES ({placeholders});",
+                                [row[c] for c in cols],
+                            )
+                            imported_counts[tbl] += 1
+                        except sqlite3.IntegrityError:
+                            pass
+
+            return {"format": info["format"], "mode": mode, "counts": imported_counts, "safety_backup": safety_path}

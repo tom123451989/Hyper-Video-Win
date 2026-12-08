@@ -504,6 +504,9 @@ class MP4AutoWorkspace(QWidget):
         except Exception:
             pass
 
+    def reload_from_db(self) -> None:
+        self._load_saved_settings()
+
     def _save_settings(self) -> None:
         if not self.db:
             return

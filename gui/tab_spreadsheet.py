@@ -1,0 +1,2151 @@
+"""HyperSheets Grid — Full-Featured Fluent Spreadsheet Workspace for Hyper Set Tools.
+
+Features Google-Sheets-inspired rich grid editing with formulas, formatting, cell fills/text colors,
+borders, cell merging, copy/cut/paste (TSV + internal styled clipboard), multi-step Undo/Redo,
+sort/filter, find & replace, Auto-Sum functions, multiple sheets per workbook, SQLite WAL
+workbook library (create/open/save/rename/duplicate/delete), and .xlsx / .csv / .tsv / .json / HTML / PDF I/O.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import sys
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from PySide6.QtCore import Qt, Signal, QTimer, QRect, QSize, QEvent
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+    QShortcut,
+    QTextDocument,
+)
+from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpinBox,
+    QStyledItemDelegate,
+    QStyle,
+    QStyleOptionViewItem,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+    QWidgetAction,
+)
+
+from core.database import JobDatabase
+from core.spreadsheet_engine import (
+    CELL_STYLE_DEFAULTS,
+    DEFAULT_COLS,
+    DEFAULT_ROWS,
+    MAX_UNDO_STEPS,
+    active_sheet,
+    add_sheet,
+    clean_hex_color,
+    col_index_to_label,
+    compute_selection_stats,
+    create_sample_reference_workbook,
+    create_starter_workbook,
+    delete_col,
+    delete_row,
+    delete_sheet,
+    delete_workbook_from_db,
+    duplicate_sheet,
+    duplicate_workbook_in_db,
+    evaluate_sheet,
+    export_sheet_to_csv,
+    export_workbook_to_json,
+    export_workbook_to_xlsx,
+    find_matching_cells,
+    format_cell_ref,
+    format_display_value,
+    import_csv_to_workbook,
+    import_json_to_workbook,
+    import_xlsx_to_workbook,
+    insert_col,
+    insert_row,
+    list_workbooks_from_db,
+    load_workbook_from_db,
+    merge_range,
+    normalize_cell,
+    parse_cell_ref,
+    parse_range_ref,
+    parse_tsv_text,
+    range_to_tsv,
+    render_sheet_to_html,
+    rename_sheet,
+    save_workbook_to_db,
+    shift_formula_refs,
+    sort_sheet_rows,
+    unmerge_overlapping,
+)
+from gui.components import (
+    create_theme_selector,
+    get_current_theme,
+    sync_theme_selector,
+)
+from gui.theme import is_dark_theme
+
+
+ROLE_RAW = Qt.UserRole + 1
+ROLE_STYLE = Qt.UserRole + 2
+ROLE_NUMERIC = Qt.UserRole + 3
+ROLE_FREEZE = Qt.UserRole + 4
+
+PALETTE_COLORS: List[List[str]] = [
+    ["#000000", "#434343", "#666666", "#999999", "#CCCCCC", "#FFFFFF"],
+    ["#980000", "#CC0000", "#E06666", "#F4CCCC", "#EA9999", "#E69138"],
+    ["#B45F06", "#E69138", "#F9CB9C", "#FCE5CD", "#FFF2CC", "#F1C232"],
+    ["#38761D", "#6AA84F", "#93C47D", "#B6D7A8", "#D9EAD3", "#00B050"],
+    ["#1155CC", "#3C78D8", "#6D9EEB", "#A4C2F4", "#C9DAF8", "#00B0F0"],
+    ["#351C75", "#674EA7", "#8E7CC3", "#B4A7D6", "#EAD1DC", "#FF7F00"],
+]
+
+
+def _is_light_hex(hex_color: str) -> bool:
+    c = QColor(hex_color)
+    if not c.isValid():
+        return True
+    lum = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+    return lum >= 145
+
+
+class ColorGridMenu(QMenu):
+    """Popup swatch grid with preset colors, custom color picker, and reset option."""
+
+    color_picked = Signal(str)
+
+    def __init__(self, reset_label: str = "Reset / Default", parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+
+        grid = QGridLayout()
+        grid.setSpacing(4)
+        for r_idx, row_cols in enumerate(PALETTE_COLORS):
+            for c_idx, hx in enumerate(row_cols):
+                btn = QPushButton("")
+                btn.setFixedSize(22, 22)
+                btn.setToolTip(hx)
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {hx}; border: 1px solid #888888; border-radius: 3px; min-width: 22px; padding: 0px; }}"
+                    f"QPushButton:hover {{ border: 2px solid #0078D4; }}"
+                )
+                btn.clicked.connect(lambda _=False, col=hx: self._choose(col))
+                grid.addWidget(btn, r_idx, c_idx)
+        layout.addLayout(grid)
+
+        btn_custom = QPushButton("Custom Color...")
+        btn_custom.setCursor(Qt.PointingHandCursor)
+        btn_custom.clicked.connect(self._pick_custom)
+        layout.addWidget(btn_custom)
+
+        btn_reset = QPushButton(reset_label)
+        btn_reset.setCursor(Qt.PointingHandCursor)
+        btn_reset.clicked.connect(lambda: self._choose(""))
+        layout.addWidget(btn_reset)
+
+        act = QWidgetAction(self)
+        act.setDefaultWidget(container)
+        self.addAction(act)
+
+    def _choose(self, hx: str) -> None:
+        self.color_picked.emit(hx)
+        self.close()
+
+    def _pick_custom(self) -> None:
+        self.close()
+        col = QColorDialog.getColor(QColor("#FFF2CC"), self.parentWidget(), "Select Cell Color")
+        if col.isValid():
+            self.color_picked.emit(col.name().upper())
+
+
+class SpreadsheetDelegate(QStyledItemDelegate):
+    """Custom high-contrast cell renderer and formula-aware inline editor."""
+
+    rawEdited = Signal(int, int, str)
+
+    def __init__(self, table: QTableWidget):
+        super().__init__(table)
+        self.zoom = 100
+        self.show_gridlines = True
+        self.dark_theme = True
+        self.freeze_rows = 0
+        self.freeze_cols = 0
+
+    def createEditor(self, parent: QWidget, option: QStyleOptionViewItem, index) -> QLineEdit:
+        editor = QLineEdit(parent)
+        editor.setObjectName("SheetCellInlineEditor")
+        editor.setFrame(False)
+        return editor
+
+    def setEditorData(self, editor: QWidget, index) -> None:
+        if isinstance(editor, QLineEdit):
+            raw = index.data(ROLE_RAW)
+            text = str(raw) if raw is not None else str(index.data(Qt.DisplayRole) or "")
+            editor.setText(text)
+            editor.selectAll()
+
+    def setModelData(self, editor: QWidget, model, index) -> None:
+        if isinstance(editor, QLineEdit):
+            self.rawEdited.emit(index.row(), index.column(), editor.text())
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
+        painter.save()
+        rect: QRect = option.rect
+        style_dict: Dict[str, Any] = index.data(ROLE_STYLE) or {}
+        is_selected = bool(option.state & QStyle.State_Selected)
+
+        bg_hex = clean_hex_color(style_dict.get("bg"))
+        fg_hex = clean_hex_color(style_dict.get("fg"))
+
+        # 1. Background fill (theme default or explicit cell fill)
+        if bg_hex:
+            painter.fillRect(rect, QColor(bg_hex))
+        else:
+            base_bg = QColor("#1E2026" if self.dark_theme else "#FFFFFF")
+            painter.fillRect(rect, base_bg)
+
+        if is_selected:
+            sel_overlay = QColor(58, 160, 255, 72 if bg_hex else 58)
+            painter.fillRect(rect, sel_overlay)
+
+        # 2. Text & Font styling
+        text = str(index.data(Qt.DisplayRole) or "")
+        if text:
+            font = QFont(style_dict.get("fontFamily", "Segoe UI"))
+            pt = int(style_dict.get("fontSize") or 10)
+            scaled_pt = max(6, int(round(pt * (self.zoom / 100.0))))
+            font.setPointSize(scaled_pt)
+            font.setBold(bool(style_dict.get("bold", False)))
+            font.setItalic(bool(style_dict.get("italic", False)))
+            font.setUnderline(bool(style_dict.get("underline", False)))
+            font.setStrikeOut(bool(style_dict.get("strike", False)))
+            painter.setFont(font)
+
+            if fg_hex:
+                text_color = QColor(fg_hex)
+            elif bg_hex:
+                text_color = QColor("#111111" if _is_light_hex(bg_hex) else "#F5F5F5")
+            else:
+                text_color = QColor("#F0F2F5" if self.dark_theme else "#111111")
+            painter.setPen(text_color)
+
+            ha = style_dict.get("hAlign", "auto")
+            if ha == "center":
+                h_flag = Qt.AlignHCenter
+            elif ha == "right":
+                h_flag = Qt.AlignRight
+            elif ha == "left":
+                h_flag = Qt.AlignLeft
+            else:
+                h_flag = Qt.AlignRight if index.data(ROLE_NUMERIC) is not None else Qt.AlignLeft
+
+            va = style_dict.get("vAlign", "middle")
+            v_flag = Qt.AlignTop if va == "top" else (Qt.AlignBottom if va == "bottom" else Qt.AlignVCenter)
+
+            flags = h_flag | v_flag
+            if style_dict.get("wrap", False):
+                flags |= Qt.TextWordWrap
+            pad_rect = rect.adjusted(5, 2, -5, -2)
+            painter.drawText(pad_rect, flags, text)
+
+        # 3. Default Gridlines + Explicit Cell Borders
+        if self.show_gridlines:
+            grid_pen = QPen(QColor("#2F333D" if self.dark_theme else "#E1E4E8"), 1)
+            painter.setPen(grid_pen)
+            painter.drawLine(rect.topRight(), rect.bottomRight())
+            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+
+        bcol = QColor(clean_hex_color(style_dict.get("borderColor") or "#555555") or "#555555")
+        for side_key, p1, p2 in (
+            ("borderTop", rect.topLeft(), rect.topRight()),
+            ("borderBottom", rect.bottomLeft(), rect.bottomRight()),
+            ("borderLeft", rect.topLeft(), rect.bottomLeft()),
+            ("borderRight", rect.topRight(), rect.bottomRight()),
+        ):
+            st = style_dict.get(side_key)
+            if st:
+                width = 2 if st in ("medium", "thick") else 1
+                pen_style = Qt.DashLine if st == "dashed" else (Qt.DotLine if st == "dotted" else Qt.SolidLine)
+                painter.setPen(QPen(bcol, width, pen_style))
+                painter.drawLine(p1, p2)
+
+        # 4. Freeze divider line visual cue
+        if self.freeze_rows > 0 and index.row() == self.freeze_rows - 1:
+            painter.setPen(QPen(QColor("#0078D4" if not self.dark_theme else "#56B6FF"), 2))
+            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+        if self.freeze_cols > 0 and index.column() == self.freeze_cols - 1:
+            painter.setPen(QPen(QColor("#0078D4" if not self.dark_theme else "#56B6FF"), 2))
+            painter.drawLine(rect.topRight(), rect.bottomRight())
+
+        if is_selected and option.widget and option.widget.currentRow() == index.row() and option.widget.currentColumn() == index.column():
+            painter.setPen(QPen(QColor("#0067B8" if not self.dark_theme else "#60CDFF"), 2))
+            painter.drawRect(rect.adjusted(1, 1, -1, -1))
+
+        painter.restore()
+
+
+class SpreadsheetTableWidget(QTableWidget):
+    """Spreadsheet grid widget supporting direct typing, clipboard, Fill Down/Right & context menu."""
+
+    copyRequested = Signal()
+    cutRequested = Signal()
+    pasteRequested = Signal()
+    deleteRequested = Signal()
+    fillDownRequested = Signal()
+    fillRightRequested = Signal()
+    contextActionRequested = Signal(str)
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        mods = event.modifiers()
+
+        if mods & Qt.ControlModifier:
+            if key == Qt.Key_C:
+                self.copyRequested.emit()
+                event.accept()
+                return
+            if key == Qt.Key_X:
+                self.cutRequested.emit()
+                event.accept()
+                return
+            if key == Qt.Key_V:
+                self.pasteRequested.emit()
+                event.accept()
+                return
+            if key == Qt.Key_D:
+                self.fillDownRequested.emit()
+                event.accept()
+                return
+            if key == Qt.Key_R:
+                self.fillRightRequested.emit()
+                event.accept()
+                return
+
+        if key in (Qt.Key_Delete, Qt.Key_Backspace) and self.state() != QAbstractItemView.EditingState:
+            if key == Qt.Key_Backspace and len(self.selectedRanges()) <= 1:
+                # Start editing blank on single cell if Backspace pressed, or clear multi-selection
+                rngs = self.selectedRanges()
+                if rngs and rngs[0].rowCount() == 1 and rngs[0].columnCount() == 1:
+                    r, c = self.currentRow(), self.currentColumn()
+                    item = self.item(r, c)
+                    if item:
+                        item.setData(ROLE_RAW, "")
+                    self.editItem(self.item(r, c))
+                    event.accept()
+                    return
+            self.deleteRequested.emit()
+            event.accept()
+            return
+
+        if key in (Qt.Key_Return, Qt.Key_Enter) and self.state() != QAbstractItemView.EditingState:
+            r, c = self.currentRow(), self.currentColumn()
+            self.setCurrentCell(min(self.rowCount() - 1, max(0, r + 1)), max(0, c))
+            event.accept()
+            return
+
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:
+        menu = QMenu(self)
+        actions = [
+            ("✂ Cut\tCtrl+X", "cut"),
+            ("📋 Copy\tCtrl+C", "copy"),
+            ("📌 Paste\tCtrl+V", "paste"),
+            ("📄 Paste Values Only", "paste_values"),
+            ("---", ""),
+            ("➕ Insert Row Above", "insert_row_above"),
+            ("➕ Insert Row Below", "insert_row_below"),
+            ("🗑 Delete Selected Row(s)", "delete_row"),
+            ("➕ Insert Column Left", "insert_col_left"),
+            ("➕ Insert Column Right", "insert_col_right"),
+            ("🗑 Delete Selected Column(s)", "delete_col"),
+            ("---", ""),
+            ("⊟ Merge / Unmerge Cells", "merge_toggle"),
+            ("↔ Auto-Fit Column Width", "autofit_col"),
+            ("🧊 Freeze Up To Current Cell", "freeze_here"),
+            ("🔓 Unfreeze All", "unfreeze"),
+            ("---", ""),
+            ("🧹 Clear Cell Values", "clear_values"),
+            ("🎨 Clear Cell Formatting", "clear_format"),
+        ]
+        for label, key in actions:
+            if label == "---":
+                menu.addSeparator()
+            else:
+                act = menu.addAction(label)
+                act.triggered.connect(lambda _=False, k=key: self.contextActionRequested.emit(k))
+        menu.exec(event.globalPos())
+
+
+class SpreadsheetWorkspace(QWidget):
+    """Complete Desktop Spreadsheet Workspace with SQLite WAL workbook storage."""
+
+    switch_home_requested = Signal()
+    theme_toggle_requested = Signal()
+    theme_selected = Signal(str)
+    about_requested = Signal()
+
+    def __init__(self, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.db = db
+        self.workbook: Dict[str, Any] = load_workbook_from_db(self.db)
+        self.evaluated: Dict[str, Dict[str, Any]] = {}
+        self.undo_stack: List[Dict[str, Any]] = []
+        self.redo_stack: List[Dict[str, Any]] = []
+        self._internal_clip_tsv: str = ""
+        self._internal_clip_cells: Optional[Dict[str, Any]] = None
+        self._is_loading_ui = False
+        self._find_hits: List[Tuple[int, int]] = []
+        self._find_cursor = -1
+
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(200)
+        self._save_timer.timeout.connect(self.save_now)
+
+        self._build_ui()
+        self.update_theme_ui(get_current_theme())
+        self._reload_workbook_selector()
+        self._render_sheet_to_grid()
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # 1. Left Sidebar (unified Hyper Set Tools pattern)
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(232)
+        s_layout = QVBoxLayout(sidebar)
+        s_layout.setContentsMargins(8, 12, 8, 12)
+        s_layout.setSpacing(6)
+
+        self.btn_home = QPushButton("🏠  Switch App / Home")
+        self.btn_home.setObjectName("HomeSwitchBtn")
+        self.btn_home.setCursor(Qt.PointingHandCursor)
+        self.btn_home.clicked.connect(self._go_home)
+        s_layout.addWidget(self.btn_home)
+
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(10, 4, 10, 2)
+        brand_row.setSpacing(8)
+        icon_path = self._resolve_icon()
+        if os.path.exists(icon_path):
+            lbl_icon = QLabel()
+            lbl_icon.setPixmap(QPixmap(icon_path).scaled(28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            brand_row.addWidget(lbl_icon)
+        lbl_brand = QLabel("HyperSheets Grid")
+        lbl_brand.setObjectName("SidebarTitle")
+        brand_row.addWidget(lbl_brand, 1)
+        s_layout.addLayout(brand_row)
+
+        lbl_sub = QLabel("Spreadsheet & Formula Studio")
+        lbl_sub.setObjectName("SidebarSub")
+        s_layout.addWidget(lbl_sub)
+
+        lbl_wb_sec = QLabel("SAVED WORKBOOKS (SQLite DB)")
+        lbl_wb_sec.setObjectName("CardSub")
+        lbl_wb_sec.setStyleSheet("font-size: 10px; font-weight: 700; padding: 6px 10px 0px 10px;")
+        s_layout.addWidget(lbl_wb_sec)
+
+        self.combo_workbooks = QComboBox()
+        self.combo_workbooks.currentIndexChanged.connect(self._on_workbook_selected)
+        s_layout.addWidget(self.combo_workbooks)
+
+        wb_btn_row = QHBoxLayout()
+        wb_btn_row.setSpacing(4)
+        self.btn_new_wb = QPushButton("＋ New")
+        self.btn_new_wb.setCursor(Qt.PointingHandCursor)
+        self.btn_new_wb.clicked.connect(self._on_new_workbook)
+        self.btn_dup_wb = QPushButton("Dup")
+        self.btn_dup_wb.setCursor(Qt.PointingHandCursor)
+        self.btn_dup_wb.clicked.connect(self._on_duplicate_workbook)
+        self.btn_del_wb = QPushButton("Del")
+        self.btn_del_wb.setObjectName("DangerBtn")
+        self.btn_del_wb.setCursor(Qt.PointingHandCursor)
+        self.btn_del_wb.clicked.connect(self._on_delete_workbook)
+        wb_btn_row.addWidget(self.btn_new_wb, 1)
+        wb_btn_row.addWidget(self.btn_dup_wb, 1)
+        wb_btn_row.addWidget(self.btn_del_wb, 1)
+        s_layout.addLayout(wb_btn_row)
+
+        self.btn_save_db = QPushButton("💾  Save to DB (Ctrl+S)")
+        self.btn_save_db.setObjectName("NavBtn")
+        self.btn_save_db.setCursor(Qt.PointingHandCursor)
+        self.btn_save_db.clicked.connect(self.save_now)
+        s_layout.addWidget(self.btn_save_db)
+
+        self.btn_open_file = QPushButton("📂  Open .xlsx / .csv / .json")
+        self.btn_open_file.setObjectName("NavBtn")
+        self.btn_open_file.setCursor(Qt.PointingHandCursor)
+        self.btn_open_file.clicked.connect(self.open_external_file)
+        s_layout.addWidget(self.btn_open_file)
+
+        self.btn_export_file = QPushButton("📤  Save As / Export...")
+        self.btn_export_file.setObjectName("NavBtn")
+        self.btn_export_file.setCursor(Qt.PointingHandCursor)
+        self.btn_export_file.clicked.connect(self.save_as_external_file)
+        s_layout.addWidget(self.btn_export_file)
+
+        self.btn_sample_template = QPushButton("📋  Load Sample Sheet")
+        self.btn_sample_template.setObjectName("NavBtn")
+        self.btn_sample_template.setToolTip("Create a sample grouped table with merges, colors & live formulas")
+        self.btn_sample_template.setCursor(Qt.PointingHandCursor)
+        self.btn_sample_template.clicked.connect(self._on_load_sample_template)
+        s_layout.addWidget(self.btn_sample_template)
+
+        s_layout.addStretch()
+
+        self.lbl_sidebar_stats = QLabel("Count: 0 • Sum: 0")
+        self.lbl_sidebar_stats.setStyleSheet("color: #60CDFF; font-size: 11px; padding: 4px 10px; font-weight: 600;")
+        self.lbl_sidebar_stats.setWordWrap(True)
+        s_layout.addWidget(self.lbl_sidebar_stats)
+
+        self.btn_about = QPushButton("ℹ️ About & Docs")
+        self.btn_about.setCursor(Qt.PointingHandCursor)
+        self.btn_about.clicked.connect(self.about_requested.emit)
+        s_layout.addWidget(self.btn_about)
+
+        self.combo_theme = create_theme_selector(self.theme_selected.emit)
+        s_layout.addWidget(self.combo_theme)
+
+        self.btn_theme_toggle = QPushButton("🌙 Dark Mode")
+        self.btn_theme_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
+        s_layout.addWidget(self.btn_theme_toggle)
+
+        lbl_ver = QLabel("v2.3 • Hyper Set Tools • By Chotu TPP")
+        lbl_ver.setObjectName("SidebarVersion")
+        lbl_ver.setAlignment(Qt.AlignCenter)
+        s_layout.addWidget(lbl_ver)
+
+        root.addWidget(sidebar)
+
+        # 2. Main Spreadsheet Workspace
+        main_panel = QWidget()
+        main_panel.setObjectName("SheetMainPanel")
+        m_layout = QVBoxLayout(main_panel)
+        m_layout.setContentsMargins(10, 8, 10, 6)
+        m_layout.setSpacing(6)
+
+        # Row A: Header + Menus (File, Edit, View, Insert, Format, Data)
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(6)
+
+        self.edit_wb_name = QLineEdit()
+        self.edit_wb_name.setPlaceholderText("Workbook name...")
+        self.edit_wb_name.setMaximumWidth(250)
+        self.edit_wb_name.setStyleSheet("font-weight: 700; font-size: 13px;")
+        self.edit_wb_name.editingFinished.connect(self._on_workbook_name_edited)
+        top_bar.addWidget(self.edit_wb_name)
+
+        self._add_menu_button(top_bar, "File", self._build_file_menu)
+        self._add_menu_button(top_bar, "Edit", self._build_edit_menu)
+        self._add_menu_button(top_bar, "View", self._build_view_menu)
+        self._add_menu_button(top_bar, "Insert", self._build_insert_menu)
+        self._add_menu_button(top_bar, "Format", self._build_format_menu)
+        self._add_menu_button(top_bar, "Data", self._build_data_menu)
+
+        top_bar.addStretch()
+        self.lbl_save_status = QLabel("Saved in DB")
+        self.lbl_save_status.setObjectName("CardSub")
+        self.lbl_save_status.setStyleSheet("font-size: 11px; font-weight: 600;")
+        top_bar.addWidget(self.lbl_save_status)
+
+        m_layout.addLayout(top_bar)
+
+        # Row B: Rich Formatting & Spreadsheet Toolbar
+        tb_frame = QFrame()
+        tb_frame.setObjectName("NestedOptionsFrame")
+        tb_v = QVBoxLayout(tb_frame)
+        tb_v.setContentsMargins(6, 5, 6, 5)
+        tb_v.setSpacing(4)
+
+        tb_r1 = QHBoxLayout()
+        tb_r1.setSpacing(4)
+
+        self.btn_undo = self._tb_btn("↶", "Undo (Ctrl+Z)", self.undo)
+        self.btn_redo = self._tb_btn("↷", "Redo (Ctrl+Y)", self.redo)
+        self.btn_cut = self._tb_btn("✂", "Cut (Ctrl+X)", self.cut_selection)
+        self.btn_copy = self._tb_btn("📋", "Copy (Ctrl+C)", self.copy_selection)
+        self.btn_paste = self._tb_btn("📌", "Paste (Ctrl+V)", self.paste_at_cursor)
+        self.btn_print = self._tb_btn("🖨", "Print / Export PDF", self.print_or_pdf)
+
+        self.combo_zoom = QComboBox()
+        for zp in (75, 90, 100, 115, 125, 150, 175):
+            self.combo_zoom.addItem(f"{zp}%", zp)
+        self.combo_zoom.setCurrentIndex(2)
+        self.combo_zoom.setFixedWidth(72)
+        self.combo_zoom.currentIndexChanged.connect(self._on_zoom_changed)
+
+        self.btn_curr = self._tb_btn("₹", "Format Currency (₹)", lambda: self._apply_number_format("currency_inr"))
+        self.btn_pct = self._tb_btn("%", "Format Percent (%)", lambda: self._apply_number_format("percent"))
+        self.btn_dec_less = self._tb_btn(".0←", "Decrease Decimals", lambda: self._step_decimals(-1))
+        self.btn_dec_more = self._tb_btn(".00→", "Increase Decimals", lambda: self._step_decimals(+1))
+
+        self.combo_num_fmt = QComboBox()
+        for label, key in (
+            ("Auto", "auto"),
+            ("Plain Text", "text"),
+            ("Number (1,234.56)", "number"),
+            ("Integer", "integer"),
+            ("Currency ₹", "currency_inr"),
+            ("Currency $", "currency_usd"),
+            ("Percent %", "percent"),
+        ):
+            self.combo_num_fmt.addItem(label, key)
+        self.combo_num_fmt.setFixedWidth(120)
+        self.combo_num_fmt.activated.connect(self._on_num_fmt_selected)
+
+        self.combo_font = QComboBox()
+        for fname in ("Segoe UI", "Arial", "Calibri", "Consolas", "Times New Roman", "Verdana"):
+            self.combo_font.addItem(fname, fname)
+        self.combo_font.setFixedWidth(108)
+        self.combo_font.activated.connect(self._on_font_family_selected)
+
+        self.btn_font_down = self._tb_btn("−", "Decrease Font Size", lambda: self._step_font_size(-1))
+        self.spin_font_size = QSpinBox()
+        self.spin_font_size.setRange(6, 48)
+        self.spin_font_size.setValue(10)
+        self.spin_font_size.setFixedWidth(44)
+        self.spin_font_size.setAlignment(Qt.AlignCenter)
+        self.spin_font_size.setStyleSheet(
+            "QSpinBox { padding: 2px 4px; font-weight: 700; font-size: 12px; } "
+            "QSpinBox::up-button, QSpinBox::down-button { width: 0px; border: none; }"
+        )
+        self.spin_font_size.valueChanged.connect(self._on_font_size_changed)
+        self.btn_font_up = self._tb_btn("+", "Increase Font Size", lambda: self._step_font_size(+1))
+
+        for w in (
+            self.btn_undo, self.btn_redo, self.btn_cut, self.btn_copy, self.btn_paste, self.btn_print,
+            self.combo_zoom, self.btn_curr, self.btn_pct, self.btn_dec_less, self.btn_dec_more,
+            self.combo_num_fmt, self.combo_font, self.btn_font_down, self.spin_font_size, self.btn_font_up,
+        ):
+            tb_r1.addWidget(w)
+        tb_r1.addStretch()
+        tb_v.addLayout(tb_r1)
+
+        # Second toolbar row: Text formatting, Colors, Borders, Merge, Alignment, Sort, Filter, Auto-Sum
+        tb_r2 = QHBoxLayout()
+        tb_r2.setSpacing(4)
+
+        self.btn_bold = self._tb_btn("B", "Bold (Ctrl+B)", lambda: self._toggle_cell_flag("bold"), checkable=True, bold=True)
+        self.btn_italic = self._tb_btn("I", "Italic (Ctrl+I)", lambda: self._toggle_cell_flag("italic"), checkable=True, italic=True)
+        self.btn_underline = self._tb_btn("U", "Underline (Ctrl+U)", lambda: self._toggle_cell_flag("underline"), checkable=True, underline=True)
+        self.btn_strike = self._tb_btn("S", "Strikethrough", lambda: self._toggle_cell_flag("strike"), checkable=True, strike=True)
+
+        self.btn_fg_color = QToolButton()
+        self.btn_fg_color.setText("A▾")
+        self.btn_fg_color.setToolTip("Text Color")
+        self.btn_fg_color.setPopupMode(QToolButton.InstantPopup)
+        self.fg_menu = ColorGridMenu("Reset Default Text Color", self)
+        self.fg_menu.color_picked.connect(self._apply_fg_color)
+        self.btn_fg_color.setMenu(self.fg_menu)
+
+        self.btn_bg_color = QToolButton()
+        self.btn_bg_color.setText("🪣▾")
+        self.btn_bg_color.setToolTip("Fill / Background Color")
+        self.btn_bg_color.setPopupMode(QToolButton.InstantPopup)
+        self.bg_menu = ColorGridMenu("Reset / Clear Fill", self)
+        self.bg_menu.color_picked.connect(self._apply_bg_color)
+        self.btn_bg_color.setMenu(self.bg_menu)
+
+        self.btn_borders = QToolButton()
+        self.btn_borders.setText("⊞ Borders▾")
+        self.btn_borders.setToolTip("Cell Borders")
+        self.btn_borders.setPopupMode(QToolButton.InstantPopup)
+        self.btn_borders.setMenu(self._build_borders_menu())
+
+        self.btn_merge = self._tb_btn("⊟ Merge", "Merge or Unmerge Selected Range", self.toggle_merge_selection)
+
+        self.btn_align_l = self._tb_btn("⫷", "Align Left", lambda: self._apply_h_align("left"))
+        self.btn_align_c = self._tb_btn("⫸", "Align Center", lambda: self._apply_h_align("center"))
+        self.btn_align_r = self._tb_btn("⫹", "Align Right", lambda: self._apply_h_align("right"))
+        self.btn_valign = QToolButton()
+        self.btn_valign.setText("⇕▾")
+        self.btn_valign.setToolTip("Vertical Alignment (Top / Middle / Bottom)")
+        self.btn_valign.setPopupMode(QToolButton.InstantPopup)
+        vm = QMenu(self)
+        vm.addAction("Top", lambda: self._apply_v_align("top"))
+        vm.addAction("Middle", lambda: self._apply_v_align("middle"))
+        vm.addAction("Bottom", lambda: self._apply_v_align("bottom"))
+        self.btn_valign.setMenu(vm)
+
+        self.btn_wrap = self._tb_btn("↩ Wrap", "Wrap Text in Cell", lambda: self._toggle_cell_flag("wrap"), checkable=True)
+        self.btn_sort_asc = self._tb_btn("A↓Z", "Sort Selected Range A -> Z", lambda: self._sort_selection(True))
+        self.btn_sort_desc = self._tb_btn("Z↓A", "Sort Selected Range Z -> A", lambda: self._sort_selection(False))
+        self.btn_find = self._tb_btn("🔍 Find", "Find & Replace (Ctrl+F)", self._toggle_find_bar)
+        self.btn_filter = self._tb_btn("⧖ Filter", "Filter Rows", self._toggle_filter_bar)
+
+        self.btn_autosum = QToolButton()
+        self.btn_autosum.setText("Σ Functions▾")
+        self.btn_autosum.setToolTip("Insert Formula (=SUM, =AVERAGE, =COUNT, =MIN, =MAX, =IF)")
+        self.btn_autosum.setPopupMode(QToolButton.InstantPopup)
+        self.btn_autosum.setMenu(self._build_functions_menu())
+
+        for w in (
+            self.btn_bold, self.btn_italic, self.btn_underline, self.btn_strike,
+            self.btn_fg_color, self.btn_bg_color, self.btn_borders, self.btn_merge,
+            self.btn_align_l, self.btn_align_c, self.btn_align_r, self.btn_valign,
+            self.btn_wrap, self.btn_sort_asc, self.btn_sort_desc,
+            self.btn_find, self.btn_filter, self.btn_autosum,
+        ):
+            tb_r2.addWidget(w)
+        tb_r2.addStretch()
+        tb_v.addLayout(tb_r2)
+
+        m_layout.addWidget(tb_frame)
+
+        # Row C: Name Box + Formula Bar (fx)
+        fx_row = QHBoxLayout()
+        fx_row.setSpacing(6)
+        self.edit_name_box = QLineEdit("A1")
+        self.edit_name_box.setFixedWidth(92)
+        self.edit_name_box.setAlignment(Qt.AlignCenter)
+        self.edit_name_box.setToolTip("Active Cell / Range Address (Type e.g. B5 or A1:C10 & press Enter)")
+        self.edit_name_box.setStyleSheet("font-weight: 700;")
+        self.edit_name_box.returnPressed.connect(self._on_name_box_jump)
+        fx_row.addWidget(self.edit_name_box)
+
+        lbl_fx = QLabel("fx")
+        lbl_fx.setStyleSheet("font-style: italic; font-weight: 800; font-size: 13px; padding: 0px 4px;")
+        fx_row.addWidget(lbl_fx)
+
+        self.edit_formula = QLineEdit()
+        self.edit_formula.setPlaceholderText("Enter value or formula (e.g. =SUM(C3:C10), =AVERAGE(B2:B8), =IF(A1>10,\"High\",\"Low\"))")
+        self.edit_formula.returnPressed.connect(self._on_formula_bar_commit)
+        fx_row.addWidget(self.edit_formula, 1)
+
+        m_layout.addLayout(fx_row)
+
+        # Collapsible Find & Replace Bar
+        self.find_bar = QFrame()
+        self.find_bar.setObjectName("NestedOptionsFrame")
+        self.find_bar.setVisible(False)
+        fb_l = QHBoxLayout(self.find_bar)
+        fb_l.setContentsMargins(8, 4, 8, 4)
+        fb_l.setSpacing(6)
+        self.edit_find_q = QLineEdit()
+        self.edit_find_q.setPlaceholderText("Find text...")
+        self.edit_find_q.returnPressed.connect(lambda: self._run_find(forward=True))
+        self.edit_replace_q = QLineEdit()
+        self.edit_replace_q.setPlaceholderText("Replace with...")
+        self.chk_find_case = QCheckBox("Case")
+        btn_find_prev = QPushButton("↑ Prev")
+        btn_find_prev.clicked.connect(lambda: self._run_find(forward=False))
+        btn_find_next = QPushButton("↓ Next")
+        btn_find_next.clicked.connect(lambda: self._run_find(forward=True))
+        btn_rep_one = QPushButton("Replace")
+        btn_rep_one.clicked.connect(self._replace_current)
+        btn_rep_all = QPushButton("Replace All")
+        btn_rep_all.clicked.connect(self._replace_all)
+        self.lbl_find_status = QLabel("")
+        self.lbl_find_status.setObjectName("CardSub")
+        btn_close_find = QPushButton("✕")
+        btn_close_find.setFixedWidth(28)
+        btn_close_find.clicked.connect(lambda: self.find_bar.setVisible(False))
+        for w in (
+            QLabel("Find:"), self.edit_find_q, QLabel("Replace:"), self.edit_replace_q,
+            self.chk_find_case, btn_find_prev, btn_find_next, btn_rep_one, btn_rep_all,
+            self.lbl_find_status, btn_close_find,
+        ):
+            fb_l.addWidget(w)
+        m_layout.addWidget(self.find_bar)
+
+        # Collapsible Row Filter Bar
+        self.filter_bar = QFrame()
+        self.filter_bar.setObjectName("NestedOptionsFrame")
+        self.filter_bar.setVisible(False)
+        fl_l = QHBoxLayout(self.filter_bar)
+        fl_l.setContentsMargins(8, 4, 8, 4)
+        fl_l.setSpacing(6)
+        self.combo_filter_col = QComboBox()
+        self.edit_filter_q = QLineEdit()
+        self.edit_filter_q.setPlaceholderText("Show rows matching text...")
+        self.edit_filter_q.returnPressed.connect(self._apply_row_filter)
+        self.spin_filter_header = QSpinBox()
+        self.spin_filter_header.setRange(0, 20)
+        self.spin_filter_header.setValue(1)
+        self.spin_filter_header.setPrefix("Keep top rows: ")
+        btn_apply_flt = QPushButton("Apply Filter")
+        btn_apply_flt.setObjectName("PrimaryBtn")
+        btn_apply_flt.clicked.connect(self._apply_row_filter)
+        btn_clr_flt = QPushButton("Clear Filter")
+        btn_clr_flt.clicked.connect(self._clear_row_filter)
+        btn_close_flt = QPushButton("✕")
+        btn_close_flt.setFixedWidth(28)
+        btn_close_flt.clicked.connect(lambda: self.filter_bar.setVisible(False))
+        for w in (
+            QLabel("Filter Column:"), self.combo_filter_col, self.edit_filter_q,
+            self.spin_filter_header, btn_apply_flt, btn_clr_flt, btn_close_flt,
+        ):
+            fl_l.addWidget(w)
+        fl_l.addStretch()
+        m_layout.addWidget(self.filter_bar)
+
+        # Row D: Core Spreadsheet Grid
+        self.table = SpreadsheetTableWidget()
+        self.table.setObjectName("SpreadsheetGrid")
+        self.table.setSelectionMode(QAbstractItemView.ContiguousSelection)
+        self.table.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed
+        )
+        self.table.setWordWrap(True)
+        self.table.horizontalHeader().setDefaultSectionSize(110)
+        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.table.verticalHeader().setFixedWidth(44)
+        self.table.horizontalHeader().setSectionsMovable(False)
+
+        self.delegate = SpreadsheetDelegate(self.table)
+        self.delegate.rawEdited.connect(self._on_cell_edited)
+        self.table.setItemDelegate(self.delegate)
+
+        self.table.currentCellChanged.connect(self._on_current_cell_changed)
+        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        self.table.horizontalHeader().sectionResized.connect(self._on_col_resized)
+        self.table.verticalHeader().sectionResized.connect(self._on_row_resized)
+
+        self.table.copyRequested.connect(self.copy_selection)
+        self.table.cutRequested.connect(self.cut_selection)
+        self.table.pasteRequested.connect(self.paste_at_cursor)
+        self.table.deleteRequested.connect(self._clear_selected_values)
+        self.table.fillDownRequested.connect(self.fill_down_selection)
+        self.table.fillRightRequested.connect(self.fill_right_selection)
+        self.table.contextActionRequested.connect(self._handle_context_action)
+
+        m_layout.addWidget(self.table, 1)
+
+        # Row E: Sheet Tabs + Live Status Footer
+        bottom_bar = QHBoxLayout()
+        bottom_bar.setSpacing(6)
+
+        self.btn_add_sheet = QPushButton("＋")
+        self.btn_add_sheet.setFixedSize(32, 26)
+        self.btn_add_sheet.setStyleSheet("padding: 1px 4px; font-size: 14px; font-weight: 700;")
+        self.btn_add_sheet.setToolTip("Add New Sheet")
+        self.btn_add_sheet.setCursor(Qt.PointingHandCursor)
+        self.btn_add_sheet.clicked.connect(self._on_add_sheet)
+        bottom_bar.addWidget(self.btn_add_sheet)
+
+        self.sheet_tabs_scroll = QScrollArea()
+        self.sheet_tabs_scroll.setObjectName("SheetTabsScroll")
+        self.sheet_tabs_scroll.setWidgetResizable(True)
+        self.sheet_tabs_scroll.setFixedHeight(32)
+        self.sheet_tabs_scroll.setFrameShape(QFrame.NoFrame)
+        self.sheet_tabs_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.sheet_tabs_scroll.viewport().setObjectName("SheetTabsHost")
+        self.sheet_tabs_scroll.setStyleSheet(
+            "QScrollArea#SheetTabsScroll { background: transparent; border: none; } "
+            "QWidget#SheetTabsHost { background: transparent; }"
+        )
+        tabs_host = QWidget()
+        tabs_host.setObjectName("SheetTabsHost")
+        self.sheet_tabs_layout = QHBoxLayout(tabs_host)
+        self.sheet_tabs_layout.setContentsMargins(0, 0, 0, 0)
+        self.sheet_tabs_layout.setSpacing(4)
+        self.sheet_tabs_layout.addStretch()
+        self.sheet_tabs_scroll.setWidget(tabs_host)
+        bottom_bar.addWidget(self.sheet_tabs_scroll, 1)
+
+        self.lbl_selection_summary = QLabel("Ready • 100R × 26C")
+        self.lbl_selection_summary.setObjectName("CardSub")
+        self.lbl_selection_summary.setStyleSheet("font-size: 11px; font-weight: 600;")
+        bottom_bar.addWidget(self.lbl_selection_summary)
+
+        m_layout.addLayout(bottom_bar)
+        root.addWidget(main_panel, 1)
+
+        # Shortcuts scoped cleanly to SpreadsheetWorkspace
+        for seq, slot in (
+            ("Ctrl+Z", self.undo),
+            ("Ctrl+Y", self.redo),
+            ("Ctrl+Shift+Z", self.redo),
+            ("Ctrl+S", self.save_now),
+            ("Ctrl+B", lambda: self._toggle_cell_flag("bold")),
+            ("Ctrl+I", lambda: self._toggle_cell_flag("italic")),
+            ("Ctrl+U", lambda: self._toggle_cell_flag("underline")),
+            ("Ctrl+F", self._toggle_find_bar),
+            ("Ctrl+H", self._toggle_find_bar),
+        ):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.WidgetWithChildrenShortcut)
+            sc.activated.connect(slot)
+
+    # ------------------------------------------------------------------
+    # Toolbar & Menu Builders
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _resolve_icon() -> str:
+        if hasattr(sys, "_MEIPASS"):
+            return os.path.join(sys._MEIPASS, "resources", "icon.png")
+        return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resources", "icon.png")
+
+    def _tb_btn(
+        self,
+        text: str,
+        tip: str,
+        slot: Callable,
+        checkable: bool = False,
+        bold: bool = False,
+        italic: bool = False,
+        underline: bool = False,
+        strike: bool = False,
+    ) -> QPushButton:
+        b = QPushButton(text)
+        b.setToolTip(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setCheckable(checkable)
+        b.setMinimumHeight(26)
+        b.setStyleSheet("padding: 2px 6px; font-size: 12.5px; min-width: 22px;")
+        f = b.font()
+        f.setBold(bold)
+        f.setItalic(italic)
+        f.setUnderline(underline)
+        f.setStrikeOut(strike)
+        b.setFont(f)
+        b.clicked.connect(slot)
+        return b
+
+    def _add_menu_button(self, layout: QHBoxLayout, label: str, builder: Callable[[], QMenu]) -> None:
+        btn = QToolButton()
+        btn.setText(f"{label} ▾")
+        btn.setPopupMode(QToolButton.InstantPopup)
+        btn.setMenu(builder())
+        btn.setCursor(Qt.PointingHandCursor)
+        layout.addWidget(btn)
+
+    def _build_file_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction("📄 New Blank Spreadsheet", self._on_new_workbook)
+        m.addAction("📋 New Grouped Directory Sample", self._on_load_sample_template)
+        m.addAction("📑 Duplicate Current Workbook", self._on_duplicate_workbook)
+        m.addSeparator()
+        m.addAction("📂 Open File (.xlsx / .csv / .tsv / .json)...", self.open_external_file)
+        m.addAction("💾 Save Workbook to DB (Ctrl+S)", self.save_now)
+        m.addAction("📤 Save As / Export...", self.save_as_external_file)
+        m.addSeparator()
+        m.addAction("🖨 Print / Save PDF...", self.print_or_pdf)
+        return m
+
+    def _build_edit_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction("↶ Undo\tCtrl+Z", self.undo)
+        m.addAction("↷ Redo\tCtrl+Y", self.redo)
+        m.addSeparator()
+        m.addAction("✂ Cut\tCtrl+X", self.cut_selection)
+        m.addAction("📋 Copy\tCtrl+C", self.copy_selection)
+        m.addAction("📌 Paste\tCtrl+V", self.paste_at_cursor)
+        m.addAction("📄 Paste Values Only", lambda: self.paste_at_cursor(values_only=True))
+        m.addSeparator()
+        m.addAction("⬇ Fill Down\tCtrl+D", self.fill_down_selection)
+        m.addAction("➡ Fill Right\tCtrl+R", self.fill_right_selection)
+        m.addSeparator()
+        m.addAction("🔍 Find & Replace\tCtrl+F", self._toggle_find_bar)
+        m.addAction("🧹 Clear Values\tDel", self._clear_selected_values)
+        m.addAction("🎨 Clear Formatting", self._clear_selected_formatting)
+        return m
+
+    def _build_view_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction("▦ Toggle Gridlines", self._toggle_gridlines)
+        m.addSeparator()
+        m.addAction("🧊 Freeze Top Row (Row 1)", lambda: self._set_freeze(1, 0))
+        m.addAction("🧊 Freeze Up To Current Cell", self._freeze_at_current)
+        m.addAction("🔓 Unfreeze All Panes", lambda: self._set_freeze(0, 0))
+        m.addSeparator()
+        m.addAction("➕ Append 50 More Rows", self._append_rows)
+        m.addAction("➕ Append 10 More Columns", self._append_cols)
+        return m
+
+    def _build_insert_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction("➕ Insert Row Above", lambda: self._insert_row_rel(0))
+        m.addAction("➕ Insert Row Below", lambda: self._insert_row_rel(1))
+        m.addAction("🗑 Delete Selected Row(s)", self._delete_selected_rows)
+        m.addSeparator()
+        m.addAction("➕ Insert Column Left", lambda: self._insert_col_rel(0))
+        m.addAction("➕ Insert Column Right", lambda: self._insert_col_rel(1))
+        m.addAction("🗑 Delete Selected Column(s)", self._delete_selected_cols)
+        m.addSeparator()
+        m.addAction("📄 Add New Sheet", self._on_add_sheet)
+        return m
+
+    def _build_format_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction("⊟ Merge / Unmerge Cells", self.toggle_merge_selection)
+        m.addAction("↔ Auto-Fit Selected Columns", self._autofit_selected_columns)
+        m.addSeparator()
+        m.addAction("Auto Format", lambda: self._apply_number_format("auto"))
+        m.addAction("Plain Text", lambda: self._apply_number_format("text"))
+        m.addAction("Number (1,234.56)", lambda: self._apply_number_format("number"))
+        m.addAction("Integer (1,235)", lambda: self._apply_number_format("integer"))
+        m.addAction("Currency (₹)", lambda: self._apply_number_format("currency_inr"))
+        m.addAction("Currency ($)", lambda: self._apply_number_format("currency_usd"))
+        m.addAction("Percent (%)", lambda: self._apply_number_format("percent"))
+        m.addSeparator()
+        m.addAction("🎨 Clear Cell Formatting", self._clear_selected_formatting)
+        return m
+
+    def _build_data_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction("A↓Z Sort Selected Range Ascending", lambda: self._sort_selection(True))
+        m.addAction("Z↓A Sort Selected Range Descending", lambda: self._sort_selection(False))
+        m.addSeparator()
+        m.addAction("⧖ Toggle Filter Bar", self._toggle_filter_bar)
+        m.addAction("🧼 Trim Whitespace in Selection", self._trim_selection)
+        m.addAction("🧹 Clear Filter", self._clear_row_filter)
+        return m
+
+    def _build_borders_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction("▦ All Borders", lambda: self._apply_borders("all", "thin"))
+        m.addAction("⬜ Outer Box Border", lambda: self._apply_borders("outer", "thin"))
+        m.addAction("⬛ Thick Outer Box Border", lambda: self._apply_borders("outer", "medium"))
+        m.addAction("▔ Top Border", lambda: self._apply_borders("top", "thin"))
+        m.addAction("▁ Bottom Border", lambda: self._apply_borders("bottom", "thin"))
+        m.addAction("▏ Left Border", lambda: self._apply_borders("left", "thin"))
+        m.addAction("▕ Right Border", lambda: self._apply_borders("right", "thin"))
+        m.addSeparator()
+        m.addAction("🚫 Clear Borders", lambda: self._apply_borders("clear", ""))
+        m.addAction("🎨 Choose Border Color...", self._pick_border_color)
+        return m
+
+    def _build_functions_menu(self) -> QMenu:
+        m = QMenu(self)
+        for fn in ("SUM", "AVERAGE", "COUNT", "COUNTA", "MIN", "MAX", "MEDIAN"):
+            m.addAction(f"={fn}(...)", lambda _=False, f=fn: self._insert_quick_function(f))
+        m.addSeparator()
+        m.addAction("=IF(A1>0, \"Yes\", \"No\")", lambda: self._insert_template_formula('=IF(A1>0, "Yes", "No")'))
+        m.addAction("=CONCAT(A1, \" \", B1)", lambda: self._insert_template_formula('=CONCAT(A1, " ", B1)'))
+        m.addAction("=TODAY()", lambda: self._insert_template_formula("=TODAY()"))
+        return m
+
+    # ------------------------------------------------------------------
+    # Undo / Redo & Grid Rendering
+    # ------------------------------------------------------------------
+
+    def _push_undo(self) -> None:
+        self.undo_stack.append(copy.deepcopy(self.workbook))
+        if len(self.undo_stack) > MAX_UNDO_STEPS:
+            self.undo_stack.pop(0)
+        self.redo_stack.clear()
+
+    def undo(self) -> None:
+        if not self.undo_stack:
+            return
+        self.redo_stack.append(copy.deepcopy(self.workbook))
+        self.workbook = self.undo_stack.pop()
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def redo(self) -> None:
+        if not self.redo_stack:
+            return
+        self.undo_stack.append(copy.deepcopy(self.workbook))
+        self.workbook = self.redo_stack.pop()
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _selected_box(self) -> Tuple[int, int, int, int]:
+        rngs = self.table.selectedRanges()
+        if rngs:
+            r0 = rngs[0]
+            return r0.topRow(), r0.leftColumn(), r0.bottomRow(), r0.rightColumn()
+        r = max(0, self.table.currentRow())
+        c = max(0, self.table.currentColumn())
+        return r, c, r, c
+
+    def _selected_refs(self) -> List[str]:
+        top, left, bottom, right = self._selected_box()
+        return [format_cell_ref(r, c) for r in range(top, bottom + 1) for c in range(left, right + 1)]
+
+    def _render_sheet_to_grid(self, preserve_cursor: bool = True) -> None:
+        sh = active_sheet(self.workbook)
+        cur_r = max(0, self.table.currentRow()) if preserve_cursor else 0
+        cur_c = max(0, self.table.currentColumn()) if preserve_cursor else 0
+        saved_ranges = (
+            [(sr.topRow(), sr.leftColumn(), sr.bottomRow(), sr.rightColumn()) for sr in self.table.selectedRanges()]
+            if preserve_cursor
+            else []
+        )
+
+        self.evaluated = evaluate_sheet(self.workbook, sh["id"])
+        rc = max(10, int(sh.get("rowCount") or DEFAULT_ROWS))
+        cc = max(5, int(sh.get("colCount") or DEFAULT_COLS))
+
+        self._is_loading_ui = True
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.edit_wb_name.setText(self.workbook.get("name", "Untitled Spreadsheet"))
+            self.delegate.zoom = int(sh.get("zoom") or 100)
+            self.delegate.show_gridlines = sh.get("showGridlines") is not False
+            self.delegate.freeze_rows = int(sh.get("freezeRows") or 0)
+            self.delegate.freeze_cols = int(sh.get("freezeCols") or 0)
+
+            z_idx = self.combo_zoom.findData(self.delegate.zoom)
+            if z_idx >= 0:
+                self.combo_zoom.setCurrentIndex(z_idx)
+
+            self.table.clearSpans()
+            self.table.setRowCount(rc)
+            self.table.setColumnCount(cc)
+            self.table.setHorizontalHeaderLabels([col_index_to_label(c) for c in range(cc)])
+            self.table.setVerticalHeaderLabels([str(r + 1) for r in range(rc)])
+
+            cells = sh.get("cells", {})
+            # Populate all items cleanly so AnyKeyPressed / styling never hits None item
+            for r in range(rc):
+                for c in range(cc):
+                    ref = format_cell_ref(r, c)
+                    cdata = cells.get(ref, {})
+                    ev = self.evaluated.get(ref, {})
+                    disp = ev.get("display", str(cdata.get("raw") or ""))
+                    item = self.table.item(r, c)
+                    if item is None:
+                        item = QTableWidgetItem()
+                        self.table.setItem(r, c, item)
+                    item.setData(Qt.DisplayRole, disp)
+                    item.setData(ROLE_RAW, str(cdata.get("raw") or ""))
+                    item.setData(ROLE_STYLE, cdata)
+                    item.setData(ROLE_NUMERIC, ev.get("numeric"))
+                    if ev.get("error"):
+                        item.setToolTip(f"Formula error: {ev['error']}")
+                    else:
+                        raw = str(cdata.get("raw") or "")
+                        item.setToolTip(raw if raw.startswith("=") else "")
+
+            for r0, c0, rs, cs in sh.get("merges", []):
+                if r0 + rs <= rc and c0 + cs <= cc and (rs > 1 or cs > 1):
+                    self.table.setSpan(r0, c0, rs, cs)
+
+            default_w = max(60, int(round(110 * (self.delegate.zoom / 100.0))))
+            default_h = max(20, int(round(24 * (self.delegate.zoom / 100.0))))
+            for c in range(cc):
+                w = int((sh.get("colWidths") or {}).get(str(c), default_w))
+                self.table.setColumnWidth(c, w)
+            for r in range(rc):
+                h = int((sh.get("rowHeights") or {}).get(str(r), default_h))
+                self.table.setRowHeight(r, h)
+
+            self.table.setCurrentCell(min(cur_r, rc - 1), min(cur_c, cc - 1))
+            if saved_ranges:
+                from PySide6.QtWidgets import QTableWidgetSelectionRange
+                self.table.clearSelection()
+                for t0, l0, b0, r0 in saved_ranges:
+                    t1, b1 = min(t0, rc - 1), min(b0, rc - 1)
+                    l1, r1 = min(l0, cc - 1), min(r0, cc - 1)
+                    if t1 <= b1 and l1 <= r1:
+                        self.table.setRangeSelected(QTableWidgetSelectionRange(t1, l1, b1, r1), True)
+            self._rebuild_sheet_tabs()
+            self._refresh_filter_columns(cc)
+        finally:
+            self.table.setUpdatesEnabled(True)
+            self._is_loading_ui = False
+
+        self._sync_inspector_and_stats()
+
+    def _rebuild_sheet_tabs(self) -> None:
+        while self.sheet_tabs_layout.count() > 1:
+            child = self.sheet_tabs_layout.takeAt(0)
+            w = child.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+        active_sid = active_sheet(self.workbook)["id"]
+        for sh in self.workbook["sheets"]:
+            sid = sh["id"]
+            btn = QPushButton(sh["name"])
+            btn.setCheckable(True)
+            btn.setChecked(sid == active_sid)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setObjectName("PrimaryBtn" if sid == active_sid else "")
+            btn.setStyleSheet("padding: 3px 12px; font-size: 12px; font-weight: 600;")
+            btn.clicked.connect(lambda _=False, target=sid: self._switch_sheet(target))
+            btn.setContextMenuPolicy(Qt.CustomContextMenu)
+            btn.customContextMenuRequested.connect(
+                lambda pos, b=btn, target=sid: self._show_sheet_tab_menu(b.mapToGlobal(pos), target)
+            )
+            self.sheet_tabs_layout.insertWidget(self.sheet_tabs_layout.count() - 1, btn)
+
+    def _refresh_filter_columns(self, cc: int) -> None:
+        cur = self.combo_filter_col.currentIndex()
+        self.combo_filter_col.clear()
+        self.combo_filter_col.addItem("All Columns", -1)
+        for c in range(cc):
+            self.combo_filter_col.addItem(f"Column {col_index_to_label(c)}", c)
+        if 0 <= cur < self.combo_filter_col.count():
+            self.combo_filter_col.setCurrentIndex(cur)
+
+    # ------------------------------------------------------------------
+    # Cell Edits, Formula Bar & Live Status
+    # ------------------------------------------------------------------
+
+    def _on_cell_edited(self, row: int, col: int, new_raw: str) -> None:
+        if self._is_loading_ui:
+            return
+        sh = active_sheet(self.workbook)
+        ref = format_cell_ref(row, col)
+        old_raw = str((sh.get("cells", {}).get(ref, {}) or {}).get("raw") or "")
+        if new_raw == old_raw:
+            return
+
+        self._push_undo()
+        cell = dict(sh.get("cells", {}).get(ref, {}))
+        if new_raw == "":
+            cell.pop("raw", None)
+        else:
+            cell["raw"] = new_raw
+        nc = normalize_cell(cell)
+        if nc:
+            sh.setdefault("cells", {})[ref] = nc
+        else:
+            sh.get("cells", {}).pop(ref, None)
+
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _on_current_cell_changed(self, cur_r: int, cur_c: int, prev_r: int, prev_c: int) -> None:
+        if self._is_loading_ui:
+            return
+        self._sync_inspector_and_stats()
+
+    def _on_selection_changed(self) -> None:
+        if self._is_loading_ui:
+            return
+        self._sync_inspector_and_stats()
+
+    def _sync_inspector_and_stats(self) -> None:
+        sh = active_sheet(self.workbook)
+        r = max(0, self.table.currentRow())
+        c = max(0, self.table.currentColumn())
+        top, left, bottom, right = self._selected_box()
+        if top == bottom and left == right:
+            self.edit_name_box.setText(format_cell_ref(r, c))
+        else:
+            self.edit_name_box.setText(f"{format_cell_ref(top, left)}:{format_cell_ref(bottom, right)}")
+
+        cur_ref = format_cell_ref(r, c)
+        cdata = sh.get("cells", {}).get(cur_ref, {})
+        self.edit_formula.setText(str(cdata.get("raw") or ""))
+
+        self._is_loading_ui = True
+        try:
+            self.btn_bold.setChecked(bool(cdata.get("bold", False)))
+            self.btn_italic.setChecked(bool(cdata.get("italic", False)))
+            self.btn_underline.setChecked(bool(cdata.get("underline", False)))
+            self.btn_strike.setChecked(bool(cdata.get("strike", False)))
+            self.btn_wrap.setChecked(bool(cdata.get("wrap", False)))
+
+            ff = cdata.get("fontFamily", "Segoe UI")
+            fi = self.combo_font.findData(ff)
+            if fi >= 0:
+                self.combo_font.setCurrentIndex(fi)
+            self.spin_font_size.setValue(int(cdata.get("fontSize") or 10))
+
+            nf = cdata.get("numFmt", "auto")
+            ni = self.combo_num_fmt.findData(nf)
+            if ni >= 0:
+                self.combo_num_fmt.setCurrentIndex(ni)
+        finally:
+            self._is_loading_ui = False
+
+        stats = compute_selection_stats(self.evaluated, self._selected_refs())
+        rc, cc = int(sh.get("rowCount") or DEFAULT_ROWS), int(sh.get("colCount") or DEFAULT_COLS)
+        fr, fc = int(sh.get("freezeRows") or 0), int(sh.get("freezeCols") or 0)
+        if stats["numericCount"] > 0:
+            summary_txt = (
+                f"Count: {stats['nonEmptyCount']}  •  Sum: {stats['sum']:g}  •  "
+                f"Avg: {stats['avg']:.4g}  •  Min: {stats['min']:g}  •  Max: {stats['max']:g}"
+            )
+            self.lbl_sidebar_stats.setText(f"Count: {stats['nonEmptyCount']} • Sum: {stats['sum']:g}\nAvg: {stats['avg']:.4g}")
+        else:
+            summary_txt = f"Selected: {stats['selectedCells']}  •  Non-empty: {stats['nonEmptyCount']}"
+            self.lbl_sidebar_stats.setText(f"Selected: {stats['selectedCells']} • Active: {cur_ref}")
+        freeze_tag = f"  •  Frozen: {fr}R/{fc}C" if (fr or fc) else ""
+        self.lbl_selection_summary.setText(f"{summary_txt}  |  {rc}R × {cc}C{freeze_tag}")
+
+    def _on_formula_bar_commit(self) -> None:
+        r, c = max(0, self.table.currentRow()), max(0, self.table.currentColumn())
+        self._on_cell_edited(r, c, self.edit_formula.text())
+        self.table.setFocus()
+
+    def _on_name_box_jump(self) -> None:
+        rng = parse_range_ref(self.edit_name_box.text())
+        if not rng:
+            self._sync_inspector_and_stats()
+            return
+        t, l, b, r = rng
+        sh = active_sheet(self.workbook)
+        t = min(t, sh["rowCount"] - 1)
+        b = min(b, sh["rowCount"] - 1)
+        l = min(l, sh["colCount"] - 1)
+        r = min(r, sh["colCount"] - 1)
+        self.table.clearSelection()
+        self.table.setCurrentCell(t, l)
+        if b > t or r > l:
+            from PySide6.QtWidgets import QTableWidgetSelectionRange
+            self.table.setRangeSelected(QTableWidgetSelectionRange(t, l, b, r), True)
+        self.table.setFocus()
+
+    # ------------------------------------------------------------------
+    # Style & Formatting Actions
+    # ------------------------------------------------------------------
+
+    def _update_selected_cells_style(self, updater: Callable[[Dict[str, Any], int, int], None]) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        self._push_undo()
+        cells = sh.setdefault("cells", {})
+        for r in range(top, bottom + 1):
+            for c in range(left, right + 1):
+                ref = format_cell_ref(r, c)
+                cur = dict(cells.get(ref, {}))
+                updater(cur, r, c)
+                nc = normalize_cell(cur)
+                if nc:
+                    cells[ref] = nc
+                else:
+                    cells.pop(ref, None)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _toggle_cell_flag(self, flag_name: str) -> None:
+        sh = active_sheet(self.workbook)
+        r, c = max(0, self.table.currentRow()), max(0, self.table.currentColumn())
+        cur_val = bool(sh.get("cells", {}).get(format_cell_ref(r, c), {}).get(flag_name, False))
+        new_val = not cur_val
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.__setitem__(flag_name, new_val))
+
+    def _on_font_family_selected(self) -> None:
+        if self._is_loading_ui:
+            return
+        fname = self.combo_font.currentData() or "Segoe UI"
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.__setitem__("fontFamily", fname))
+
+    def _on_font_size_changed(self, val: int) -> None:
+        if self._is_loading_ui:
+            return
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.__setitem__("fontSize", int(val)))
+
+    def _step_font_size(self, delta: int) -> None:
+        self.spin_font_size.setValue(max(6, min(48, self.spin_font_size.value() + delta)))
+
+    def _apply_fg_color(self, hx: str) -> None:
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.__setitem__("fg", clean_hex_color(hx)))
+
+    def _apply_bg_color(self, hx: str) -> None:
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.__setitem__("bg", clean_hex_color(hx)))
+
+    def _apply_h_align(self, align: str) -> None:
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.__setitem__("hAlign", align))
+
+    def _apply_v_align(self, align: str) -> None:
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.__setitem__("vAlign", align))
+
+    def _on_num_fmt_selected(self) -> None:
+        if self._is_loading_ui:
+            return
+        fmt = self.combo_num_fmt.currentData() or "auto"
+        self._apply_number_format(fmt)
+
+    def _apply_number_format(self, fmt: str) -> None:
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.__setitem__("numFmt", fmt))
+
+    def _step_decimals(self, delta: int) -> None:
+        sh = active_sheet(self.workbook)
+        r, c = max(0, self.table.currentRow()), max(0, self.table.currentColumn())
+        cur = sh.get("cells", {}).get(format_cell_ref(r, c), {}).get("decimals")
+        base = 2 if cur is None else int(cur)
+        new_d = max(0, min(8, base + delta))
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.__setitem__("decimals", new_d))
+
+    def _apply_borders(self, mode: str, style: str) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        self._push_undo()
+        cells = sh.setdefault("cells", {})
+        for r in range(top, bottom + 1):
+            for c in range(left, right + 1):
+                ref = format_cell_ref(r, c)
+                cur = dict(cells.get(ref, {}))
+                if mode == "clear":
+                    for k in ("borderTop", "borderBottom", "borderLeft", "borderRight"):
+                        cur.pop(k, None)
+                elif mode == "all":
+                    for k in ("borderTop", "borderBottom", "borderLeft", "borderRight"):
+                        cur[k] = style
+                elif mode == "outer":
+                    if r == top:
+                        cur["borderTop"] = style
+                    if r == bottom:
+                        cur["borderBottom"] = style
+                    if c == left:
+                        cur["borderLeft"] = style
+                    if c == right:
+                        cur["borderRight"] = style
+                elif mode == "top" and r == top:
+                    cur["borderTop"] = style
+                elif mode == "bottom" and r == bottom:
+                    cur["borderBottom"] = style
+                elif mode == "left" and c == left:
+                    cur["borderLeft"] = style
+                elif mode == "right" and c == right:
+                    cur["borderRight"] = style
+                nc = normalize_cell(cur)
+                if nc:
+                    cells[ref] = nc
+                else:
+                    cells.pop(ref, None)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _pick_border_color(self) -> None:
+        col = QColorDialog.getColor(QColor("#333333"), self, "Select Border Color")
+        if col.isValid():
+            hx = col.name().upper()
+            self._update_selected_cells_style(lambda cell, _r, _c: cell.__setitem__("borderColor", hx))
+
+    def toggle_merge_selection(self) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        self._push_undo()
+        before = copy.deepcopy(sh.get("merges", []))
+        # Check if exact span or overlapping merge exists
+        has_overlap = any(
+            not (r + rs - 1 < top or r > bottom or c + cs - 1 < left or c > right)
+            for r, c, rs, cs in before
+        )
+        exact_match = any(
+            r == top and c == left and (r + rs - 1) == bottom and (c + cs - 1) == right
+            for r, c, rs, cs in before
+        )
+        if exact_match or (top == bottom and left == right and has_overlap):
+            unmerge_overlapping(sh, top, left, bottom, right)
+        elif top != bottom or left != right:
+            merge_range(sh, top, left, bottom, right)
+        else:
+            self.undo_stack.pop()
+            return
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    # ------------------------------------------------------------------
+    # Clipboard, Fill, Structural Rows/Cols, Sort, Find, Filter, Auto-Sum
+    # ------------------------------------------------------------------
+
+    def copy_selection(self) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        tsv = range_to_tsv(sh, self.evaluated, top, left, bottom, right)
+        cells_block: Dict[Tuple[int, int], Dict[str, Any]] = {}
+        for r in range(top, bottom + 1):
+            for c in range(left, right + 1):
+                cdata = sh.get("cells", {}).get(format_cell_ref(r, c))
+                if cdata:
+                    cells_block[(r - top, c - left)] = copy.deepcopy(cdata)
+        self._internal_clip_tsv = tsv
+        self._internal_clip_cells = {
+            "rows": bottom - top + 1,
+            "cols": right - left + 1,
+            "cells": cells_block,
+        }
+        QApplication.clipboard().setText(tsv)
+
+    def cut_selection(self) -> None:
+        self.copy_selection()
+        self._clear_selected_values()
+
+    def paste_at_cursor(self, values_only: bool = False) -> None:
+        clip_text = QApplication.clipboard().text()
+        start_r = max(0, self.table.currentRow())
+        start_c = max(0, self.table.currentColumn())
+        sh = active_sheet(self.workbook)
+
+        if (
+            not values_only
+            and self._internal_clip_cells is not None
+            and clip_text == self._internal_clip_tsv
+        ):
+            self._push_undo()
+            rows_n = self._internal_clip_cells["rows"]
+            cols_n = self._internal_clip_cells["cols"]
+            sh["rowCount"] = max(sh["rowCount"], start_r + rows_n)
+            sh["colCount"] = max(sh["colCount"], start_c + cols_n)
+            cells = sh.setdefault("cells", {})
+            cblock = self._internal_clip_cells["cells"]
+            for dr in range(rows_n):
+                for dc in range(cols_n):
+                    dest_ref = format_cell_ref(start_r + dr, start_c + dc)
+                    if (dr, dc) in cblock:
+                        cells[dest_ref] = copy.deepcopy(cblock[(dr, dc)])
+                    else:
+                        cells.pop(dest_ref, None)
+            self._render_sheet_to_grid()
+            self.schedule_save()
+            return
+
+        grid = parse_tsv_text(clip_text)
+        if not grid:
+            return
+        self._push_undo()
+        max_cols = max((len(row) for row in grid), default=0)
+        sh["rowCount"] = max(sh["rowCount"], start_r + len(grid))
+        sh["colCount"] = max(sh["colCount"], start_c + max_cols)
+        cells = sh.setdefault("cells", {})
+        for dr, row_vals in enumerate(grid):
+            for dc, val in enumerate(row_vals):
+                dest_ref = format_cell_ref(start_r + dr, start_c + dc)
+                cur = dict(cells.get(dest_ref, {}))
+                if val == "":
+                    cur.pop("raw", None)
+                else:
+                    cur["raw"] = val
+                nc = normalize_cell(cur)
+                if nc:
+                    cells[dest_ref] = nc
+                else:
+                    cells.pop(dest_ref, None)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _clear_selected_values(self) -> None:
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.pop("raw", None))
+
+    def _clear_selected_formatting(self) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        self._push_undo()
+        cells = sh.setdefault("cells", {})
+        for r in range(top, bottom + 1):
+            for c in range(left, right + 1):
+                ref = format_cell_ref(r, c)
+                raw = (cells.get(ref, {}) or {}).get("raw")
+                if raw:
+                    cells[ref] = {"raw": raw}
+                else:
+                    cells.pop(ref, None)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def fill_down_selection(self) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        if bottom <= top:
+            return
+        self._push_undo()
+        cells = sh.setdefault("cells", {})
+        for c in range(left, right + 1):
+            src = copy.deepcopy(cells.get(format_cell_ref(top, c), {}))
+            for r in range(top + 1, bottom + 1):
+                dest_ref = format_cell_ref(r, c)
+                if src:
+                    cloned = copy.deepcopy(src)
+                    raw = str(cloned.get("raw") or "")
+                    if raw.startswith("="):
+                        cloned["raw"] = shift_formula_refs(raw, "row", 0, r - top, respect_abs=True)
+                    cells[dest_ref] = cloned
+                else:
+                    cells.pop(dest_ref, None)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def fill_right_selection(self) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        if right <= left:
+            return
+        self._push_undo()
+        cells = sh.setdefault("cells", {})
+        for r in range(top, bottom + 1):
+            src = copy.deepcopy(cells.get(format_cell_ref(r, left), {}))
+            for c in range(left + 1, right + 1):
+                dest_ref = format_cell_ref(r, c)
+                if src:
+                    cloned = copy.deepcopy(src)
+                    raw = str(cloned.get("raw") or "")
+                    if raw.startswith("="):
+                        cloned["raw"] = shift_formula_refs(raw, "col", 0, c - left, respect_abs=True)
+                    cells[dest_ref] = cloned
+                else:
+                    cells.pop(dest_ref, None)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _insert_row_rel(self, offset: int) -> None:
+        r = max(0, self.table.currentRow()) + offset
+        self._push_undo()
+        insert_row(active_sheet(self.workbook), r)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _delete_selected_rows(self) -> None:
+        top, _, bottom, _ = self._selected_box()
+        self._push_undo()
+        sh = active_sheet(self.workbook)
+        for _ in range(bottom - top + 1):
+            delete_row(sh, top)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _insert_col_rel(self, offset: int) -> None:
+        c = max(0, self.table.currentColumn()) + offset
+        self._push_undo()
+        insert_col(active_sheet(self.workbook), c)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _delete_selected_cols(self) -> None:
+        _, left, _, right = self._selected_box()
+        self._push_undo()
+        sh = active_sheet(self.workbook)
+        for _ in range(right - left + 1):
+            delete_col(sh, left)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _sort_selection(self, ascending: bool) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        if top == bottom:
+            # Auto-expand to all populated rows if single cell selected
+            max_r = top
+            max_c = left
+            for ref in sh.get("cells", {}):
+                rc = parse_cell_ref(ref)
+                if rc and rc[0] >= top:
+                    max_r = max(max_r, rc[0])
+                    max_c = max(max_c, rc[1])
+            bottom = max_r
+            left = 0
+            right = max_c
+        sort_col = max(0, self.table.currentColumn())
+        if bottom <= top:
+            return
+        self._push_undo()
+        sort_sheet_rows(sh, top, left, bottom, right, sort_col, ascending=ascending, evaluated_map=self.evaluated)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _trim_selection(self) -> None:
+        def _trim(cell: Dict[str, Any], _r: int, _c: int) -> None:
+            raw = cell.get("raw")
+            if raw and not str(raw).startswith("="):
+                cell["raw"] = " ".join(str(raw).split())
+        self._update_selected_cells_style(_trim)
+
+    def _insert_quick_function(self, fn: str) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        if top == bottom and left == right:
+            # Find contiguous non-empty numbers above cursor
+            end_r = top - 1
+            start_r = end_r
+            while start_r >= 0 and format_cell_ref(start_r, left) in sh.get("cells", {}):
+                start_r -= 1
+            start_r += 1
+            if end_r >= start_r:
+                formula = f"={fn}({format_cell_ref(start_r, left)}:{format_cell_ref(end_r, left)})"
+                self._on_cell_edited(top, left, formula)
+            else:
+                self.edit_formula.setText(f"={fn}()")
+                self.edit_formula.setFocus()
+                self.edit_formula.setCursorPosition(len(fn) + 2)
+        else:
+            formula = f"={fn}({format_cell_ref(top, left)}:{format_cell_ref(bottom, right)})"
+            dest_r = min(sh["rowCount"] - 1, bottom + 1)
+            self._on_cell_edited(dest_r, left, formula)
+
+    def _insert_template_formula(self, formula: str) -> None:
+        r, c = max(0, self.table.currentRow()), max(0, self.table.currentColumn())
+        self._on_cell_edited(r, c, formula)
+
+    def _toggle_find_bar(self) -> None:
+        vis = not self.find_bar.isVisible()
+        self.find_bar.setVisible(vis)
+        if vis:
+            self.edit_find_q.setFocus()
+            self.edit_find_q.selectAll()
+
+    def _run_find(self, forward: bool = True) -> None:
+        sh = active_sheet(self.workbook)
+        hits = find_matching_cells(sh, self.evaluated, self.edit_find_q.text(), self.chk_find_case.isChecked())
+        self._find_hits = hits
+        if not hits:
+            self.lbl_find_status.setText("0 matches")
+            return
+        if forward:
+            self._find_cursor = (self._find_cursor + 1) % len(hits)
+        else:
+            self._find_cursor = (self._find_cursor - 1) % len(hits)
+        r, c = hits[self._find_cursor]
+        self.table.setCurrentCell(r, c)
+        self.lbl_find_status.setText(f"{self._find_cursor + 1} / {len(hits)}")
+
+    def _replace_current(self) -> None:
+        q = self.edit_find_q.text()
+        rep = self.edit_replace_q.text()
+        if not q:
+            return
+        r, c = max(0, self.table.currentRow()), max(0, self.table.currentColumn())
+        sh = active_sheet(self.workbook)
+        ref = format_cell_ref(r, c)
+        raw = str((sh.get("cells", {}).get(ref, {}) or {}).get("raw") or "")
+        if not raw:
+            self._run_find(True)
+            return
+        new_raw = raw.replace(q, rep) if self.chk_find_case.isChecked() else self._ireplace(raw, q, rep)
+        if new_raw != raw:
+            self._on_cell_edited(r, c, new_raw)
+        self._run_find(True)
+
+    def _replace_all(self) -> None:
+        q = self.edit_find_q.text()
+        rep = self.edit_replace_q.text()
+        if not q:
+            return
+        sh = active_sheet(self.workbook)
+        self._push_undo()
+        count = 0
+        case = self.chk_find_case.isChecked()
+        for ref, cdata in list(sh.get("cells", {}).items()):
+            raw = str(cdata.get("raw") or "")
+            new_raw = raw.replace(q, rep) if case else self._ireplace(raw, q, rep)
+            if new_raw != raw:
+                cdata["raw"] = new_raw
+                count += 1
+        self._render_sheet_to_grid()
+        self.schedule_save()
+        self.lbl_find_status.setText(f"Replaced {count} cell(s)")
+
+    @staticmethod
+    def _ireplace(text: str, old: str, new: str) -> str:
+        import re
+        return re.sub(re.escape(old), lambda _m: new, text, flags=re.IGNORECASE)
+
+    def _toggle_filter_bar(self) -> None:
+        self.filter_bar.setVisible(not self.filter_bar.isVisible())
+        if self.filter_bar.isVisible():
+            self.edit_filter_q.setFocus()
+
+    def _apply_row_filter(self) -> None:
+        q = self.edit_filter_q.text().strip().lower()
+        col_idx = self.combo_filter_col.currentData()
+        keep_top = self.spin_filter_header.value()
+        sh = active_sheet(self.workbook)
+        cc = int(sh.get("colCount") or DEFAULT_COLS)
+        rc = int(sh.get("rowCount") or DEFAULT_ROWS)
+        for r in range(rc):
+            if not q or r < keep_top:
+                self.table.setRowHidden(r, False)
+                continue
+            cols_to_check = range(cc) if (col_idx is None or col_idx < 0) else [int(col_idx)]
+            matched = False
+            for c in cols_to_check:
+                ref = format_cell_ref(r, c)
+                disp = str(self.evaluated.get(ref, {}).get("display") or "").lower()
+                if q in disp:
+                    matched = True
+                    break
+            self.table.setRowHidden(r, not matched)
+
+    def _clear_row_filter(self) -> None:
+        self.edit_filter_q.clear()
+        for r in range(self.table.rowCount()):
+            self.table.setRowHidden(r, False)
+
+    def _handle_context_action(self, action_key: str) -> None:
+        dispatch = {
+            "cut": self.cut_selection,
+            "copy": self.copy_selection,
+            "paste": self.paste_at_cursor,
+            "paste_values": lambda: self.paste_at_cursor(values_only=True),
+            "insert_row_above": lambda: self._insert_row_rel(0),
+            "insert_row_below": lambda: self._insert_row_rel(1),
+            "delete_row": self._delete_selected_rows,
+            "insert_col_left": lambda: self._insert_col_rel(0),
+            "insert_col_right": lambda: self._insert_col_rel(1),
+            "delete_col": self._delete_selected_cols,
+            "merge_toggle": self.toggle_merge_selection,
+            "autofit_col": self._autofit_selected_columns,
+            "freeze_here": self._freeze_at_current,
+            "unfreeze": lambda: self._set_freeze(0, 0),
+            "clear_values": self._clear_selected_values,
+            "clear_format": self._clear_selected_formatting,
+        }
+        fn = dispatch.get(action_key)
+        if fn:
+            fn()
+
+    def _autofit_selected_columns(self) -> None:
+        sh = active_sheet(self.workbook)
+        _, left, _, right = self._selected_box()
+        fm = self.table.fontMetrics()
+        self._push_undo()
+        for c in range(left, right + 1):
+            w = 70
+            for r in range(sh["rowCount"]):
+                ref = format_cell_ref(r, c)
+                disp = str(self.evaluated.get(ref, {}).get("display") or "")
+                if disp:
+                    w = max(w, min(520, fm.horizontalAdvance(disp) + 28))
+            sh.setdefault("colWidths", {})[str(c)] = w
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _on_col_resized(self, col: int, _old: int, new_w: int) -> None:
+        if self._is_loading_ui:
+            return
+        sh = active_sheet(self.workbook)
+        sh.setdefault("colWidths", {})[str(col)] = max(28, min(900, int(new_w)))
+        self.schedule_save()
+
+    def _on_row_resized(self, row: int, _old: int, new_h: int) -> None:
+        if self._is_loading_ui:
+            return
+        sh = active_sheet(self.workbook)
+        sh.setdefault("rowHeights", {})[str(row)] = max(18, min(400, int(new_h)))
+        self.schedule_save()
+
+    def _toggle_gridlines(self) -> None:
+        sh = active_sheet(self.workbook)
+        sh["showGridlines"] = not sh.get("showGridlines", True)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _set_freeze(self, rows: int, cols: int) -> None:
+        sh = active_sheet(self.workbook)
+        sh["freezeRows"] = max(0, int(rows))
+        sh["freezeCols"] = max(0, int(cols))
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _freeze_at_current(self) -> None:
+        r = max(0, self.table.currentRow())
+        c = max(0, self.table.currentColumn())
+        self._set_freeze(r, c)
+
+    def _append_rows(self) -> None:
+        sh = active_sheet(self.workbook)
+        sh["rowCount"] = int(sh.get("rowCount") or DEFAULT_ROWS) + 50
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _append_cols(self) -> None:
+        sh = active_sheet(self.workbook)
+        sh["colCount"] = min(256, int(sh.get("colCount") or DEFAULT_COLS) + 10)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _on_zoom_changed(self) -> None:
+        if self._is_loading_ui:
+            return
+        z = self.combo_zoom.currentData() or 100
+        active_sheet(self.workbook)["zoom"] = int(z)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    # ------------------------------------------------------------------
+    # Sheet Tabs Management
+    # ------------------------------------------------------------------
+
+    def _switch_sheet(self, sheet_id: str) -> None:
+        self.workbook["activeSheetId"] = sheet_id
+        self._render_sheet_to_grid(preserve_cursor=False)
+        self.schedule_save()
+
+    def _on_add_sheet(self) -> None:
+        self._push_undo()
+        add_sheet(self.workbook)
+        self._render_sheet_to_grid(preserve_cursor=False)
+        self.schedule_save()
+
+    def _show_sheet_tab_menu(self, global_pos, sheet_id: str) -> None:
+        m = QMenu(self)
+        m.addAction("✏️ Rename Sheet...", lambda: self._on_rename_sheet(sheet_id))
+        m.addAction("📑 Duplicate Sheet", lambda: self._on_duplicate_sheet(sheet_id))
+        if len(self.workbook["sheets"]) > 1:
+            m.addSeparator()
+            m.addAction("🗑 Delete Sheet", lambda: self._on_delete_sheet(sheet_id))
+        m.exec(global_pos)
+
+    def _on_rename_sheet(self, sheet_id: str) -> None:
+        sh = next((s for s in self.workbook["sheets"] if s["id"] == sheet_id), None)
+        if not sh:
+            return
+        name, ok = QInputDialog.getText(self, "Rename Sheet", "Sheet name:", text=sh["name"])
+        if not ok:
+            return
+        try:
+            self._push_undo()
+            rename_sheet(self.workbook, sheet_id, name)
+            self._render_sheet_to_grid()
+            self.schedule_save()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Rename Sheet", str(exc))
+
+    def _on_duplicate_sheet(self, sheet_id: str) -> None:
+        self._push_undo()
+        duplicate_sheet(self.workbook, sheet_id)
+        self._render_sheet_to_grid(preserve_cursor=False)
+        self.schedule_save()
+
+    def _on_delete_sheet(self, sheet_id: str) -> None:
+        try:
+            self._push_undo()
+            delete_sheet(self.workbook, sheet_id)
+            self._render_sheet_to_grid(preserve_cursor=False)
+            self.schedule_save()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Delete Sheet", str(exc))
+
+    # ------------------------------------------------------------------
+    # SQLite DB Workbook Library & External Open/Save/Print
+    # ------------------------------------------------------------------
+
+    def schedule_save(self) -> None:
+        self.lbl_save_status.setText("Saving...")
+        self._save_timer.start()
+
+    def save_now(self) -> None:
+        self._save_timer.stop()
+        save_workbook_to_db(self.db, self.workbook, set_active=True)
+        self._reload_workbook_selector()
+        self.lbl_save_status.setText("Saved in DB")
+
+    def _reload_workbook_selector(self) -> None:
+        items = list_workbooks_from_db(self.db)
+        self._is_loading_ui = True
+        try:
+            self.combo_workbooks.clear()
+            for item in items:
+                self.combo_workbooks.addItem(item["name"], item["id"])
+            idx = self.combo_workbooks.findData(self.workbook["id"])
+            if idx >= 0:
+                self.combo_workbooks.setCurrentIndex(idx)
+            elif not items:
+                self.combo_workbooks.addItem(self.workbook["name"], self.workbook["id"])
+        finally:
+            self._is_loading_ui = False
+
+    def _on_workbook_selected(self, idx: int) -> None:
+        if self._is_loading_ui or idx < 0:
+            return
+        wb_id = self.combo_workbooks.itemData(idx)
+        if not wb_id or wb_id == self.workbook.get("id"):
+            return
+        save_workbook_to_db(self.db, self.workbook, set_active=False)
+        self.workbook = load_workbook_from_db(self.db, wb_id)
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._render_sheet_to_grid(preserve_cursor=False)
+        self.lbl_save_status.setText("Loaded from DB")
+
+    def _on_workbook_name_edited(self) -> None:
+        name = self.edit_wb_name.text().strip()
+        if not name or name == self.workbook.get("name"):
+            self.edit_wb_name.setText(self.workbook.get("name", "Untitled Spreadsheet"))
+            return
+        self.workbook["name"] = name
+        self.save_now()
+
+    def _on_new_workbook(self) -> None:
+        name, ok = QInputDialog.getText(self, "New Spreadsheet", "Workbook name:", text="Untitled Spreadsheet")
+        if not ok:
+            return
+        save_workbook_to_db(self.db, self.workbook, set_active=False)
+        self.workbook = create_starter_workbook(name.strip() or "Untitled Spreadsheet")
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.save_now()
+        self._render_sheet_to_grid(preserve_cursor=False)
+
+    def _on_load_sample_template(self) -> None:
+        save_workbook_to_db(self.db, self.workbook, set_active=False)
+        self.workbook = create_sample_reference_workbook()
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.save_now()
+        self._render_sheet_to_grid(preserve_cursor=False)
+
+    def _on_duplicate_workbook(self) -> None:
+        self.save_now()
+        self.workbook = duplicate_workbook_in_db(self.db, self.workbook)
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._reload_workbook_selector()
+        self._render_sheet_to_grid(preserve_cursor=False)
+
+    def _on_delete_workbook(self) -> None:
+        ans = QMessageBox.question(
+            self,
+            "Delete Workbook",
+            f"Delete \"{self.workbook.get('name')}\" from database?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans != QMessageBox.Yes:
+            return
+        self.workbook = delete_workbook_from_db(self.db, self.workbook["id"])
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._reload_workbook_selector()
+        self._render_sheet_to_grid(preserve_cursor=False)
+
+    def open_external_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Spreadsheet File",
+            "",
+            "Spreadsheets (*.xlsx *.csv *.tsv *.json);;Excel Workbook (*.xlsx);;CSV Files (*.csv *.tsv);;JSON Workbook (*.json)",
+        )
+        if not path:
+            return
+        try:
+            low = path.lower()
+            if low.endswith(".xlsx"):
+                wb = import_xlsx_to_workbook(path)
+            elif low.endswith(".json"):
+                with open(path, "r", encoding="utf-8-sig") as f:
+                    wb = import_json_to_workbook(f.read())
+            else:
+                wb = import_csv_to_workbook(path)
+            save_workbook_to_db(self.db, self.workbook, set_active=False)
+            self.workbook = wb
+            self.undo_stack.clear()
+            self.redo_stack.clear()
+            self.save_now()
+            self._render_sheet_to_grid(preserve_cursor=False)
+        except Exception as exc:
+            QMessageBox.warning(self, "Open Failed", str(exc))
+
+    def save_as_external_file(self) -> None:
+        default_stem = self.workbook.get("name", "Spreadsheet").replace(" ", "_")
+        path, sel_filter = QFileDialog.getSaveFileName(
+            self,
+            "Save / Export Spreadsheet",
+            f"{default_stem}.xlsx",
+            "Excel Workbook (*.xlsx);;CSV UTF-8 (*.csv);;Tab-Separated TSV (*.tsv);;JSON Workbook (*.json);;Styled HTML (*.html);;PDF Document (*.pdf)",
+        )
+        if not path:
+            return
+        try:
+            low = path.lower()
+            sh = active_sheet(self.workbook)
+            if low.endswith(".xlsx") or "Excel" in sel_filter and "." not in os.path.basename(path):
+                if not low.endswith(".xlsx"):
+                    path += ".xlsx"
+                export_workbook_to_xlsx(self.workbook, path)
+            elif low.endswith(".csv"):
+                export_sheet_to_csv(sh, self.evaluated, path, delimiter=",")
+            elif low.endswith(".tsv"):
+                export_sheet_to_csv(sh, self.evaluated, path, delimiter="\t")
+            elif low.endswith(".json"):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(export_workbook_to_json(self.workbook))
+            elif low.endswith(".html"):
+                html_str = render_sheet_to_html(self.workbook, sh["id"], self.evaluated)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(html_str)
+            elif low.endswith(".pdf"):
+                self._export_pdf(path)
+            else:
+                export_workbook_to_xlsx(self.workbook, path + ".xlsx")
+            self.lbl_save_status.setText(f"Exported: {os.path.basename(path)}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Export Failed", str(exc))
+
+    def _export_pdf(self, path: str) -> None:
+        sh = active_sheet(self.workbook)
+        html_str = render_sheet_to_html(self.workbook, sh["id"], self.evaluated)
+        doc = QTextDocument()
+        doc.setHtml(html_str)
+        printer = QPrinter(QPrinter.HighResolution)
+        printer.setOutputFormat(QPrinter.PdfFormat)
+        printer.setOutputFileName(path)
+        doc.print_(printer)
+
+    def print_or_pdf(self) -> None:
+        sh = active_sheet(self.workbook)
+        html_str = render_sheet_to_html(self.workbook, sh["id"], self.evaluated)
+        printer = QPrinter(QPrinter.HighResolution)
+        dlg = QPrintDialog(printer, self)
+        if dlg.exec():
+            doc = QTextDocument()
+            doc.setHtml(html_str)
+            doc.print_(printer)
+
+    def _go_home(self) -> None:
+        self.save_now()
+        self.switch_home_requested.emit()
+
+    def reload_from_db(self) -> None:
+        self._save_timer.stop()
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.workbook = load_workbook_from_db(self.db)
+        self._reload_workbook_selector()
+        self._render_sheet_to_grid(preserve_cursor=False)
+        self.lbl_save_status.setText("Loaded from DB")
+
+    def shutdown(self) -> None:
+        self.save_now()
+
+    def update_theme_ui(self, theme_name: str) -> None:
+        key = (theme_name or "dark").lower()
+        dark = is_dark_theme(key)
+        self.delegate.dark_theme = dark
+
+        if hasattr(self, "combo_theme"):
+            sync_theme_selector(self.combo_theme, key)
+        if not dark:
+            self.btn_theme_toggle.setText("🌙 Dark Mode")
+            accent = "#005A9E"
+        else:
+            self.btn_theme_toggle.setText("☀️ Light Mode")
+            accent = "#60CDFF"
+
+        if hasattr(self, "lbl_sidebar_stats"):
+            self.lbl_sidebar_stats.setStyleSheet(
+                f"color: {accent}; font-size: 11px; padding: 4px 10px; font-weight: 600;"
+            )
+        if hasattr(self, "table"):
+            self.table.viewport().update()

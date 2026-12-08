@@ -864,6 +864,18 @@ class TextWriterWorkspace(QWidget):
             self.editor.setPlainText(DEFAULT_WELCOME_NOTE)
         self.editor.blockSignals(False)
 
+    def reload_from_db(self) -> None:
+        if hasattr(self, "_save_timer"):
+            self._save_timer.stop()
+        was_init = getattr(self, "_initialized", True)
+        self._initialized = False
+        try:
+            self._load_saved_settings()
+            self._update_stats()
+            self._update_preview()
+        finally:
+            self._initialized = was_init
+
     def _save_draft_only(self) -> None:
         if not self.db or not getattr(self, "_initialized", False):
             return
