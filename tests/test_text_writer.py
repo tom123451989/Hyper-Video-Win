@@ -206,3 +206,91 @@ def test_text_writer_gui_rolling_purge_and_md_features(qapp):
     win2.textwriter_workspace.shutdown()
     win2.db.close()
     win2.close()
+
+
+def test_text_writer_custom_paste_key_and_continuous_hold(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    db_path = str(tmp_path / "tw_custom_paste.db")
+    win = MainWindow(db_path=db_path)
+    win.show()
+    win.activateWindow()
+    win.switch_app("textwriter")
+    qapp.processEvents()
+
+    tw = win.textwriter_workspace
+    tw.editor.clear()
+    qapp.processEvents()
+
+    # Cross-platform clipboard stub (Ubuntu/macOS offscreen QPA clipboard is a no-op)
+    clip_box = {"text": "FAST_CLIP "}
+    cb_cls = type(qapp.clipboard())
+    monkeypatch.setattr(cb_cls, "text", lambda _self, *args, **kwargs: clip_box["text"])
+
+    # 1. Start key capture & cancel via Escape
+    tw.btn_map_paste_key.click()
+    qapp.processEvents()
+    assert tw._capturing_paste_key is True
+    QTest.keyClick(tw, Qt.Key_Escape)
+    qapp.processEvents()
+    assert tw._capturing_paste_key is False
+    assert tw._custom_paste_key_code is None
+
+    # 2. Capture custom key 'P'
+    tw.btn_map_paste_key.click()
+    qapp.processEvents()
+    QTest.keyClick(tw, Qt.Key_P)
+    qapp.processEvents()
+    assert tw._capturing_paste_key is False
+    assert tw._custom_paste_key_code == int(Qt.Key_P)
+    assert "P" in tw.lbl_custom_paste_key.text()
+    assert tw.btn_clear_paste_key.isEnabled() is True
+
+    # 3. Single press + rapid continuous key-hold auto-repeats paste at full speed
+    tw.editor.setFocus()
+    qapp.processEvents()
+    press_ev = QKeyEvent(QEvent.KeyPress, Qt.Key_P, Qt.NoModifier, "p", autorep=False)
+    QApplication.sendEvent(tw.editor, press_ev)
+    for _ in range(24):
+        rep_ev = QKeyEvent(QEvent.KeyPress, Qt.Key_P, Qt.NoModifier, "p", autorep=True)
+        QApplication.sendEvent(tw.editor, rep_ev)
+    qapp.processEvents()
+    assert tw.editor.toPlainText().count("FAST_CLIP ") == 25
+
+    # 4. Mapped key inside Find input types 'p' normally rather than pasting into editor
+    tw.find_bar.setVisible(True)
+    tw.edit_find.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(tw.edit_find, Qt.Key_P)
+    qapp.processEvents()
+    assert tw.edit_find.text() == "p"
+    assert tw.editor.toPlainText().count("FAST_CLIP ") == 25
+
+    # 5. Persistence across MainWindow restarts + Reset clears binding cleanly
+    tw._save_settings()
+    win.close()
+
+    win2 = MainWindow(db_path=db_path)
+    win2.show()
+    win2.activateWindow()
+    win2.switch_app("textwriter")
+    qapp.processEvents()
+    tw2 = win2.textwriter_workspace
+    assert tw2._custom_paste_key_code == int(Qt.Key_P)
+    assert "P" in tw2.lbl_custom_paste_key.text()
+
+    tw2.btn_clear_paste_key.click()
+    qapp.processEvents()
+    assert tw2._custom_paste_key_code is None
+    assert tw2.btn_clear_paste_key.isEnabled() is False
+
+    tw2.editor.clear()
+    tw2.editor.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(tw2.editor, Qt.Key_P)
+    qapp.processEvents()
+    assert tw2.editor.toPlainText() == "p"
+
+    win2.close()

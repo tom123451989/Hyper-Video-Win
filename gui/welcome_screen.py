@@ -270,7 +270,7 @@ class WelcomeScreen(QWidget):
         self.lbl_sub.setAlignment(Qt.AlignCenter)
         self.lbl_sub.setWordWrap(True)
         self.lbl_sub.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        self.lbl_sub.setMinimumHeight(22)
+        self.lbl_sub.setMinimumHeight(28)
         self.lbl_sub.setContentsMargins(16, 0, 16, 2)
         hero_box.addWidget(self.lbl_sub)
 

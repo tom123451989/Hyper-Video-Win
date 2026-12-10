@@ -168,7 +168,7 @@ class AboutDialog(QDialog):
             <li><b>Rolling Buffer (Anti-Freeze):</b> Choose from <b>2 to 100 pages</b> (~6,000 to 300,000 chars, default 3 pages). Once exceeded, older text at the start is purged automatically so typing never lags.</li>
             <li><b>Random Text &amp; Line Colors:</b> Select <i>Random Line Colors</i> or <i>Random Word Colors</i> (plus <i>Shuffle</i>) in the top bar to colorize lines or words vibrantly across both editor and preview.</li>
             <li><b>Modern Markdown Toolbar &amp; Preview:</b> Toggle Headings (<code>H1–H3</code>), <b>Bold</b>, <i>Italic</i>, Strikethrough, Code, Lists, Task Checklists, Blockquotes, Links, Tables, and live Split/Write/Preview modes.</li>
-            <li><b>Optional Background Archive:</b> Enable <i>Archive purged text to file</i> to append trimmed text to a <code>.md</code> file asynchronously without slowing typing.</li>
+            <li><b>Optional Background Archive &amp; Custom Paste Key:</b> Enable <i>Archive purged text to file</i> to save trimmed text asynchronously, and click <i>🎯 Map Key</i> to bind any keyboard key as a full-speed hold-to-repeat Paste shortcut inside the editor.</li>
           </ul>
 
           <h3 style="color: #3aa0ff;">ॐ 5. Mantra Jaap (Digital &amp; Physical Mala Counter)</h3>

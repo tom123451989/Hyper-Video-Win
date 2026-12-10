@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QCheckBox, QLineEdit, QFileDialog, QMessageBox,
     QProgressBar, QApplication, QToolButton, QScrollArea
 )
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QObject
 from PySide6.QtGui import (
     QFont, QColor, QTextCharFormat, QSyntaxHighlighter,
     QTextCursor, QPixmap, QKeySequence, QShortcut
@@ -205,6 +205,9 @@ class TextWriterWorkspace(QWidget):
         self._initialized: bool = False
         self.total_purged_chars: int = 0
         self.current_file_path: str = ""
+        self._custom_paste_key_code: Optional[int] = None
+        self._custom_paste_key_label: str = ""
+        self._capturing_paste_key: bool = False
 
         # Debounce timers keep typing silky-smooth with zero UI stalls
         self._preview_timer = QTimer(self)
@@ -218,11 +221,159 @@ class TextWriterWorkspace(QWidget):
         self._save_timer.timeout.connect(self._save_draft_only)
 
         self._build_ui()
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
         self._load_saved_settings()
         self._initialized = True
         self._enforce_rolling_limit()
         self._update_stats()
         self._update_preview()
+
+    # ------------------------------------------------------------------
+    # Custom Paste Key Mapping (Full-Speed Continuous Hold Support)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _format_qt_key_label(key_code: int, event_text: str = "") -> str:
+        if key_code in (Qt.Key_Return, Qt.Key_Enter):
+            return "Enter"
+        if key_code == Qt.Key_Space:
+            return "Space"
+        if key_code == Qt.Key_Tab:
+            return "Tab"
+        if key_code == Qt.Key_Backspace:
+            return "Backspace"
+        seq = QKeySequence(key_code).toString(QKeySequence.NativeText).strip()
+        if seq:
+            return seq
+        cleaned = (event_text or "").strip().upper()
+        return cleaned if cleaned else f"Key {key_code}"
+
+    def _stop_capture_paste_key(self) -> None:
+        self._capturing_paste_key = False
+        if hasattr(self, "btn_map_paste_key"):
+            self.btn_map_paste_key.setText("🎯 Map Key")
+            self.btn_map_paste_key.setObjectName("")
+            self.btn_map_paste_key.style().unpolish(self.btn_map_paste_key)
+            self.btn_map_paste_key.style().polish(self.btn_map_paste_key)
+
+    def _start_capture_paste_key(self) -> None:
+        if self._capturing_paste_key:
+            self._stop_capture_paste_key()
+            return
+        self._capturing_paste_key = True
+        self.btn_map_paste_key.setText("Press Key... (Esc)")
+        self.btn_map_paste_key.setObjectName("PrimaryBtn")
+        self.btn_map_paste_key.style().unpolish(self.btn_map_paste_key)
+        self.btn_map_paste_key.style().polish(self.btn_map_paste_key)
+        self.setFocus()
+        self.lbl_status.setText("Press any keyboard key to map as full-speed Paste shortcut (Esc cancels).")
+
+    def _clear_custom_paste_key(self) -> None:
+        self._stop_capture_paste_key()
+        self._custom_paste_key_code = None
+        self._custom_paste_key_label = ""
+        self._refresh_custom_paste_ui()
+        self._save_settings()
+        self.lbl_status.setText("Custom paste key cleared.")
+
+    def _refresh_custom_paste_ui(self) -> None:
+        if self._custom_paste_key_code is not None and self._custom_paste_key_label:
+            self.lbl_custom_paste_key.setText(f"{self._custom_paste_key_label} (Hold = Fast)")
+            self.btn_clear_paste_key.setEnabled(True)
+        else:
+            self.lbl_custom_paste_key.setText("None")
+            self.btn_clear_paste_key.setEnabled(False)
+
+    def _is_paste_key_match(self, key_code: int) -> bool:
+        kc = self._custom_paste_key_code
+        if kc is None:
+            return False
+        if key_code == kc:
+            return True
+        if kc in (int(Qt.Key_Return), int(Qt.Key_Enter)) and key_code in (int(Qt.Key_Return), int(Qt.Key_Enter)):
+            return True
+        return False
+
+    def _paste_clipboard_fast(self) -> bool:
+        """Insert clipboard text at cursor immediately at full speed (supports continuous key-hold)."""
+        clip = QApplication.clipboard()
+        clip_text = clip.text() if clip is not None else ""
+        if not clip_text:
+            return False
+        cur = self.editor.textCursor()
+        cur.insertText(clip_text)
+        self.editor.setTextCursor(cur)
+        self.editor.ensureCursorVisible()
+        self.editor.viewport().update()
+        return True
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if not self.isVisible():
+            if self._capturing_paste_key:
+                self._stop_capture_paste_key()
+            return False
+
+        win = self.window()
+        if isinstance(watched, QWidget) and win is not None:
+            if watched is not win and not win.isAncestorOf(watched):
+                return False
+
+        if QApplication.activeModalWidget() is not None:
+            return False
+
+        if self._capturing_paste_key:
+            if event.type() == QEvent.ShortcutOverride:
+                event.accept()
+                return True
+            if event.type() == QEvent.KeyPress:
+                k = int(event.key())
+                if k in (
+                    int(Qt.Key_Shift),
+                    int(Qt.Key_Control),
+                    int(Qt.Key_Alt),
+                    int(Qt.Key_AltGr),
+                    int(Qt.Key_Meta),
+                    int(Qt.Key_unknown),
+                ):
+                    return True
+                if k == int(Qt.Key_Escape):
+                    self._stop_capture_paste_key()
+                    self.lbl_status.setText("Custom paste key mapping cancelled.")
+                    return True
+                label = self._format_qt_key_label(k, event.text())
+                self._custom_paste_key_code = k
+                self._custom_paste_key_label = label
+                self._stop_capture_paste_key()
+                self._refresh_custom_paste_ui()
+                self._save_settings()
+                self.editor.setFocus()
+                self.lbl_status.setText(f"Mapped '{label}' to full-speed Paste inside editor (hold to repeat).")
+                return True
+
+        # Continuous Paste: explicitly allow both initial KeyPress AND KeyPress auto-repeat!
+        if self._custom_paste_key_code is not None and event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress):
+            mods = event.modifiers()
+            if mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+                return False
+            fw = QApplication.focusWidget()
+            if fw is not self.editor:
+                return False
+            k = int(event.key())
+            if self._is_paste_key_match(k):
+                if event.type() == QEvent.ShortcutOverride:
+                    event.accept()
+                    return False
+                self._paste_clipboard_fast()
+                event.accept()
+                return True
+
+        return False
+
+    def hideEvent(self, event) -> None:
+        if self._capturing_paste_key:
+            self._stop_capture_paste_key()
+        super().hideEvent(event)
 
     def _build_ui(self) -> None:
         root = QHBoxLayout(self)
@@ -356,7 +507,7 @@ class TextWriterWorkspace(QWidget):
         self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
         s_layout.addWidget(self.btn_theme_toggle)
 
-        lbl_ver = QLabel("v2.1 • Hyper Set Tools • By Chotu TPP")
+        lbl_ver = QLabel("v2.3 • Hyper Set Tools • By Chotu TPP")
         lbl_ver.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-top: 2px;")
         s_layout.addWidget(lbl_ver)
 
@@ -448,6 +599,35 @@ class TextWriterWorkspace(QWidget):
         self.btn_browse_archive.setToolTip("Choose .md file to receive purged text chunks")
         self.btn_browse_archive.clicked.connect(self._browse_archive_path)
         arch_row.addWidget(self.btn_browse_archive)
+
+        arch_row.addSpacing(12)
+
+        self.lbl_pk_hdr = QLabel("⌨️ Paste Key:")
+        self.lbl_pk_hdr.setStyleSheet("font-size: 12px; font-weight: 700; color: #3aa0ff;")
+        arch_row.addWidget(self.lbl_pk_hdr)
+
+        self.lbl_custom_paste_key = QLabel("None")
+        self.lbl_custom_paste_key.setStyleSheet("font-size: 12px; font-weight: 600;")
+        self.lbl_custom_paste_key.setToolTip("Mapped key (hold down in editor to repeat-paste at full speed)")
+        arch_row.addWidget(self.lbl_custom_paste_key)
+
+        self.btn_map_paste_key = QPushButton("🎯 Map Key")
+        self.btn_map_paste_key.setFocusPolicy(Qt.NoFocus)
+        self.btn_map_paste_key.setCursor(Qt.PointingHandCursor)
+        self.btn_map_paste_key.setStyleSheet("padding: 3px 10px; font-size: 12px;")
+        self.btn_map_paste_key.setToolTip(
+            "Click, then press ANY keyboard key. Pressing or holding it in the editor pastes at full speed!"
+        )
+        self.btn_map_paste_key.clicked.connect(self._start_capture_paste_key)
+        arch_row.addWidget(self.btn_map_paste_key)
+
+        self.btn_clear_paste_key = QPushButton("Reset")
+        self.btn_clear_paste_key.setFocusPolicy(Qt.NoFocus)
+        self.btn_clear_paste_key.setCursor(Qt.PointingHandCursor)
+        self.btn_clear_paste_key.setStyleSheet("padding: 3px 10px; font-size: 12px;")
+        self.btn_clear_paste_key.setEnabled(False)
+        self.btn_clear_paste_key.clicked.connect(self._clear_custom_paste_key)
+        arch_row.addWidget(self.btn_clear_paste_key)
 
         arch_row.addStretch()
         ctrl_col.addLayout(arch_row)
@@ -599,7 +779,8 @@ class TextWriterWorkspace(QWidget):
             return
         self._enforce_rolling_limit()
         self._update_stats()
-        self._preview_timer.start()
+        if not self._preview_timer.isActive():
+            self._preview_timer.start()
         self._save_timer.start()
 
     def _enforce_rolling_limit(self) -> int:
@@ -864,6 +1045,20 @@ class TextWriterWorkspace(QWidget):
             self.editor.setPlainText(DEFAULT_WELCOME_NOTE)
         self.editor.blockSignals(False)
 
+        kc_raw = (self.db.get_setting("textwriter_custom_paste_key_code", "") or "").strip()
+        kl_raw = (self.db.get_setting("textwriter_custom_paste_key_label", "") or "").strip()
+        try:
+            kc_val = int(kc_raw) if kc_raw else None
+        except ValueError:
+            kc_val = None
+        if kc_val is not None and kc_val > 0:
+            self._custom_paste_key_code = kc_val
+            self._custom_paste_key_label = kl_raw or self._format_qt_key_label(kc_val)
+        else:
+            self._custom_paste_key_code = None
+            self._custom_paste_key_label = ""
+        self._refresh_custom_paste_ui()
+
     def reload_from_db(self) -> None:
         if hasattr(self, "_save_timer"):
             self._save_timer.stop()
@@ -891,6 +1086,11 @@ class TextWriterWorkspace(QWidget):
         self.db.set_setting("textwriter_font_size", str(self.spin_font.value()))
         self.db.set_setting("textwriter_auto_archive", "1" if self.chk_auto_archive.isChecked() else "0")
         self.db.set_setting("textwriter_archive_path", self.edit_archive_path.text().strip())
+        self.db.set_setting(
+            "textwriter_custom_paste_key_code",
+            str(self._custom_paste_key_code) if self._custom_paste_key_code is not None else "",
+        )
+        self.db.set_setting("textwriter_custom_paste_key_label", self._custom_paste_key_label or "")
         self.db.set_setting("textwriter_draft", self.editor.toPlainText())
 
     # ------------------------------------------------------------------
@@ -1097,6 +1297,15 @@ class TextWriterWorkspace(QWidget):
             sync_theme_selector(self.combo_theme, key)
         is_light_surface = not is_dark_theme(key)
         self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light_surface else "☀️ Light Mode")
+        if hasattr(self, "lbl_buf_hdr"):
+            accent = "#005A9E" if is_light_surface else "#3aa0ff"
+            self.lbl_buf_hdr.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {accent}; letter-spacing: 0.5px;")
+        if hasattr(self, "lbl_pk_hdr"):
+            accent = "#005A9E" if is_light_surface else "#3aa0ff"
+            self.lbl_pk_hdr.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {accent};")
+        if hasattr(self, "lbl_purged_stat"):
+            warn_hex = "#9A6700" if is_light_surface else "#E8A838"
+            self.lbl_purged_stat.setStyleSheet(f"font-size: 11px; color: {warn_hex}; font-weight: 600;")
         if hasattr(self, "highlighter"):
             self.highlighter.set_theme(key)
 
@@ -1155,5 +1364,12 @@ class TextWriterWorkspace(QWidget):
         self._update_preview()
 
     def shutdown(self) -> None:
+        self._stop_capture_paste_key()
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.removeEventFilter(self)
+            except Exception:
+                pass
         self._save_settings()
         self.archive_writer.flush_and_stop(timeout=2.0)
