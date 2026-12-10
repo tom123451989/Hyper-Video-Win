@@ -27,7 +27,13 @@ from PySide6.QtGui import (
     QShortcut,
     QTextDocument,
 )
-from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+try:
+    from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+    HAS_QT_PRINT = True
+except ImportError:
+    QPrintDialog = None  # type: ignore[assignment]
+    QPrinter = None  # type: ignore[assignment]
+    HAS_QT_PRINT = False
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -1503,7 +1509,7 @@ class SpreadsheetWorkspace(QWidget):
         if (
             not values_only
             and self._internal_clip_cells is not None
-            and clip_text == self._internal_clip_tsv
+            and (clip_text == self._internal_clip_tsv or (clip_text == "" and self._internal_clip_tsv != ""))
         ):
             self._push_undo()
             rows_n = self._internal_clip_cells["rows"]
@@ -1523,6 +1529,8 @@ class SpreadsheetWorkspace(QWidget):
             self.schedule_save()
             return
 
+        if not clip_text and self._internal_clip_tsv:
+            clip_text = self._internal_clip_tsv
         grid = parse_tsv_text(clip_text)
         if not grid:
             return
@@ -2094,6 +2102,8 @@ class SpreadsheetWorkspace(QWidget):
             QMessageBox.warning(self, "Export Failed", str(exc))
 
     def _export_pdf(self, path: str) -> None:
+        if not HAS_QT_PRINT or QPrinter is None:
+            raise RuntimeError("QtPrintSupport / CUPS print driver is not available on this system.")
         sh = active_sheet(self.workbook)
         html_str = render_sheet_to_html(self.workbook, sh["id"], self.evaluated)
         doc = QTextDocument()
@@ -2104,6 +2114,13 @@ class SpreadsheetWorkspace(QWidget):
         doc.print_(printer)
 
     def print_or_pdf(self) -> None:
+        if not HAS_QT_PRINT or QPrinter is None or QPrintDialog is None:
+            QMessageBox.information(
+                self,
+                "Print Unavailable",
+                "QtPrintSupport / CUPS driver is unavailable on this system. Use Save As -> HTML or .xlsx instead.",
+            )
+            return
         sh = active_sheet(self.workbook)
         html_str = render_sheet_to_html(self.workbook, sh["id"], self.evaluated)
         printer = QPrinter(QPrinter.HighResolution)

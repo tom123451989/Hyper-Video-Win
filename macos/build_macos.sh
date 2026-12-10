@@ -112,7 +112,7 @@ cp "${ROOT_DIR}/install_macos.command" "${DMG_STAGE}/Install Dependencies & App 
 chmod +x "${DMG_STAGE}/Install Dependencies & App (Terminal).command"
 
 cat > "${DMG_STAGE}/README.txt" <<'EOF'
-Hyper Set Tools v2.1.0 - macOS Edition (By Chotu TPP)
+Hyper Set Tools v2.3.0 - macOS Edition (By Chotu TPP)
 =====================================================
 
 1. Drag "Hyper Set Tools.app" into the "Applications" folder shortcut.

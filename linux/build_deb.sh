@@ -103,12 +103,14 @@ Installed-Size: ${INSTALLED_SIZE_KB}
 Depends: ffmpeg, xdg-utils, libxcb-cursor0, libxcb-xinerama0, libxkbcommon-x11-0, libgl1, libegl1, libdbus-1-3, libfontconfig1
 Maintainer: Chotu TPP <https://github.com/tom123451989/Hyper-Video-Win>
 Homepage: https://github.com/tom123451989/Hyper-Video-Win
-Description: Hyper Set Tools Suite (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer)
- All-in-one production video, file & Markdown workflow suite by Chotu TPP:
+Description: Hyper Set Tools Suite (Video, MP4Auto, Renamer, Text Writer, Mantra Jaap & HyperSheets)
+ All-in-one production media, file, Markdown, Mantra Jaap & Spreadsheet suite by Chotu TPP:
   - HyperVideo Win: High-speed multi-round video speedup, stream-copy join & telemetry
   - MP4Auto Processor: Cumulative prefix MP4 merger with automated folder retention
   - HyperBatch Renamer: Atomic batch renamer with sequential/template modes & safe undo
   - Text Writer: Freeze-proof rolling 2-3 page Markdown notebook with live split preview
+  - Mantra Jaap: Offline daily jaap & 108-bead physical mala counter with custom shortcut mapping
+  - HyperSheets Grid: Full spreadsheet studio with formulas, merges, SQLite workbooks & .xlsx I/O
  Bundles full source code and offline HTML documentation inside /opt/HyperSetTools.
 EOF
 

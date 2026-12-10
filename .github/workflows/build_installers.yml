@@ -26,6 +26,7 @@ jobs:
           sudo apt-get install -y ffmpeg dpkg-dev binutils libxcb-cursor0 libxcb-xinerama0 \
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxkbcommon-x11-0 libegl1 libgl1 libdbus-1-3
+          sudo apt-get install -y libcups2t64 || sudo apt-get install -y libcups2 || true
 
       - name: Install dependencies & run automated test suite
         env:

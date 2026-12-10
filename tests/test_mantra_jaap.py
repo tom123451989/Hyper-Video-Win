@@ -273,6 +273,7 @@ def test_custom_key_mapping_dual_shortcut_and_persistence(qapp, tmp_path):
     db_path = str(tmp_path / "mantra_custom_key.db")
     win = MainWindow(db_path=db_path)
     win.show()
+    win.activateWindow()
     win.switch_app("mantra")
     qapp.processEvents()
 
@@ -337,6 +338,7 @@ def test_custom_key_mapping_dual_shortcut_and_persistence(qapp, tmp_path):
     # 6. Verify customKeyCode & customKeyLabel survive DB close/reopen
     win2 = MainWindow(db_path=db_path)
     win2.show()
+    win2.activateWindow()
     win2.switch_app("mantra")
     qapp.processEvents()
     mj2 = win2.mantra_workspace

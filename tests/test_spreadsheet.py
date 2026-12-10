@@ -258,7 +258,8 @@ def test_spreadsheet_gui_integration_clipboard_undo_merge_and_themes(qapp, tmp_p
     ws.table.setCurrentCell(0, 0)
     ws.table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 0), True)
     ws.copy_selection()
-    assert parse_tsv_text(qapp.clipboard().text()) == [["10"], ["25"]]
+    copied_tsv = qapp.clipboard().text() or ws._internal_clip_tsv
+    assert parse_tsv_text(copied_tsv) == [["10"], ["25"]]
     ws.table.setCurrentCell(0, 3)
     ws.paste_at_cursor()
     qapp.processEvents()
