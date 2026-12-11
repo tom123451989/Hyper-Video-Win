@@ -3,20 +3,76 @@ Shared cleanly across Welcome Screen, HyperVideo Win, and MP4Auto Processor.
 """
 
 from __future__ import annotations
+import json
 import os
+import re
 import sys
-from typing import Optional
+import threading
+import urllib.request
+from typing import Any, Dict, Optional, Tuple
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QTabWidget, QWidget, QTextBrowser, QMessageBox
 )
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, QTimer
 from PySide6.QtGui import QPixmap, QDesktopServices
 
 from core.hardware import HardwareManager
 from core.process_utils import find_ffmpeg_binary
 
+APP_VERSION = "2.4.0"
 DOCS_URL = "https://github.com/tom123451989/Hyper-Video-Win#readme"
+RELEASES_URL = "https://github.com/tom123451989/Hyper-Video-Win/releases"
+
+
+def parse_semver(ver: str) -> Tuple[int, ...]:
+    """Extract numeric version tuple (e.g. 'v2.4.0' -> (2, 4, 0))."""
+    nums = [int(p) for p in re.findall(r"\d+", str(ver or ""))]
+    return tuple(nums) if nums else (0,)
+
+
+def compare_release_versions(current_ver: str, latest_tag: str) -> bool:
+    """Return True if latest_tag represents a strictly newer version than current_ver."""
+    c = list(parse_semver(current_ver))
+    l = list(parse_semver(latest_tag))
+    width = max(len(c), len(l))
+    c.extend([0] * (width - len(c)))
+    l.extend([0] * (width - len(l)))
+    return tuple(l) > tuple(c)
+
+
+def check_latest_github_release(
+    repo: str = "tom123451989/Hyper-Video-Win",
+    timeout: float = 5.0,
+) -> Dict[str, Any]:
+    """Query GitHub Releases API for latest version on explicit user check."""
+    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+    req = urllib.request.Request(
+        api_url,
+        headers={"User-Agent": f"HyperSetTools/{APP_VERSION}", "Accept": "application/vnd.github+json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        latest_tag = str(data.get("tag_name") or "").strip()
+        html_url = str(data.get("html_url") or RELEASES_URL).strip()
+        return {
+            "ok": True,
+            "current": APP_VERSION,
+            "latest": latest_tag,
+            "has_update": compare_release_versions(APP_VERSION, latest_tag),
+            "url": html_url,
+            "error": "",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "current": APP_VERSION,
+            "latest": "",
+            "has_update": False,
+            "url": RELEASES_URL,
+            "error": str(exc),
+        }
 
 
 def get_resource_file(rel_path: str) -> str:
@@ -124,6 +180,11 @@ class AboutDialog(QDialog):
         )
         docs_row.addWidget(self.btn_open_online_docs)
 
+        self.btn_check_updates = QPushButton("🔄 Check Updates")
+        self.btn_check_updates.setCursor(Qt.PointingHandCursor)
+        self.btn_check_updates.clicked.connect(self._on_check_updates_clicked)
+        docs_row.addWidget(self.btn_check_updates)
+
         layout.addWidget(docs_card)
 
         # Close button row
@@ -134,6 +195,42 @@ class AboutDialog(QDialog):
         self.btn_close.clicked.connect(self.accept)
         btn_row.addWidget(self.btn_close)
         layout.addLayout(btn_row)
+
+    def _on_check_updates_clicked(self) -> None:
+        self.btn_check_updates.setEnabled(False)
+        self.btn_check_updates.setText("Checking...")
+
+        def _worker():
+            res = check_latest_github_release()
+            QTimer.singleShot(0, lambda r=res: self._show_update_result(r))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _show_update_result(self, res: Dict[str, Any]) -> None:
+        self.btn_check_updates.setEnabled(True)
+        self.btn_check_updates.setText("🔄 Check Updates")
+        if not res.get("ok"):
+            QMessageBox.warning(
+                self,
+                "Update Check Failed",
+                f"Could not reach GitHub Releases:\n{res.get('error', 'Network error')}",
+            )
+            return
+        if res.get("has_update"):
+            ans = QMessageBox.question(
+                self,
+                "Update Available",
+                f"A new version ({res['latest']}) is available (current: v{res['current']}).\nOpen the release download page?",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if ans == QMessageBox.Yes:
+                QDesktopServices.openUrl(QUrl(res["url"]))
+        else:
+            QMessageBox.information(
+                self,
+                "Up to Date",
+                f"You are running the latest version (v{res['current']}).",
+            )
 
     def _build_brief_guide_html(self) -> str:
         return """

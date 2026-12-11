@@ -452,3 +452,50 @@ def test_welcome_screen_and_mp4auto_switcher(qapp):
     assert win3.renamer_workspace.folder == ren_dir
     win3.db.close()
     win3.close()
+
+
+def test_startup_target_preference_and_command_palette(qapp, tmp_path):
+    from gui.about_dialog import compare_release_versions
+    assert compare_release_versions("2.4.0", "v2.5.0") is True
+    assert compare_release_versions("2.4.0", "v2.4.0") is False
+
+    db_path = str(tmp_path / "shell_prefs.db")
+    win = MainWindow(db_path=db_path)
+    assert win.app_stack.currentIndex() == 0
+
+    # Switch to Text Writer -> updates last_active_app
+    win.switch_app("textwriter")
+    assert win.db.get_setting("last_active_app", "") == "textwriter"
+
+    # Command palette filtering and invocation
+    dlg = win.build_command_palette()
+    dlg.search_edit.setText("HyperSheets")
+    qapp.processEvents()
+    assert dlg.list_actions.count() >= 1
+    dlg.trigger_selected()
+    qapp.processEvents()
+    assert win.app_stack.currentIndex() == 6
+
+    # Persist startup_target = "last" -> reopening opens last active app (spreadsheet)
+    win.tab_settings.combo_startup.setCurrentIndex(
+        win.tab_settings.combo_startup.findData("last")
+    )
+    win.tab_settings._save_settings(silent=True)
+    win.db.close()
+    win.close()
+
+    win2 = MainWindow(db_path=db_path)
+    assert win2.app_stack.currentIndex() == 6
+    assert win2.tab_settings.combo_startup.currentData() == "last"
+
+    # Explicit pin startup_target = "mantrajaap" + live reload check
+    win2.db.set_setting("startup_target", "mantrajaap")
+    win2.tab_settings.reload_from_db()
+    assert win2.tab_settings.combo_startup.currentData() == "mantrajaap"
+    win2.db.close()
+    win2.close()
+
+    win3 = MainWindow(db_path=db_path)
+    assert win3.app_stack.currentIndex() == 5
+    win3.db.close()
+    win3.close()
