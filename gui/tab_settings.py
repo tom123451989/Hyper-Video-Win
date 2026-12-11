@@ -200,7 +200,7 @@ class TabSettings(QWidget):
         # 4. System Diagnostics Card
         card_diag = FluentCard("ℹ️ System Runtime Information", "Environment versions and system architecture")
         diag_lines = [
-            f"• Suite: Hyper Set Tools v2.3.0 (by Chotu TPP)",
+            f"• Suite: Hyper Set Tools v2.4.0 (by Chotu TPP)",
             f"• Python Runtime: {sys.version.split()[0]} ({sys.platform})",
             f"• Operating System: Windows 11 Fluent UI Shell",
             f"• Database Engine: SQLite 3 (WAL Mode Active)",

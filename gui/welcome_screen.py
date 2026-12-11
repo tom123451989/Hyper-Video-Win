@@ -202,7 +202,7 @@ class WelcomeScreen(QWidget):
             lbl_icon.setPixmap(pix)
             top_bar.addWidget(lbl_icon)
 
-        lbl_suite = QLabel("Hyper Set Tools • v2.3")
+        lbl_suite = QLabel("Hyper Set Tools • v2.4")
         lbl_suite.setStyleSheet("font-size: 14px; font-weight: 700;")
         top_bar.addWidget(lbl_suite)
 
@@ -373,7 +373,7 @@ class WelcomeScreen(QWidget):
 
         # Subtle footer note
         lbl_footer = QLabel(
-            "Hyper Set Tools v2.3 • Developed by Chotu TPP • All 6 workspaces share unified database retention & 4 themes."
+            "Hyper Set Tools v2.4 • Developed by Chotu TPP • Press Ctrl+K anytime for Command Palette • All 6 workspaces share unified DB retention & 4 themes."
         )
         lbl_footer.setObjectName("WelcomeHeroSub")
         lbl_footer.setAlignment(Qt.AlignCenter)

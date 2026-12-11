@@ -814,7 +814,7 @@ class SpreadsheetWorkspace(QWidget):
         self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
         s_layout.addWidget(self.btn_theme_toggle)
 
-        lbl_ver = QLabel("v2.3 • Hyper Set Tools • By Chotu TPP")
+        lbl_ver = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
         lbl_ver.setObjectName("SidebarVersion")
         lbl_ver.setAlignment(Qt.AlignCenter)
         s_layout.addWidget(lbl_ver)

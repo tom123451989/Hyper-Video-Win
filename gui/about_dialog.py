@@ -118,7 +118,7 @@ class AboutDialog(QDialog):
         info_col = QVBoxLayout()
         info_col.setSpacing(3)
 
-        lbl_title = QLabel("Hyper Set Tools — Production Edition (v2.3.0)")
+        lbl_title = QLabel("Hyper Set Tools — Production Edition (v2.4.0)")
         lbl_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         info_col.addWidget(lbl_title)
 
@@ -304,7 +304,7 @@ class AboutDialog(QDialog):
           <h3 style="color: #3aa0ff; margin-top: 4px;">📦 Application Details</h3>
           <ul>
             <li><b>Suite Name:</b> Hyper Set Tools</li>
-            <li><b>Version:</b> 2.3.0 Production Edition</li>
+            <li><b>Version:</b> 2.4.0 Production Edition</li>
             <li><b>Developer:</b> Chotu TPP</li>
             <li><b>Included Modules:</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap &amp; HyperSheets Grid</li>
             <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Fluent UI)</li>

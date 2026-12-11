@@ -1,4 +1,4 @@
-# Hyper Set Tools v2.3.0
+# Hyper Set Tools v2.4.0
 
 **Cross-Platform Media, File, Markdown, Spiritual & Spreadsheet Suite** — by **Chotu TPP**
 
@@ -13,8 +13,8 @@ Download the latest installers for your operating system from the **[GitHub Rele
 | Operating System | Recommended Installer | Alternative / Portable | What's Included |
 | :--- | :--- | :--- | :--- |
 | **Windows (10/11)** | `HyperSetTools_Setup.exe` | `HyperVideoWin.exe` | Offline all-in-one installer (Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, shortcuts, docs & source) |
-| **Ubuntu / Debian / Linux** | `HyperSetTools_2.3.0_linux_amd64.deb` | `HyperSetTools_2.3.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB libs, FFmpeg integration, docs & source |
-| **macOS (Apple Silicon & Intel)** | `HyperSetTools_2.3.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+| **Ubuntu / Debian / Linux** | `HyperSetTools_2.4.0_linux_amd64.deb` | `HyperSetTools_2.4.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB libs, FFmpeg integration, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_2.4.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
 
 ---
 
@@ -67,7 +67,7 @@ All six applications open from a unified **Welcome Screen** featuring quick swit
 ### Ubuntu / Debian / Linux
 - **Option A — Native `.deb` Package (Ubuntu / Debian):**
   ```bash
-  sudo apt install ./HyperSetTools_2.3.0_linux_amd64.deb
+  sudo apt install ./HyperSetTools_2.4.0_linux_amd64.deb
   hypersettools
   ```
 - **Option B — One-Command Universal Linux Installer** *(Ubuntu, Debian, Mint, Pop!\_OS, Fedora, Arch, openSUSE)*:
@@ -87,7 +87,7 @@ All six applications open from a unified **Welcome Screen** featuring quick swit
 
 ### macOS (Apple Silicon & Intel)
 - **Option A — `.dmg` Installer:**
-  Open `HyperSetTools_2.3.0_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
+  Open `HyperSetTools_2.4.0_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
   *(If macOS Gatekeeper prompts on first launch of an unsigned open-source app: Right-click **Hyper Set Tools.app** → **Open**.)*
 - **Option B — Double-Click / Terminal Installer (auto-installs Homebrew, Python 3 & FFmpeg):**
   Double-click `install_macos.command` in Finder, or run:

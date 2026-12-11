@@ -538,7 +538,7 @@ class TextWriterWorkspace(QWidget):
         self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
         s_layout.addWidget(self.btn_theme_toggle)
 
-        lbl_ver = QLabel("v2.3 • Hyper Set Tools • By Chotu TPP")
+        lbl_ver = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
         lbl_ver.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-top: 2px;")
         s_layout.addWidget(lbl_ver)
 
