@@ -840,6 +840,8 @@ class MainWindow(QMainWindow):
                 self.telemetry_timer.stop()
             if hasattr(self, "mp4auto_workspace"):
                 self.mp4auto_workspace._elapsed_timer.stop()
+                if hasattr(self.mp4auto_workspace, "_watch_timer"):
+                    self.mp4auto_workspace._watch_timer.stop()
                 self.mp4auto_workspace._save_settings()
                 if self.mp4auto_workspace._cancel_event:
                     self.mp4auto_workspace._cancel_event.set()

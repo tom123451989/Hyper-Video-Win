@@ -8,6 +8,7 @@ import os
 import re
 import json
 import math
+import shutil
 import time
 import threading
 from pathlib import Path
@@ -210,46 +211,100 @@ class MP4AutoEngine:
         )
 
     @staticmethod
-    def prune_folder_mp4s(
+    def plan_retention_prune(
         folder: str | Path,
         max_keep: int,
-        on_log: Optional[Callable[[str], None]] = None,
-    ) -> List[str]:
-        """
-        Keep only the latest `max_keep` .mp4 files in `folder` (ordered by modification time,
-        breaking ties with natural filename order) and delete older ones automatically.
-        Returns list of deleted filenames.
-        """
+        ignore_names: Optional[set[str]] = None,
+    ) -> Dict[str, List[Path]]:
+        """Compute dry-run keep vs prune lists without modifying any files on disk."""
         if max_keep < 1 or max_keep > 1000:
             raise ValueError("Max latest MP4 count must be between 1 and 1000.")
 
         folder_path = Path(str(folder).strip())
         if not folder_path.is_dir():
-            return []
+            return {"keep": [], "prune": []}
 
+        ignored = {n.lower() for n in (ignore_names or set())}
         all_mp4s = [
             p for p in folder_path.iterdir()
-            if p.is_file() and p.suffix.lower() == ".mp4"
+            if p.is_file() and p.suffix.lower() == ".mp4" and p.name.lower() not in ignored
         ]
+        all_mp4s.sort(key=lambda p: (p.stat().st_mtime_ns, natural_key(p)))
         if len(all_mp4s) <= max_keep:
+            return {"keep": all_mp4s, "prune": []}
+        return {
+            "keep": all_mp4s[-max_keep:],
+            "prune": all_mp4s[:-max_keep],
+        }
+
+    @staticmethod
+    def are_files_stable(paths: List[Path | str], settle_seconds: float = 0.5) -> bool:
+        """Return True iff every file exists and retains identical size & mtime across the probe window."""
+        resolved = [Path(p) for p in paths]
+        if not resolved:
+            return False
+
+        def _snap() -> Optional[List[Tuple[int, int]]]:
+            out: List[Tuple[int, int]] = []
+            for p in resolved:
+                try:
+                    st = p.stat()
+                    out.append((st.st_size, st.st_mtime_ns))
+                except OSError:
+                    return None
+            return out
+
+        snap1 = _snap()
+        if snap1 is None:
+            return False
+        if settle_seconds > 0:
+            time.sleep(settle_seconds)
+        snap2 = _snap()
+        return snap2 is not None and snap1 == snap2
+
+    @staticmethod
+    def prune_folder_mp4s(
+        folder: str | Path,
+        max_keep: int,
+        on_log: Optional[Callable[[str], None]] = None,
+        archive_dir: Optional[str | Path] = None,
+    ) -> List[str]:
+        """
+        Keep only the latest `max_keep` .mp4 files in `folder` (ordered by modification time,
+        breaking ties with natural filename order) and either archive or delete older ones.
+        Returns list of pruned filenames.
+        """
+        plan = MP4AutoEngine.plan_retention_prune(folder, max_keep)
+        to_prune = plan["prune"]
+        if not to_prune:
             return []
 
-        # Oldest first -> latest last
-        all_mp4s.sort(key=lambda p: (p.stat().st_mtime_ns, natural_key(p)))
-        to_delete = all_mp4s[:-max_keep]
-        deleted_names: List[str] = []
+        arch_path: Optional[Path] = None
+        if archive_dir is not None and str(archive_dir).strip():
+            arch_path = Path(str(archive_dir).strip())
+            arch_path.mkdir(parents=True, exist_ok=True)
 
-        for old_file in to_delete:
+        pruned_names: List[str] = []
+        for old_file in to_prune:
             try:
-                old_file.unlink()
-                deleted_names.append(old_file.name)
-                if on_log:
-                    on_log(f"[Retention] Auto-deleted older MP4: {old_file.name}")
+                if arch_path is not None:
+                    dest = arch_path / old_file.name
+                    if dest.exists():
+                        dest = arch_path / f"{old_file.stem}_{int(time.time())}{old_file.suffix}"
+                    shutil.move(str(old_file), str(dest))
+                    pruned_names.append(old_file.name)
+                    if on_log:
+                        on_log(f"[Retention] Archived older MP4 -> {arch_path.name}/{dest.name}")
+                else:
+                    old_file.unlink()
+                    pruned_names.append(old_file.name)
+                    if on_log:
+                        on_log(f"[Retention] Auto-deleted older MP4: {old_file.name}")
             except OSError as exc:
                 if on_log:
-                    on_log(f"[Retention] Failed to delete {old_file.name}: {exc}")
+                    on_log(f"[Retention] Failed to prune {old_file.name}: {exc}")
 
-        return deleted_names
+        return pruned_names
 
     @staticmethod
     def build_concat_filter(
@@ -397,6 +452,7 @@ class MP4AutoEngine:
         crf: int,
         preset: str,
         max_keep_mp4s: Optional[int] = None,
+        archive_pruned: bool = False,
         on_log: Optional[Callable[[str], None]] = None,
         on_progress: Optional[Callable[[int, int, JobProgress], None]] = None,
         on_cycle_done: Optional[Callable[[MP4CycleResult], None]] = None,
@@ -423,15 +479,17 @@ class MP4AutoEngine:
             raise ValueError("Audio boost multiplier must be a finite positive number.")
         if not 0 <= crf <= 63:
             raise ValueError("CRF/CQ must be between 0 and 63.")
+        arch_dir = (folder_path / "_pruned_archive") if archive_pruned else None
         if max_keep_mp4s is not None:
             max_keep_mp4s = int(max_keep_mp4s)
             if not 1 <= max_keep_mp4s <= 1000:
                 raise ValueError("Max latest MP4 limit must be between 1 and 1000.")
-            deleted = self.prune_folder_mp4s(folder_path, max_keep_mp4s, on_log=log)
+            deleted = self.prune_folder_mp4s(folder_path, max_keep_mp4s, on_log=log, archive_dir=arch_dir)
             if deleted:
+                action_word = "archived" if archive_pruned else "deleted"
                 log(
                     f"Folder retention applied (limit={max_keep_mp4s}): "
-                    f"kept latest {max_keep_mp4s} MP4(s), deleted {len(deleted)} older file(s)."
+                    f"kept latest {max_keep_mp4s} MP4(s), {action_word} {len(deleted)} older file(s)."
                 )
 
         candidates = match_mp4_files(folder_path, prefix)
@@ -556,7 +614,7 @@ class MP4AutoEngine:
 
             inputs = sorted(inputs + [output_path], key=natural_key)
             if max_keep_mp4s is not None:
-                deleted_after = self.prune_folder_mp4s(folder_path, max_keep_mp4s, on_log=log)
+                deleted_after = self.prune_folder_mp4s(folder_path, max_keep_mp4s, on_log=log, archive_dir=arch_dir)
                 if deleted_after:
                     deleted_set = set(deleted_after)
                     inputs = [p for p in inputs if p.name not in deleted_set]
