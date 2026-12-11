@@ -548,3 +548,27 @@ def test_hypervideo_presets_batch_queue_and_completion_action(qapp, tmp_path):
 
     win.db.close()
     win.close()
+
+
+def test_threaded_update_check_signal_completes_cleanly(qapp, tmp_path, monkeypatch):
+    import time
+    from gui import about_dialog
+
+    monkeypatch.setattr(
+        about_dialog,
+        "check_latest_github_release",
+        lambda *a, **k: {"ok": True, "current": "2.4.0", "latest": "v2.4.0", "has_update": False, "url": "", "error": ""},
+    )
+    handled = []
+    db_path = str(tmp_path / "upd_sig.db")
+    win = MainWindow(db_path=db_path)
+    ts = win.tab_settings
+    monkeypatch.setattr(ts, "_handle_update_result", lambda r: (handled.append(r), ts.btn_check_updates.setEnabled(True)))
+    ts._check_updates()
+    deadline = time.monotonic() + 2.0
+    while not handled and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert len(handled) == 1
+    assert ts.btn_check_updates.isEnabled() is True
+    win.close()

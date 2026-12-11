@@ -418,7 +418,9 @@ def test_mantra_sankalp_streak_custom_chime_and_mini_window(qapp, tmp_path):
     # GUI test: sankalp spinbox & floating mini counter sync
     db_path = str(tmp_path / "mantra_sankalp.db")
     win = MainWindow(db_path=db_path)
+    win.show()
     win.switch_app("mantra")
+    qapp.processEvents()
     mj = win.mantra_workspace
     mj.spin_daily_target.setValue(108)
     qapp.processEvents()
@@ -431,4 +433,22 @@ def test_mantra_sankalp_streak_custom_chime_and_mini_window(qapp, tmp_path):
     qapp.processEvents()
     assert mj.lbl_count_display.text() == "1"
     assert mj._mini_window.lbl_mini_count.text() == "1"
+
+    # Custom mapped shortcut inside FloatingMantraMiniWindow increments cleanly + theme sync applies
+    from PySide6.QtTest import QTest
+    mj.btn_map_key.click()
+    qapp.processEvents()
+    QTest.keyClick(mj, Qt.Key_M)
+    qapp.processEvents()
+    win.switch_app("spreadsheet")  # Simulate main Mantra tab inactive while Floating Mini stays visible
+    mj._mini_window.show()
+    mj._mini_window.activateWindow()
+    qapp.processEvents()
+    QTest.keyClick(mj._mini_window, Qt.Key_M)
+    qapp.processEvents()
+    assert mj.lbl_count_display.text() == "2"
+    assert mj._mini_window.lbl_mini_count.text() == "2"
+
+    win.set_theme("light")
+    assert mj._mini_window.styleSheet() == win.styleSheet()
     win.close()

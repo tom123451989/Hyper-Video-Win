@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QTabWidget, QWidget, QTextBrowser, QMessageBox
 )
-from PySide6.QtCore import Qt, QUrl, QTimer
+from PySide6.QtCore import Qt, Signal, QUrl
 from PySide6.QtGui import QPixmap, QDesktopServices
 
 from core.hardware import HardwareManager
@@ -87,6 +87,7 @@ def get_resource_file(rel_path: str) -> str:
 
 class AboutDialog(QDialog):
     """Fluent About & How-To-Use Dialog with clickable complete documentation links."""
+    _update_checked = Signal(dict)
 
     def __init__(self, hardware_mgr: Optional[HardwareManager] = None, active_app: str = "Hyper Set Tools", parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -95,6 +96,7 @@ class AboutDialog(QDialog):
         self.setWindowTitle("About Hyper Set Tools — Documentation & Guide")
         self.resize(740, 580)
         self.setMinimumSize(640, 480)
+        self._update_checked.connect(self._show_update_result)
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -202,7 +204,7 @@ class AboutDialog(QDialog):
 
         def _worker():
             res = check_latest_github_release()
-            QTimer.singleShot(0, lambda r=res: self._show_update_result(r))
+            self._update_checked.emit(res)
 
         threading.Thread(target=_worker, daemon=True).start()
 

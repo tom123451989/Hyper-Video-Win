@@ -650,8 +650,9 @@ class JobDatabase:
                     for tbl in _DELETE_ORDER_TABLES:
                         conn.execute(f"DELETE FROM {tbl};")
 
-                # Preserve union of mantras when merging two Mantra Jaap states
+                # Preserve union of mantras + Sankalp targets/streaks & legacy Text Writer draft on merge
                 merged_mantra_json: Optional[str] = None
+                merged_notes_json: Optional[str] = None
                 if mode == "merge":
                     cur_mj_row = conn.execute("SELECT value FROM app_settings WHERE key = 'mantra_jaap_state';").fetchone()
                     inc_mj_val = next(
@@ -664,12 +665,67 @@ class JobDatabase:
                             inc_mj = json.loads(inc_mj_val)
                             cur_by_id = {m["id"]: m for m in cur_mj.get("mantras", []) if isinstance(m, dict) and m.get("id")}
                             for im in inc_mj.get("mantras", []):
-                                if isinstance(im, dict) and im.get("id"):
-                                    cur_by_id[im["id"]] = im
+                                if not (isinstance(im, dict) and im.get("id")):
+                                    continue
+                                mid = im["id"]
+                                existing = cur_by_id.get(mid)
+                                if not existing:
+                                    cur_by_id[mid] = im
+                                    continue
+                                merged_m = dict(im)
+                                merged_m["count"] = max(int(existing.get("count", 0) or 0), int(im.get("count", 0) or 0))
+                                merged_m["dailyTarget"] = max(
+                                    int(existing.get("dailyTarget", 0) or 0),
+                                    int(im.get("dailyTarget", 0) or 0),
+                                )
+                                dc: Dict[str, int] = {}
+                                for dsrc in (existing.get("dailyCounts") or {}, im.get("dailyCounts") or {}):
+                                    if isinstance(dsrc, dict):
+                                        for dk, dv in dsrc.items():
+                                            dc[str(dk)] = max(dc.get(str(dk), 0), int(dv or 0))
+                                merged_m["dailyCounts"] = dc
+                                # Merge sessions by id, keeping max count
+                                sess_map: Dict[str, Dict[str, Any]] = {}
+                                for s_list in (existing.get("sessions") or [], im.get("sessions") or []):
+                                    for s in s_list:
+                                        if isinstance(s, dict) and s.get("id"):
+                                            prev = sess_map.get(s["id"])
+                                            if prev is None:
+                                                sess_map[s["id"]] = dict(s)
+                                            else:
+                                                prev["count"] = max(int(prev.get("count", 0) or 0), int(s.get("count", 0) or 0))
+                                if sess_map:
+                                    merged_m["sessions"] = list(sess_map.values())
+                                for opt_k in ("customTapChimePath", "customMalaChimePath", "customKey", "deityImage", "updatedAt"):
+                                    if not merged_m.get(opt_k) and existing.get(opt_k):
+                                        merged_m[opt_k] = existing[opt_k]
+                                cur_by_id[mid] = merged_m
                             cur_mj["mantras"] = list(cur_by_id.values())
                             merged_mantra_json = json.dumps(cur_mj, ensure_ascii=False)
                         except Exception:
                             merged_mantra_json = None
+
+                    inc_settings = src_tables.get("app_settings", [])
+                    has_inc_notes = any(r.get("key") == "textwriter_notes_json" for r in inc_settings if isinstance(r, dict))
+                    inc_draft_val = next(
+                        (r.get("value") for r in inc_settings if isinstance(r, dict) and r.get("key") == "textwriter_draft"),
+                        None,
+                    )
+                    if not has_inc_notes and inc_draft_val:
+                        cur_notes_row = conn.execute("SELECT value FROM app_settings WHERE key = 'textwriter_notes_json';").fetchone()
+                        if cur_notes_row and cur_notes_row["value"]:
+                            try:
+                                cur_tabs = json.loads(cur_notes_row["value"])
+                                if isinstance(cur_tabs, list):
+                                    if not any(isinstance(t, dict) and t.get("content") == inc_draft_val for t in cur_tabs):
+                                        cur_tabs.append({
+                                            "id": f"imported_{uuid.uuid4().hex[:8]}",
+                                            "title": "Imported Draft",
+                                            "content": str(inc_draft_val),
+                                        })
+                                    merged_notes_json = json.dumps(cur_tabs, ensure_ascii=False)
+                            except Exception:
+                                merged_notes_json = None
 
                 # Copy rows column-intersection-safely (supports older schema versions cleanly)
                 for tbl in GLOBAL_BACKUP_TABLES:
@@ -704,5 +760,11 @@ class JobDatabase:
                             imported_counts[tbl] += 1
                         except sqlite3.IntegrityError:
                             pass
+
+                if merged_notes_json is not None:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('textwriter_notes_json', ?);",
+                        (merged_notes_json,),
+                    )
 
             return {"format": info["format"], "mode": mode, "counts": imported_counts, "safety_backup": safety_path}

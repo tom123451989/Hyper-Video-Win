@@ -37,6 +37,7 @@ class MP4AutoBridge(QObject):
     cycle_completed = Signal(object)     # MP4CycleResult
     run_finished = Signal(list)          # List[MP4CycleResult]
     run_failed = Signal(str)
+    watch_trigger_ready = Signal(tuple)  # Stable file signature ready for GUI trigger
 
 
 class MP4AutoWorkspace(QWidget):
@@ -60,6 +61,7 @@ class MP4AutoWorkspace(QWidget):
         self.bridge.cycle_completed.connect(self._on_cycle_completed)
         self.bridge.run_finished.connect(self._on_run_finished)
         self.bridge.run_failed.connect(self._on_run_failed)
+        self.bridge.watch_trigger_ready.connect(self._on_watch_trigger_ready)
 
         self._is_running = False
         self._cancel_event: Optional[threading.Event] = None
@@ -74,6 +76,7 @@ class MP4AutoWorkspace(QWidget):
         self._watch_timer.setInterval(30000)
         self._watch_timer.timeout.connect(self._watch_tick)
         self._watch_last_signature: Tuple[str, ...] = ()
+        self._watch_ignored_outputs: set[str] = set()
 
         self._build_ui()
         self._load_saved_settings()
@@ -180,7 +183,7 @@ class MP4AutoWorkspace(QWidget):
         lbl_hw_badge.setStyleSheet(f"color: {hw_color}; font-size: 11px; padding: 6px 12px; font-weight: 600;")
         s_layout.addWidget(lbl_hw_badge)
 
-        lbl_version = QLabel("v2.0 • Hyper Set Tools • By Chotu TPP")
+        lbl_version = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
         lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px;")
         s_layout.addWidget(lbl_version)
 
@@ -583,18 +586,24 @@ class MP4AutoWorkspace(QWidget):
             candidates = match_mp4_files(folder, prefix)
         except Exception:
             return
-        if len(candidates) < 2:
+        external_candidates = [p for p in candidates if p.name not in self._watch_ignored_outputs]
+        if len(external_candidates) < 2 and not (len(candidates) >= 2 and not self._watch_last_signature):
             return
-        sig = tuple(sorted(p.name for p in candidates))
+        sig = tuple(sorted(p.name for p in external_candidates or candidates))
         if sig == self._watch_last_signature:
             return
 
         def _stability_probe():
             if MP4AutoEngine.are_files_stable(candidates, settle_seconds=1.0):
-                self._watch_last_signature = sig
-                QTimer.singleShot(0, self._start_processing)
+                self.bridge.watch_trigger_ready.emit(sig)
 
         threading.Thread(target=_stability_probe, daemon=True).start()
+
+    def _on_watch_trigger_ready(self, sig: tuple) -> None:
+        if self._is_running or sig == self._watch_last_signature:
+            return
+        self._watch_last_signature = sig
+        self._start_processing()
 
     def _preview_retention_prune(self) -> None:
         folder = self.folder_edit.text().strip()
@@ -822,6 +831,8 @@ class MP4AutoWorkspace(QWidget):
             self.lbl_elapsed.setText(f"{eh:02d}:{em:02d}:{es:02d}" if eh > 0 else f"{em:02d}:{es:02d}")
 
     def _on_cycle_completed(self, res: MP4CycleResult) -> None:
+        if res.output_filename:
+            self._watch_ignored_outputs.add(res.output_filename)
         row_idx = self.table_results.rowCount()
         self.table_results.insertRow(row_idx)
         self.table_results.setItem(row_idx, 0, QTableWidgetItem(str(res.cycle)))

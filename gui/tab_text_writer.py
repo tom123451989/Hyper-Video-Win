@@ -620,27 +620,36 @@ class TextWriterWorkspace(QWidget):
 
         self.edit_archive_path = QLineEdit()
         self.edit_archive_path.setPlaceholderText("Optional archive .md file path...")
-        self.edit_archive_path.setMaximumWidth(280)
+        self.edit_archive_path.setMinimumWidth(220)
+        self.edit_archive_path.setMaximumWidth(340)
         self.edit_archive_path.setEnabled(False)
-        arch_row.addWidget(self.edit_archive_path)
+        arch_row.addWidget(self.edit_archive_path, 1)
 
-        self.btn_browse_archive = QPushButton("📁")
-        self.btn_browse_archive.setFixedWidth(34)
+        self.btn_browse_archive = QPushButton("📁 Browse")
         self.btn_browse_archive.setEnabled(False)
         self.btn_browse_archive.setToolTip("Choose .md file to receive purged text chunks")
         self.btn_browse_archive.clicked.connect(self._browse_archive_path)
         arch_row.addWidget(self.btn_browse_archive)
 
-        arch_row.addSpacing(12)
+        self.btn_view_archive = QPushButton("📜 View Archive")
+        self.btn_view_archive.setFocusPolicy(Qt.NoFocus)
+        self.btn_view_archive.setToolTip("Inspect and search purged archive lines without leaving Text Writer")
+        self.btn_view_archive.clicked.connect(self._open_archive_drawer)
+        arch_row.addWidget(self.btn_view_archive)
+        arch_row.addStretch()
+        ctrl_col.addLayout(arch_row)
+
+        paste_key_row = QHBoxLayout()
+        paste_key_row.setSpacing(8)
 
         self.lbl_pk_hdr = QLabel("⌨️ Paste Key:")
         self.lbl_pk_hdr.setStyleSheet("font-size: 12px; font-weight: 700; color: #3aa0ff;")
-        arch_row.addWidget(self.lbl_pk_hdr)
+        paste_key_row.addWidget(self.lbl_pk_hdr)
 
         self.lbl_custom_paste_key = QLabel("None")
         self.lbl_custom_paste_key.setStyleSheet("font-size: 12px; font-weight: 600;")
         self.lbl_custom_paste_key.setToolTip("Mapped key (hold down in editor to repeat-paste at full speed)")
-        arch_row.addWidget(self.lbl_custom_paste_key)
+        paste_key_row.addWidget(self.lbl_custom_paste_key)
 
         self.btn_map_paste_key = QPushButton("🎯 Map Key")
         self.btn_map_paste_key.setFocusPolicy(Qt.NoFocus)
@@ -650,7 +659,7 @@ class TextWriterWorkspace(QWidget):
             "Click, then press ANY keyboard key. Pressing or holding it in the editor pastes at full speed!"
         )
         self.btn_map_paste_key.clicked.connect(self._start_capture_paste_key)
-        arch_row.addWidget(self.btn_map_paste_key)
+        paste_key_row.addWidget(self.btn_map_paste_key)
 
         self.btn_clear_paste_key = QPushButton("Reset")
         self.btn_clear_paste_key.setFocusPolicy(Qt.NoFocus)
@@ -658,7 +667,7 @@ class TextWriterWorkspace(QWidget):
         self.btn_clear_paste_key.setStyleSheet("padding: 3px 10px; font-size: 12px;")
         self.btn_clear_paste_key.setEnabled(False)
         self.btn_clear_paste_key.clicked.connect(self._clear_custom_paste_key)
-        arch_row.addWidget(self.btn_clear_paste_key)
+        paste_key_row.addWidget(self.btn_clear_paste_key)
 
         self.combo_paste_sep = QComboBox()
         self.combo_paste_sep.setFocusPolicy(Qt.NoFocus)
@@ -669,23 +678,17 @@ class TextWriterWorkspace(QWidget):
         self.combo_paste_sep.addItem("Sep: Tab", "tab")
         self.combo_paste_sep.addItem("Sep: Time + \\n", "timestamp")
         self.combo_paste_sep.currentIndexChanged.connect(lambda _i: self._save_settings())
-        arch_row.addWidget(self.combo_paste_sep)
+        paste_key_row.addWidget(self.combo_paste_sep)
 
         self.combo_paste_delay = QComboBox()
         self.combo_paste_delay.setFocusPolicy(Qt.NoFocus)
         for ms_val, lbl_ms in ((0, "Speed: Full"), (25, "25ms"), (50, "50ms"), (100, "100ms"), (200, "200ms"), (250, "250ms")):
             self.combo_paste_delay.addItem(lbl_ms, ms_val)
         self.combo_paste_delay.currentIndexChanged.connect(lambda _i: self._save_settings())
-        arch_row.addWidget(self.combo_paste_delay)
+        paste_key_row.addWidget(self.combo_paste_delay)
 
-        self.btn_view_archive = QPushButton("📜 Archive")
-        self.btn_view_archive.setFocusPolicy(Qt.NoFocus)
-        self.btn_view_archive.setToolTip("Inspect and search purged archive lines without leaving Text Writer")
-        self.btn_view_archive.clicked.connect(self._open_archive_drawer)
-        arch_row.addWidget(self.btn_view_archive)
-
-        arch_row.addStretch()
-        ctrl_col.addLayout(arch_row)
+        paste_key_row.addStretch()
+        ctrl_col.addLayout(paste_key_row)
 
         m_layout.addWidget(ctrl_frame)
 
@@ -1300,7 +1303,21 @@ class TextWriterWorkspace(QWidget):
         if len(self._note_tabs) <= 1 or not (0 <= index < len(self._note_tabs)):
             return
         self._sync_active_tab_from_editor()
+        tab = self._note_tabs[index]
+        content = str(tab.get("content") or "").strip()
+        title = str(tab.get("title") or f"Note {index + 1}")
+        if content and content != DEFAULT_WELCOME_NOTE.strip():
+            ans = QMessageBox.question(
+                self,
+                "Close Note Tab",
+                f"Close '{title}'? Unsaved notes in this tab will be discarded.",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if ans != QMessageBox.Yes:
+                return
         self._note_tabs.pop(index)
+        if index < self._active_note_idx:
+            self._active_note_idx -= 1
         self._active_note_idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
         self._rebuild_note_tab_bar()
         self._load_active_tab_into_editor()

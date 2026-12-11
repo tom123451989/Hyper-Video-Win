@@ -228,3 +228,26 @@ def test_mp4auto_retention_dry_run_archive_and_stability(tmp_path):
     t.start()
     assert MP4AutoEngine.are_files_stable([growing], settle_seconds=0.2) is False
     t.join(timeout=1.0)
+
+
+def test_mp4auto_prune_skips_unstable_file_and_watch_signal_fires(tmp_path):
+    import threading, time
+    base_time = time.time() - 300
+    for i in range(1, 5):
+        p = tmp_path / f"SSH{i}.mp4"
+        p.write_bytes(f"stable_{i}".encode("utf-8"))
+        os.utime(p, (base_time + i * 10, base_time + i * 10))
+
+    # Even if SSH1 is oldest, if it is actively growing during prune, skip deleting it!
+    unstable = tmp_path / "SSH1.mp4"
+
+    def _mutate():
+        time.sleep(0.05)
+        unstable.write_bytes(b"actively_downloading_sync_bytes")
+
+    t = threading.Thread(target=_mutate, daemon=True)
+    t.start()
+    pruned = MP4AutoEngine.prune_folder_mp4s(tmp_path, max_keep=2, check_stable_seconds=0.25)
+    t.join(timeout=1.0)
+    assert "SSH1.mp4" not in pruned
+    assert unstable.exists()

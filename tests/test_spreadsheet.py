@@ -375,6 +375,10 @@ def test_v240_formulas_autofill_condformat_validation_freeze_charts(qapp, tmp_pa
     assert (ws.table.item(2, 1).data(ROLE_STYLE) or {}).get("bg", "") == ""
     assert get_validation_choices(sh_gui, 1, 2) == ["Open", "Closed", "Hold"]
     assert ws.frozen_top_table.isVisible() is True
+    assert ws.frozen_left_table.isVisible() is True
+    # Duplicate Row 1 must not stay visible below frozen_top_table!
+    assert ws.table.isRowHidden(0) is True
+    assert ws.table.isColumnHidden(0) is True
 
     # Delegate creates QComboBox editor for validated cell
     ed = ws.delegate.createEditor(ws.table, QStyleOptionViewItem(), ws.table.model().index(1, 2))

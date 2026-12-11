@@ -217,3 +217,54 @@ def test_import_legacy_v230_backup_without_video_presets(tmp_path):
     res_rep = dst_db.import_global_database(legacy_db_path, merge_mode="replace")
     assert res_rep["counts"]["video_presets"] == 0
     assert dst_db.list_video_presets() == []
+
+
+def test_global_db_merge_preserves_mantra_sankalp_and_legacy_textwriter_draft(tmp_path):
+    import json, datetime
+    target_db = JobDatabase(str(tmp_path / "target_merge.db"))
+    today_str = datetime.date.today().isoformat()
+    target_state = {
+        "activeId": "starter",
+        "mantras": [{
+            "id": "starter",
+            "name": "My first mantra",
+            "text": "Om",
+            "count": 50,
+            "dailyTarget": 108,
+            "dailyCounts": {today_str: 50},
+            "sessions": [{"id": "s1", "name": "S1", "count": 50}],
+            "activeSessionId": "s1",
+        }],
+    }
+    target_db.set_setting("mantra_jaap_state", json.dumps(target_state))
+    target_db.set_setting("textwriter_notes_json", json.dumps([{"id": "n1", "title": "Note 1", "content": "Current"}]))
+
+    # Legacy v2.3.0 backup has starter mantra WITHOUT dailyTarget/dailyCounts + legacy textwriter_draft ONLY
+    legacy_db_path = str(tmp_path / "legacy_merge.db")
+    conn = sqlite3.connect(legacy_db_path)
+    conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+    legacy_state = {
+        "activeId": "starter",
+        "mantras": [{
+            "id": "starter",
+            "name": "My first mantra",
+            "text": "Om",
+            "count": 20,
+            "sessions": [{"id": "s1", "name": "S1", "count": 20}],
+            "activeSessionId": "s1",
+        }],
+    }
+    conn.execute("INSERT INTO app_settings VALUES ('mantra_jaap_state', ?);", (json.dumps(legacy_state),))
+    conn.execute("INSERT INTO app_settings VALUES ('textwriter_draft', '# Legacy Draft Imported');")
+    conn.commit()
+    conn.close()
+
+    target_db.import_global_database(legacy_db_path, merge_mode="merge")
+    merged_mj = json.loads(target_db.get_setting("mantra_jaap_state"))
+    starter = next(m for m in merged_mj["mantras"] if m["id"] == "starter")
+    assert starter["dailyTarget"] == 108
+    assert starter["dailyCounts"][today_str] == 50
+
+    merged_notes = json.loads(target_db.get_setting("textwriter_notes_json"))
+    assert any("# Legacy Draft Imported" in str(n.get("content", "")) for n in merged_notes)
+    target_db.close()

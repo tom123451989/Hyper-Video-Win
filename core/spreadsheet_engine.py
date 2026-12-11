@@ -2271,9 +2271,10 @@ def compute_autofill_values(
         except ValueError:
             pass
 
-    # 4. Trailing integer pattern (e.g., "Task 1", "Q1") increments sequentially
+    # 4. Trailing integer pattern (e.g., "Task 1", "Q1") increments sequentially,
+    # while bare numbers like "-5" or "5" repeat rather than incrementing as "-6".
     m = re.match(r"^(.*?)(\d+)$", last_raw)
-    if len(raws) == 1 and m:
+    if len(raws) == 1 and m and _try_float(last_raw.strip()) is None:
         prefix, num_s = m.group(1), m.group(2)
         width = len(num_s)
         start_val = int(num_s)

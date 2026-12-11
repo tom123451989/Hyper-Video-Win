@@ -35,10 +35,12 @@ class TabSettings(QWidget):
     theme_changed = Signal(str)
     global_db_import_requested = Signal()
     global_db_export_requested = Signal()
+    _update_checked = Signal(dict)
 
     def __init__(self, db: JobDatabase, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.db = db
+        self._update_checked.connect(self._handle_update_result)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
@@ -290,7 +292,7 @@ class TabSettings(QWidget):
 
         def _worker():
             res = check_latest_github_release()
-            QTimer.singleShot(0, lambda r=res: self._handle_update_result(r))
+            self._update_checked.emit(res)
 
         threading.Thread(target=_worker, daemon=True).start()
 

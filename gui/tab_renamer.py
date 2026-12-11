@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QHeaderView, QFrame,
     QMessageBox, QSplitter, QScrollArea, QInputDialog
 )
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap, QColor
 
 from core.database import JobDatabase
@@ -32,6 +32,7 @@ class RenamerWorkspace(QWidget):
     theme_toggle_requested = Signal()
     theme_selected = Signal(str)
     about_requested = Signal()
+    _media_probe_ready = Signal()
 
     def __init__(self, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -43,6 +44,7 @@ class RenamerWorkspace(QWidget):
         self.presets: List[Dict] = RenamerEngine.load_presets(self.db)
         self._media_meta_cache: Dict[str, Dict[str, str]] = {}
         self._probing_media = False
+        self._media_probe_ready.connect(self.refresh_preview)
 
         self._build_ui()
         self._load_saved_settings()
@@ -123,7 +125,7 @@ class RenamerWorkspace(QWidget):
         self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
         s_layout.addWidget(self.btn_theme_toggle)
 
-        lbl_version = QLabel("v2.0 • Hyper Set Tools • By Chotu TPP")
+        lbl_version = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
         lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px; padding-top: 6px;")
         s_layout.addWidget(lbl_version)
 
@@ -569,7 +571,7 @@ class RenamerWorkspace(QWidget):
                             self._media_meta_cache[fp] = RenamerEngine.probe_media_tokens(fp)
                     finally:
                         self._probing_media = False
-                        QTimer.singleShot(0, self.refresh_preview)
+                        self._media_probe_ready.emit()
 
                 threading.Thread(target=_probe_bg, daemon=True).start()
 
@@ -613,8 +615,11 @@ class RenamerWorkspace(QWidget):
             msg = f"{len(self.preview_rows)} file(s) • {planned} planned rename(s)"
             if conflicts:
                 msg += f" • ⚠️ {conflicts} conflict(s)"
+            self.lbl_status.setStyleSheet("")
             self.lbl_status.setText(msg)
         except Exception as exc:
+            err_col = "#FF6B6B" if is_dark_theme(get_current_theme()) else "#D13438"
+            self.lbl_status.setStyleSheet(f"color: {err_col}; font-weight: 700;")
             self.lbl_status.setText(f"Settings error: {exc}")
 
     def apply_rename(self) -> None:

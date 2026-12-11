@@ -318,7 +318,7 @@ class MainWindow(QMainWindow):
 
         s_layout.addWidget(lbl_hw_badge)
 
-        lbl_version = QLabel("v2.3 • Hyper Set Tools • By Chotu TPP")
+        lbl_version = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
         lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px;")
         s_layout.addWidget(lbl_version)
 

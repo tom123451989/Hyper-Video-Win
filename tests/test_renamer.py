@@ -163,3 +163,31 @@ def test_renamer_regex_case_tokens_and_presets(tmp_path):
     RenamerEngine.save_presets(presets, db=db)
     assert RenamerEngine.load_presets(db=db) == presets
     db.close()
+
+
+def test_renamer_media_probe_signal_updates_preview_from_thread(tmp_path, monkeypatch):
+    import sys, time
+    from PySide6.QtWidgets import QApplication
+    from gui.tab_renamer import RenamerWorkspace
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    f1 = tmp_path / "demo_clip.mp4"
+    f1.write_bytes(b"fake")
+    monkeypatch.setattr(
+        RenamerEngine,
+        "probe_media_tokens",
+        staticmethod(lambda _p: {"duration_s": "9s", "resolution": "1280x720", "fps": "30fps"}),
+    )
+
+    rw = RenamerWorkspace(db=None)
+    rw.files = [str(f1)]
+    rw.combo_mode.setCurrentText("Custom Template")
+    rw.edit_template.setText("{name}_{resolution}_{fps}")
+    rw.refresh_preview()
+
+    deadline = time.monotonic() + 2.0
+    while rw.table_preview.rowCount() > 0 and "1280x720_30fps" not in rw.table_preview.item(0, 1).text() and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+    assert "1280x720_30fps" in rw.table_preview.item(0, 1).text()
+    rw.close()

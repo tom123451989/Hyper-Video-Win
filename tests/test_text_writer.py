@@ -368,3 +368,30 @@ def test_text_writer_multitabs_separator_throttle_snippets(qapp, tmp_path, monke
     assert tw2.combo_paste_sep.currentData() == "newline"
     assert "QuickSig" in tw2.get_pinned_snippets()
     win2.close()
+
+
+def test_text_writer_tab_close_confirm_and_index_shift(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    db_path = str(tmp_path / "tw_tabs.db")
+    win = MainWindow(db_path=db_path)
+    win.switch_app("textwriter")
+    tw = win.textwriter_workspace
+    tw.editor.setPlainText("Tab One Important Content")
+    tw.add_note_tab("Tab Two")
+    tw.editor.setPlainText("Tab Two Important Content")
+    tw.add_note_tab("Tab Three")
+    tw.editor.setPlainText("Tab Three Active")
+
+    # Declining confirmation must keep non-empty tab 0 intact
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
+    tw._close_note_tab(0)
+    assert tw.get_note_tab_count() == 3
+
+    # Accepting confirmation on tab 0 while active index is 2 must keep "Tab Three Active" selected!
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    tw._close_note_tab(0)
+    assert tw.get_note_tab_count() == 2
+    assert tw._active_note_idx == 1
+    assert tw.editor.toPlainText() == "Tab Three Active"
+    win.close()

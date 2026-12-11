@@ -1083,21 +1083,32 @@ class SpreadsheetWorkspace(QWidget):
         fl_l.addStretch()
         m_layout.addWidget(self.filter_bar)
 
-        # Row D: Core Spreadsheet Grid + Synced Frozen Top-Row Header Overlay
+        # Row D: Core Spreadsheet Grid + 4-Quadrant Synced Frozen Panes
         grid_container = QWidget()
-        grid_v = QVBoxLayout(grid_container)
-        grid_v.setContentsMargins(0, 0, 0, 0)
-        grid_v.setSpacing(0)
+        grid_g = QGridLayout(grid_container)
+        grid_g.setContentsMargins(0, 0, 0, 0)
+        grid_g.setSpacing(0)
 
-        self.frozen_top_table = QTableWidget()
-        self.frozen_top_table.setObjectName("FrozenTopGrid")
-        self.frozen_top_table.horizontalHeader().setVisible(False)
-        self.frozen_top_table.verticalHeader().setFixedWidth(44)
-        self.frozen_top_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.frozen_top_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.frozen_top_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.frozen_top_table.setVisible(False)
-        grid_v.addWidget(self.frozen_top_table)
+        def _make_frozen_pane(obj_name: str) -> QTableWidget:
+            t = QTableWidget()
+            t.setObjectName(obj_name)
+            t.setSelectionMode(QAbstractItemView.ContiguousSelection)
+            t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+            t.setWordWrap(True)
+            t.horizontalHeader().setSectionsMovable(False)
+            t.verticalHeader().setFixedWidth(44)
+            t.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            t.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            t.setVisible(False)
+            return t
+
+        self.frozen_corner_table = _make_frozen_pane("FrozenCornerGrid")
+        self.frozen_top_table = _make_frozen_pane("FrozenTopGrid")
+        self.frozen_left_table = _make_frozen_pane("FrozenLeftGrid")
+
+        grid_g.addWidget(self.frozen_corner_table, 0, 0)
+        grid_g.addWidget(self.frozen_top_table, 0, 1)
+        grid_g.addWidget(self.frozen_left_table, 1, 0)
 
         self.table = SpreadsheetTableWidget()
         self.table.setObjectName("SpreadsheetGrid")
@@ -1110,16 +1121,24 @@ class SpreadsheetWorkspace(QWidget):
         self.table.verticalHeader().setDefaultSectionSize(24)
         self.table.verticalHeader().setFixedWidth(44)
         self.table.horizontalHeader().setSectionsMovable(False)
+        grid_g.addWidget(self.table, 1, 1)
+        grid_g.setRowStretch(1, 1)
+        grid_g.setColumnStretch(1, 1)
 
         self.delegate = SpreadsheetDelegate(self.table)
         self.delegate.rawEdited.connect(self._on_cell_edited)
-        self.table.setItemDelegate(self.delegate)
-        self.frozen_top_table.setItemDelegate(self.delegate)
+        for gt in (self.table, self.frozen_corner_table, self.frozen_top_table, self.frozen_left_table):
+            gt.setItemDelegate(self.delegate)
 
         self.table.horizontalScrollBar().valueChanged.connect(
             self.frozen_top_table.horizontalScrollBar().setValue
         )
+        self.table.verticalScrollBar().valueChanged.connect(
+            self.frozen_left_table.verticalScrollBar().setValue
+        )
         self.frozen_top_table.cellClicked.connect(lambda r, c: self.table.setCurrentCell(r, c))
+        self.frozen_left_table.cellClicked.connect(lambda r, c: self.table.setCurrentCell(r, c))
+        self.frozen_corner_table.cellClicked.connect(lambda r, c: self.table.setCurrentCell(r, c))
 
         self.table.currentCellChanged.connect(self._on_current_cell_changed)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
@@ -1134,8 +1153,6 @@ class SpreadsheetWorkspace(QWidget):
         self.table.fillRightRequested.connect(self.fill_right_selection)
         self.table.autofillDragged.connect(self.autofill_drag_to)
         self.table.contextActionRequested.connect(self._handle_context_action)
-
-        grid_v.addWidget(self.table, 1)
         m_layout.addWidget(grid_container, 1)
 
         # Row E: Sheet Tabs + Live Status Footer
@@ -1274,6 +1291,7 @@ class SpreadsheetWorkspace(QWidget):
         m.addAction("▦ Toggle Gridlines", self._toggle_gridlines)
         m.addSeparator()
         m.addAction("🧊 Freeze Top Row (Row 1)", lambda: self._set_freeze(1, 0))
+        m.addAction("🧊 Freeze First Column (Col A)", lambda: self._set_freeze(0, 1))
         m.addAction("🧊 Freeze Up To Current Cell", self._freeze_at_current)
         m.addAction("🔓 Unfreeze All Panes", lambda: self._set_freeze(0, 0))
         m.addSeparator()
@@ -1956,39 +1974,114 @@ class SpreadsheetWorkspace(QWidget):
             self._render_sheet_to_grid()
             self.schedule_save()
 
+    def _clone_frozen_item(self, r: int, c: int) -> QTableWidgetItem:
+        src = self.table.item(r, c)
+        clone = QTableWidgetItem(src.text() if src else "")
+        if src:
+            for role in (ROLE_RAW, ROLE_STYLE, ROLE_NUMERIC, ROLE_COND_STYLE, ROLE_VALIDATION):
+                clone.setData(role, src.data(role))
+        return clone
+
     def _sync_frozen_top_overlay(self, sh: Dict[str, Any], rc: int, cc: int, default_w: int, default_h: int) -> None:
         fr = min(rc, max(0, int(sh.get("freezeRows") or 0)))
-        if fr <= 0:
+        fc = min(cc, max(0, int(sh.get("freezeCols") or 0)))
+
+        # Hide frozen rows/cols inside main grid so Row 1 / Col A are never duplicated visually
+        self.table.horizontalHeader().setVisible(fr == 0)
+        self.table.verticalHeader().setVisible(fc == 0)
+        for r in range(rc):
+            self.table.setRowHidden(r, r < fr)
+        for c in range(cc):
+            self.table.setColumnHidden(c, c < fc)
+
+        hdr_h = max(24, self.table.horizontalHeader().height() or 26)
+        vhdr_w = self.table.verticalHeader().width() or 44
+
+        frozen_rows_h = sum(int((sh.get("rowHeights") or {}).get(str(r), default_h)) for r in range(fr))
+        frozen_cols_w = sum(int((sh.get("colWidths") or {}).get(str(c), default_w)) for c in range(fc))
+
+        # 1. Top Frozen Pane
+        if fr > 0:
+            self.frozen_top_table.clearSpans()
+            self.frozen_top_table.setRowCount(fr)
+            self.frozen_top_table.setColumnCount(cc)
+            self.frozen_top_table.setHorizontalHeaderLabels([col_index_to_label(c) for c in range(cc)])
+            self.frozen_top_table.horizontalHeader().setVisible(True)
+            self.frozen_top_table.verticalHeader().setVisible(fc == 0)
+            self.frozen_top_table.setVerticalHeaderLabels([str(r + 1) for r in range(fr)])
+            for r in range(fr):
+                rh = int((sh.get("rowHeights") or {}).get(str(r), default_h))
+                self.frozen_top_table.setRowHeight(r, rh)
+                for c in range(cc):
+                    self.frozen_top_table.setItem(r, c, self._clone_frozen_item(r, c))
+            for c in range(cc):
+                w = int((sh.get("colWidths") or {}).get(str(c), default_w))
+                self.frozen_top_table.setColumnWidth(c, w)
+                self.frozen_top_table.setColumnHidden(c, c < fc)
+            for r0, c0, rs, cs in sh.get("merges", []):
+                if r0 < fr and r0 + rs <= fr and c0 + cs <= cc and (rs > 1 or cs > 1):
+                    self.frozen_top_table.setSpan(r0, c0, rs, cs)
+            self.frozen_top_table.setFixedHeight(min(260, hdr_h + frozen_rows_h + 2))
+            self.frozen_top_table.setVisible(True)
+            self.frozen_top_table.horizontalScrollBar().setValue(self.table.horizontalScrollBar().value())
+        else:
             self.frozen_top_table.setVisible(False)
             self.frozen_top_table.setRowCount(0)
-            return
-        self.frozen_top_table.clearSpans()
-        self.frozen_top_table.setRowCount(fr)
-        self.frozen_top_table.setColumnCount(cc)
-        self.frozen_top_table.setVerticalHeaderLabels([str(r + 1) for r in range(fr)])
-        total_h = 2
-        for r in range(fr):
-            rh = int((sh.get("rowHeights") or {}).get(str(r), default_h))
-            self.frozen_top_table.setRowHeight(r, rh)
-            total_h += rh
-            for c in range(cc):
-                src = self.table.item(r, c)
-                clone = QTableWidgetItem(src.text() if src else "")
-                if src:
-                    clone.setData(ROLE_RAW, src.data(ROLE_RAW))
-                    clone.setData(ROLE_STYLE, src.data(ROLE_STYLE))
-                    clone.setData(ROLE_NUMERIC, src.data(ROLE_NUMERIC))
-                    clone.setData(ROLE_COND_STYLE, src.data(ROLE_COND_STYLE))
-                self.frozen_top_table.setItem(r, c, clone)
-        for c in range(cc):
-            w = int((sh.get("colWidths") or {}).get(str(c), default_w))
-            self.frozen_top_table.setColumnWidth(c, w)
-        for r0, c0, rs, cs in sh.get("merges", []):
-            if r0 < fr and r0 + rs <= fr and c0 + cs <= cc and (rs > 1 or cs > 1):
-                self.frozen_top_table.setSpan(r0, c0, rs, cs)
-        self.frozen_top_table.setFixedHeight(min(220, total_h))
-        self.frozen_top_table.setVisible(True)
-        self.frozen_top_table.horizontalScrollBar().setValue(self.table.horizontalScrollBar().value())
+
+        # 2. Left Frozen Pane
+        if fc > 0:
+            self.frozen_left_table.clearSpans()
+            self.frozen_left_table.setRowCount(rc)
+            self.frozen_left_table.setColumnCount(fc)
+            self.frozen_left_table.setHorizontalHeaderLabels([col_index_to_label(c) for c in range(fc)])
+            self.frozen_left_table.horizontalHeader().setVisible(fr == 0)
+            self.frozen_left_table.verticalHeader().setVisible(True)
+            self.frozen_left_table.setVerticalHeaderLabels([str(r + 1) for r in range(rc)])
+            for c in range(fc):
+                w = int((sh.get("colWidths") or {}).get(str(c), default_w))
+                self.frozen_left_table.setColumnWidth(c, w)
+            for r in range(rc):
+                rh = int((sh.get("rowHeights") or {}).get(str(r), default_h))
+                self.frozen_left_table.setRowHeight(r, rh)
+                self.frozen_left_table.setRowHidden(r, r < fr)
+                for c in range(fc):
+                    self.frozen_left_table.setItem(r, c, self._clone_frozen_item(r, c))
+            for r0, c0, rs, cs in sh.get("merges", []):
+                if c0 < fc and c0 + cs <= fc and r0 + rs <= rc and (rs > 1 or cs > 1):
+                    self.frozen_left_table.setSpan(r0, c0, rs, cs)
+            self.frozen_left_table.setFixedWidth(min(360, vhdr_w + frozen_cols_w + 2))
+            self.frozen_left_table.setVisible(True)
+            self.frozen_left_table.verticalScrollBar().setValue(self.table.verticalScrollBar().value())
+        else:
+            self.frozen_left_table.setVisible(False)
+            self.frozen_left_table.setColumnCount(0)
+
+        # 3. Top-Left Corner Intersection Pane
+        if fr > 0 and fc > 0:
+            self.frozen_corner_table.clearSpans()
+            self.frozen_corner_table.setRowCount(fr)
+            self.frozen_corner_table.setColumnCount(fc)
+            self.frozen_corner_table.setHorizontalHeaderLabels([col_index_to_label(c) for c in range(fc)])
+            self.frozen_corner_table.setVerticalHeaderLabels([str(r + 1) for r in range(fr)])
+            self.frozen_corner_table.horizontalHeader().setVisible(True)
+            self.frozen_corner_table.verticalHeader().setVisible(True)
+            for c in range(fc):
+                w = int((sh.get("colWidths") or {}).get(str(c), default_w))
+                self.frozen_corner_table.setColumnWidth(c, w)
+            for r in range(fr):
+                rh = int((sh.get("rowHeights") or {}).get(str(r), default_h))
+                self.frozen_corner_table.setRowHeight(r, rh)
+                for c in range(fc):
+                    self.frozen_corner_table.setItem(r, c, self._clone_frozen_item(r, c))
+            for r0, c0, rs, cs in sh.get("merges", []):
+                if r0 + rs <= fr and c0 + cs <= fc and (rs > 1 or cs > 1):
+                    self.frozen_corner_table.setSpan(r0, c0, rs, cs)
+            self.frozen_corner_table.setFixedWidth(self.frozen_left_table.width())
+            self.frozen_corner_table.setFixedHeight(self.frozen_top_table.height())
+            self.frozen_corner_table.setVisible(True)
+        else:
+            self.frozen_corner_table.setVisible(False)
+            self.frozen_corner_table.setRowCount(0)
 
     def _open_chart_dialog(self) -> None:
         top, left, bottom, right = self._selected_box()
@@ -2299,6 +2392,10 @@ class SpreadsheetWorkspace(QWidget):
         sh.setdefault("colWidths", {})[str(col)] = w
         if hasattr(self, "frozen_top_table") and self.frozen_top_table.isVisible():
             self.frozen_top_table.setColumnWidth(col, w)
+        if hasattr(self, "frozen_left_table") and self.frozen_left_table.isVisible() and col < self.frozen_left_table.columnCount():
+            self.frozen_left_table.setColumnWidth(col, w)
+        if hasattr(self, "frozen_corner_table") and self.frozen_corner_table.isVisible() and col < self.frozen_corner_table.columnCount():
+            self.frozen_corner_table.setColumnWidth(col, w)
         self.schedule_save()
 
     def _on_row_resized(self, row: int, _old: int, new_h: int) -> None:
@@ -2621,5 +2718,7 @@ class SpreadsheetWorkspace(QWidget):
             )
         if hasattr(self, "table"):
             self.table.viewport().update()
-        if hasattr(self, "frozen_top_table") and self.frozen_top_table.isVisible():
-            self.frozen_top_table.viewport().update()
+        for ft in ("frozen_top_table", "frozen_left_table", "frozen_corner_table"):
+            obj = getattr(self, ft, None)
+            if obj is not None and obj.isVisible():
+                obj.viewport().update()
