@@ -11,8 +11,32 @@ import json
 import uuid
 import datetime
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import threading
+
+GLOBAL_BACKUP_TABLES: Tuple[str, ...] = (
+    "jobs",
+    "rounds",
+    "hardware_metrics",
+    "app_settings",
+    "spreadsheets",
+    "video_presets",
+)
+_JSON_EXPORT_TABLES: Tuple[str, ...] = (
+    "jobs",
+    "rounds",
+    "app_settings",
+    "spreadsheets",
+    "video_presets",
+)
+_DELETE_ORDER_TABLES: Tuple[str, ...] = (
+    "rounds",
+    "jobs",
+    "hardware_metrics",
+    "app_settings",
+    "spreadsheets",
+    "video_presets",
+)
 
 
 def get_default_db_path() -> str:
@@ -162,10 +186,21 @@ class JobDatabase:
                 );
                 """)
 
+                conn.execute("""
+                CREATE TABLE IF NOT EXISTS video_presets (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """)
+
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_rounds_job_id ON rounds(job_id);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_time ON hardware_metrics(timestamp);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_spreadsheets_updated ON spreadsheets(updated_at DESC);")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_video_presets_updated ON video_presets(updated_at DESC);")
 
     def create_job(self, params: Dict[str, Any]) -> str:
         """Create a new video speedup/join job record."""
@@ -393,11 +428,58 @@ class JobDatabase:
             with conn:
                 conn.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);", (key, str(value)))
 
+    def save_video_preset(self, preset_id: Optional[str], name: str, config: Dict[str, Any]) -> str:
+        """Create or update a named HyperVideo encoding profile cleanly in SQLite."""
+        pid = (preset_id or "").strip() or str(uuid.uuid4())
+        clean_name = (name or "Preset").strip() or "Preset"
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        payload = json.dumps(config or {}, ensure_ascii=False)
+        with self._lock:
+            conn = self.get_connection()
+            with conn:
+                existing = conn.execute("SELECT created_at FROM video_presets WHERE id = ?;", (pid,)).fetchone()
+                created_at = existing["created_at"] if existing else now
+                conn.execute(
+                    "INSERT OR REPLACE INTO video_presets (id, name, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?);",
+                    (pid, clean_name, payload, created_at, now),
+                )
+        return pid
+
+    def list_video_presets(self) -> List[Dict[str, Any]]:
+        """Return saved HyperVideo presets ordered most recently updated first."""
+        with self._lock:
+            conn = self.get_connection()
+            rows = conn.execute(
+                "SELECT id, name, config_json, created_at, updated_at FROM video_presets ORDER BY updated_at DESC, name ASC;"
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                try:
+                    cfg = json.loads(r["config_json"]) if r["config_json"] else {}
+                except Exception:
+                    cfg = {}
+                out.append({
+                    "id": r["id"],
+                    "name": r["name"],
+                    "config": cfg if isinstance(cfg, dict) else {},
+                    "created_at": r["created_at"],
+                    "updated_at": r["updated_at"],
+                })
+            return out
+
+    def delete_video_preset(self, preset_id: str) -> bool:
+        """Delete a saved HyperVideo preset by id; returns True if deleted."""
+        with self._lock:
+            conn = self.get_connection()
+            with conn:
+                cur = conn.execute("DELETE FROM video_presets WHERE id = ?;", (preset_id,))
+                return cur.rowcount > 0
+
     # ------------------------------------------------------------------
     # Global Database Export, Inspection & Import (All 6 Apps Data)
     # ------------------------------------------------------------------
 
-    _GLOBAL_TABLES = ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets")
+    _GLOBAL_TABLES = GLOBAL_BACKUP_TABLES
 
     def get_table_counts(self) -> Dict[str, int]:
         """Return row counts for every application table in hyper_video.db."""
@@ -437,7 +519,7 @@ class JobDatabase:
         with self._lock:
             conn = self.get_connection()
             tables: Dict[str, List[Dict[str, Any]]] = {}
-            for tbl in ("jobs", "rounds", "app_settings", "spreadsheets"):
+            for tbl in _JSON_EXPORT_TABLES:
                 rows = conn.execute(f"SELECT * FROM {tbl};").fetchall()
                 tables[tbl] = [dict(r) for r in rows]
             payload = json.dumps(
@@ -504,7 +586,7 @@ class JobDatabase:
         tbls = parsed["tables"]
         counts = {
             t: len(tbls.get(t, [])) if isinstance(tbls.get(t), list) else 0
-            for t in ("jobs", "rounds", "app_settings", "spreadsheets")
+            for t in _JSON_EXPORT_TABLES
         }
         return {"format": "json", "valid": True, "tables": list(counts.keys()), "counts": counts}
 
@@ -545,7 +627,7 @@ class JobDatabase:
                 try:
                     cur = s_conn.execute("SELECT name FROM sqlite_master WHERE type='table';")
                     present = {r["name"] for r in cur.fetchall()}
-                    for tbl in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets"):
+                    for tbl in GLOBAL_BACKUP_TABLES:
                         if tbl in present:
                             rows = s_conn.execute(f"SELECT * FROM {tbl};").fetchall()
                             src_tables[tbl] = [dict(r) for r in rows]
@@ -558,14 +640,14 @@ class JobDatabase:
 
             conn = self.get_connection()
             dst_cols_by_tbl: Dict[str, List[str]] = {}
-            for tbl in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets"):
+            for tbl in GLOBAL_BACKUP_TABLES:
                 dst_cols_by_tbl[tbl] = [r["name"] for r in conn.execute(f"PRAGMA table_info({tbl});").fetchall()]
 
-            imported_counts: Dict[str, int] = {t: 0 for t in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets")}
+            imported_counts: Dict[str, int] = {t: 0 for t in GLOBAL_BACKUP_TABLES}
             with conn:
                 if mode == "replace":
                     # Delete in FK-safe order
-                    for tbl in ("rounds", "jobs", "hardware_metrics", "app_settings", "spreadsheets"):
+                    for tbl in _DELETE_ORDER_TABLES:
                         conn.execute(f"DELETE FROM {tbl};")
 
                 # Preserve union of mantras when merging two Mantra Jaap states
@@ -590,7 +672,7 @@ class JobDatabase:
                             merged_mantra_json = None
 
                 # Copy rows column-intersection-safely (supports older schema versions cleanly)
-                for tbl in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets"):
+                for tbl in GLOBAL_BACKUP_TABLES:
                     rows = src_tables.get(tbl, [])
                     if not rows:
                         continue

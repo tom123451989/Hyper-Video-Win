@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from core.database import JobDatabase
+from core.database import JobDatabase, GLOBAL_BACKUP_TABLES
 from core.mantra_jaap_engine import increment_jaap, set_custom_shortcut
 from gui.main_window import MainWindow
 
@@ -151,3 +151,69 @@ def test_global_json_merge_legacy_db_and_invalid_guards(qapp, tmp_path):
         win.db.import_global_database(db_file)
 
     win.close()
+
+
+def test_video_presets_crud_and_global_db_roundtrip(tmp_path):
+    assert "video_presets" in GLOBAL_BACKUP_TABLES
+    src_db = JobDatabase(str(tmp_path / "src_presets.db"))
+    pid = src_db.save_video_preset(
+        None,
+        "Reels 10x Fast",
+        {"speed_factor": 10.0, "join_times": 2, "full_repeats": 1, "crf": 24, "preset": "fast"},
+    )
+    assert pid
+    presets = src_db.list_video_presets()
+    assert len(presets) == 1
+    assert presets[0]["id"] == pid
+    assert presets[0]["name"] == "Reels 10x Fast"
+    assert presets[0]["config"]["speed_factor"] == 10.0
+
+    # Update existing preset id cleanly
+    src_db.save_video_preset(pid, "Reels 20x", {"speed_factor": 20.0, "crf": 22})
+    presets = src_db.list_video_presets()
+    assert len(presets) == 1
+    assert presets[0]["name"] == "Reels 20x"
+    assert presets[0]["config"]["speed_factor"] == 20.0
+
+    # Export to JSON & SQLite, then import into fresh DB
+    json_path = str(tmp_path / "with_presets.json")
+    db_path = str(tmp_path / "with_presets.db")
+    src_db.export_global_json(json_path)
+    src_db.export_global_db(db_path)
+
+    dst_db = JobDatabase(str(tmp_path / "dst_presets.db"))
+    res = dst_db.import_global_database(json_path, merge_mode="replace")
+    assert res["counts"]["video_presets"] == 1
+    assert dst_db.list_video_presets()[0]["name"] == "Reels 20x"
+
+    # Delete preset
+    assert dst_db.delete_video_preset(pid) is True
+    assert dst_db.list_video_presets() == []
+    assert dst_db.delete_video_preset(pid) is False
+
+
+def test_import_legacy_v230_backup_without_video_presets(tmp_path):
+    legacy_db_path = str(tmp_path / "legacy_v230.db")
+    conn = sqlite3.connect(legacy_db_path)
+    conn.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, name TEXT NOT NULL, input_file TEXT NOT NULL, output_dir TEXT NOT NULL, final_file TEXT NOT NULL, created_at TEXT NOT NULL);")
+    conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+    conn.execute("INSERT INTO app_settings VALUES ('startup_target', 'welcome');")
+    conn.commit()
+    conn.close()
+
+    info = JobDatabase.inspect_global_backup(legacy_db_path)
+    assert info["valid"] is True
+    assert info["counts"]["video_presets"] == 0
+
+    dst_db = JobDatabase(str(tmp_path / "target_v240.db"))
+    dst_db.save_video_preset(None, "Existing Preset", {"speed_factor": 5.0})
+
+    # Merge preserves local video_presets even though legacy DB lacks the table
+    res = dst_db.import_global_database(legacy_db_path, merge_mode="merge")
+    assert res["counts"]["video_presets"] == 0
+    assert len(dst_db.list_video_presets()) == 1
+
+    # Replace clears tables safely without error even though legacy DB lacks video_presets
+    res_rep = dst_db.import_global_database(legacy_db_path, merge_mode="replace")
+    assert res_rep["counts"]["video_presets"] == 0
+    assert dst_db.list_video_presets() == []
