@@ -45,6 +45,10 @@ from core.spreadsheet_engine import (
     rename_sheet,
     save_workbook_to_db,
     sort_sheet_rows,
+    compute_autofill_values,
+    evaluate_conditional_rules,
+    extract_chart_series,
+    get_validation_choices,
 )
 from gui.main_window import MainWindow
 
@@ -318,4 +322,87 @@ def test_spreadsheet_gui_integration_clipboard_undo_merge_and_themes(qapp, tmp_p
     win2 = MainWindow(db_path=db_path)
     assert win2.spreadsheet_workspace.workbook["name"] == saved_name
     assert win2.spreadsheet_workspace.table.rowSpan(2, 1) == 3  # Bytedance merge preserved!
+    win2.close()
+
+
+def test_v240_formulas_autofill_condformat_validation_freeze_charts(qapp, tmp_path):
+    from gui.tab_spreadsheet import ROLE_COND_STYLE, ROLE_STYLE, SheetChartDialog
+    from PySide6.QtWidgets import QComboBox, QStyleOptionViewItem
+
+    # 1. VLOOKUP + Auto-Fill engine
+    wb = create_starter_workbook("v2.4.0 Sheet")
+    sh = active_sheet(wb)
+    sh["cells"] = {
+        "A1": {"raw": "SKU-1"}, "B1": {"raw": "Widget"}, "C1": {"raw": "150"},
+        "A2": {"raw": "SKU-2"}, "B2": {"raw": "Gadget"}, "C2": {"raw": "275"},
+        "E1": {"raw": '=VLOOKUP("SKU-2", A1:C2, 2, FALSE)'},
+        "E2": {"raw": '=VLOOKUP("MISSING", A1:C2, 3, FALSE)'},
+    }
+    ev = evaluate_sheet(wb, sh["id"])
+    assert ev["E1"]["display"] == "Gadget"
+    assert ev["E2"]["error"] == "#N/A"
+
+    assert compute_autofill_values([{"raw": "10"}, {"raw": "20"}], 3, "row") == ["30", "40", "50"]
+    assert compute_autofill_values([{"raw": "2026-12-01"}], 2, "row") == ["2026-12-02", "2026-12-03"]
+    assert compute_autofill_values([{"raw": "Task 1"}], 2, "row") == ["Task 2", "Task 3"]
+    assert compute_autofill_values([{"raw": "=A1+$B$1"}], 2, "row") == ["=A2+$B$1", "=A3+$B$1"]
+
+    # 2. Conditional Formatting rule evaluation never mutates raw cell styles
+    rules = [{"range": "C1:C2", "op": ">", "value": "200", "bg": "#DFF6DD", "fg": "#107C41"}]
+    assert evaluate_conditional_rules(rules, ev["C1"], 0, 2) == {}
+    assert evaluate_conditional_rules(rules, ev["C2"], 1, 2) == {"bg": "#DFF6DD", "fg": "#107C41"}
+
+    # 3. Validation + Chart series + Workspace GUI integration
+    db_path = str(tmp_path / "sheets_v240.db")
+    win = MainWindow(db_path=db_path)
+    win.show()
+    win.switch_app("spreadsheet")
+    ws = win.spreadsheet_workspace
+    ws._on_cell_edited(0, 0, "Month")
+    ws._on_cell_edited(0, 1, "Sales")
+    ws._on_cell_edited(1, 0, "Jan")
+    ws._on_cell_edited(1, 1, "120")
+    ws._on_cell_edited(2, 0, "Feb")
+    ws._on_cell_edited(2, 1, "260")
+
+    sh_gui = active_sheet(ws.workbook)
+    sh_gui["condRules"] = [{"range": "B2:B3", "op": ">", "value": "200", "bg": "#FCE5CD", "fg": "#B45F06"}]
+    sh_gui["validations"] = {"C2:C3": ["Open", "Closed", "Hold"]}
+    ws._set_freeze(1, 1)
+    qapp.processEvents()
+
+    assert ws.table.item(2, 1).data(ROLE_COND_STYLE) == {"bg": "#FCE5CD", "fg": "#B45F06"}
+    assert (ws.table.item(2, 1).data(ROLE_STYLE) or {}).get("bg", "") == ""
+    assert get_validation_choices(sh_gui, 1, 2) == ["Open", "Closed", "Hold"]
+    assert ws.frozen_top_table.isVisible() is True
+
+    # Delegate creates QComboBox editor for validated cell
+    ed = ws.delegate.createEditor(ws.table, QStyleOptionViewItem(), ws.table.model().index(1, 2))
+    assert isinstance(ed, QComboBox)
+
+    # Auto-fill drag handle execution on grid
+    ws.table.setCurrentCell(1, 1)
+    ws.table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 2, 1), True)
+    ws.autofill_drag_to(3, 1)
+    qapp.processEvents()
+    assert ws.table.item(3, 1).text() == "400"
+
+    # Chart series extraction & SheetChartDialog rendering
+    series = extract_chart_series(sh_gui, ws.evaluated, 0, 0, 3, 1)
+    assert len(series["labels"]) >= 2 and len(series["series"]) >= 1
+    chart_dlg = SheetChartDialog(series, parent=ws)
+    for kind in ("bar", "line", "pie"):
+        chart_dlg.set_chart_type(kind)
+        qapp.processEvents()
+    chart_dlg.close()
+
+    ws.save_now()
+    win.close()
+
+    # Reopen and verify freeze, condRules, validations persisted in SQLite WAL
+    win2 = MainWindow(db_path=db_path)
+    sh2 = active_sheet(win2.spreadsheet_workspace.workbook)
+    assert sh2.get("freezeRows") == 1 and sh2.get("freezeCols") == 1
+    assert len(sh2.get("condRules", [])) == 1
+    assert get_validation_choices(sh2, 1, 2) == ["Open", "Closed", "Hold"]
     win2.close()

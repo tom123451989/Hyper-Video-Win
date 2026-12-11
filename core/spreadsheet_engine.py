@@ -262,6 +262,12 @@ def normalize_sheet(sheet: Any, fallback_name: str = "Sheet1") -> Dict[str, Any]
         "freezeCols": max(0, min(10, int(sheet.get("freezeCols") or 0))),
         "showGridlines": sheet.get("showGridlines") is not False,
         "zoom": max(50, min(200, int(sheet.get("zoom") or 100))),
+        "condRules": [dict(r) for r in (sheet.get("condRules") or []) if isinstance(r, dict)],
+        "validations": {
+            str(k): [str(v) for v in vals if str(v) != ""]
+            for k, vals in (sheet.get("validations") or {}).items()
+            if isinstance(vals, list)
+        } if isinstance(sheet.get("validations"), dict) else {},
     }
 
 
@@ -1097,6 +1103,44 @@ class _FormulaEvaluator:
                     vals.append("")
         return vals
 
+    def resolve_range_matrix(self, sheet_id: str, start_tok: str, end_tok: Optional[str] = None) -> List[List[Any]]:
+        target_sid = sheet_id
+        s1 = start_tok
+        if "!" in start_tok:
+            sname, s1 = start_tok.split("!", 1)
+            sh = self.sheet_by_name.get(sname.strip().lower())
+            if not sh:
+                raise FormulaEvalError("#REF!")
+            target_sid = sh["id"]
+        s2 = end_tok.split("!", 1)[-1] if (end_tok and "!" in end_tok) else end_tok
+
+        p1 = parse_cell_ref(s1)
+        if not p1:
+            raise FormulaEvalError("#REF!")
+        if not s2:
+            return [[self.eval_cell(target_sid, format_cell_ref(p1[0], p1[1]))["value"]]]
+        p2 = parse_cell_ref(s2)
+        if not p2:
+            raise FormulaEvalError("#REF!")
+        top, left = min(p1[0], p2[0]), min(p1[1], p2[1])
+        bottom, right = max(p1[0], p2[0]), max(p1[1], p2[1])
+        sh_obj = self.sheet_by_id[target_sid]
+        cells = sh_obj.get("cells", {})
+        matrix: List[List[Any]] = []
+        for r in range(top, bottom + 1):
+            row_vals: List[Any] = []
+            for c in range(left, right + 1):
+                ref = format_cell_ref(r, c)
+                if ref in cells:
+                    ev = self.eval_cell(target_sid, ref)
+                    if ev.get("error"):
+                        raise FormulaEvalError(ev["error"])
+                    row_vals.append(ev["value"])
+                else:
+                    row_vals.append("")
+            matrix.append(row_vals)
+        return matrix
+
 
 class _FormulaParser:
     def __init__(self, tokens: List[_Token], evaluator: _FormulaEvaluator, sheet_id: str):
@@ -1314,6 +1358,52 @@ class _FormulaParser:
                     raise FormulaEvalError("#VALUE!")
                 self.consume()
                 return fb if err else v
+
+        if fn == "VLOOKUP":
+            self.consume()  # (
+            lookup_val = self._parse_cmp()
+            if self.peek().kind not in (",", ";"):
+                raise FormulaEvalError("#VALUE!")
+            self.consume()
+            t0 = self.peek()
+            if t0.kind in ("IDENT", "SHEETREF") and self.peek(1).kind == ":" and self.peek(2).kind in ("IDENT", "SHEETREF"):
+                s_ref = self.consume().value
+                self.consume()
+                e_ref = self.consume().value
+                matrix = self.ev.resolve_range_matrix(self.sheet_id, s_ref, e_ref)
+            elif t0.kind in ("IDENT", "SHEETREF"):
+                s_ref = self.consume().value
+                matrix = self.ev.resolve_range_matrix(self.sheet_id, s_ref, None)
+            else:
+                raise FormulaEvalError("#REF!")
+            if self.peek().kind not in (",", ";"):
+                raise FormulaEvalError("#VALUE!")
+            self.consume()
+            col_idx = int(_coerce_num(self._parse_cmp()))
+            approx = True
+            if self.peek().kind in (",", ";"):
+                self.consume()
+                approx = _is_truthy(self._parse_cmp())
+            if self.peek().kind != ")":
+                raise FormulaEvalError("#VALUE!")
+            self.consume()
+            if col_idx < 1 or (matrix and col_idx > len(matrix[0])):
+                raise FormulaEvalError("#REF!")
+            l_num = _try_float(lookup_val)
+            best_row = None
+            for row_vals in matrix:
+                first_v = row_vals[0] if row_vals else ""
+                f_num = _try_float(first_v)
+                if l_num is not None and f_num is not None:
+                    if abs(f_num - l_num) < 1e-12:
+                        return row_vals[col_idx - 1]
+                    if approx and f_num <= l_num:
+                        best_row = row_vals
+                elif str(first_v or "").strip().lower() == str(lookup_val or "").strip().lower():
+                    return row_vals[col_idx - 1]
+            if approx and best_row is not None:
+                return best_row[col_idx - 1]
+            raise FormulaEvalError("#N/A")
 
         args = self._parse_raw_args()
         flat: List[Any] = [x for sub in args for x in sub]
@@ -2126,3 +2216,205 @@ def render_sheet_to_html(
         "</style></head><body>"
         f"<h2>{doc_title}</h2><table>{''.join(body_rows)}</table></body></html>"
     )
+
+
+# ---------------------------------------------------------------------------
+# v2.4.0 Enhancements: Auto-Fill, Conditional Formatting, Validation & Charts
+# ---------------------------------------------------------------------------
+
+
+def compute_autofill_values(
+    source_cells: List[Dict[str, Any]],
+    count: int,
+    axis: str = "row",
+) -> List[str]:
+    """Generate `count` smart autofill cell raw strings from 1+ contiguous source seed cells."""
+    if count <= 0 or not source_cells:
+        return []
+
+    raws = [str((c or {}).get("raw") or "") for c in source_cells]
+    last_raw = raws[-1]
+
+    # 1. Formulas shift dynamically respecting $ absolute anchors
+    if any(r.startswith("=") for r in raws):
+        out: List[str] = []
+        n = len(raws)
+        for i in range(count):
+            src_idx = i % n
+            src_r = raws[src_idx]
+            step_delta = (len(raws) - src_idx) + i
+            if src_r.startswith("="):
+                out.append(shift_formula_refs(src_r, axis, 0, step_delta, respect_abs=True))
+            else:
+                out.append(src_r)
+        return out
+
+    # 2. Arithmetic progression across 2+ pure numeric cells
+    nums = [_try_float(r) for r in raws]
+    if len(nums) >= 2 and all(n is not None for n in nums):
+        step = float(nums[-1]) - float(nums[-2])  # type: ignore[operator]
+        base = float(nums[-1])  # type: ignore[arg-type]
+        out = []
+        for i in range(1, count + 1):
+            val = base + step * i
+            if abs(val - round(val)) < 1e-9:
+                out.append(str(int(round(val))))
+            else:
+                out.append(f"{val:.6g}")
+        return out
+
+    # 3. Single or multiple ISO dates (YYYY-MM-DD) increment daily
+    if len(raws) == 1 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", last_raw.strip()):
+        try:
+            d0 = datetime.date.fromisoformat(last_raw.strip())
+            return [(d0 + datetime.timedelta(days=i)).isoformat() for i in range(1, count + 1)]
+        except ValueError:
+            pass
+
+    # 4. Trailing integer pattern (e.g., "Task 1", "Q1") increments sequentially
+    m = re.match(r"^(.*?)(\d+)$", last_raw)
+    if len(raws) == 1 and m:
+        prefix, num_s = m.group(1), m.group(2)
+        width = len(num_s)
+        start_val = int(num_s)
+        return [f"{prefix}{str(start_val + i).zfill(width)}" for i in range(1, count + 1)]
+
+    # 5. Repeat pattern cyclically
+    return [raws[i % len(raws)] for i in range(count)]
+
+
+def _range_contains_cell(range_str: str, row: int, col: int) -> bool:
+    if not range_str:
+        return False
+    for part in str(range_str).split(","):
+        p = part.strip()
+        if not p:
+            continue
+        parsed = parse_range_ref(p)
+        if parsed:
+            t, l, b, r = parsed
+            if t <= row <= b and l <= col <= r:
+                return True
+    return False
+
+
+def evaluate_conditional_rules(
+    rules: List[Dict[str, Any]],
+    cell_eval: Dict[str, Any],
+    row: int,
+    col: int,
+) -> Dict[str, str]:
+    """Evaluate dynamic conditional formatting overlay without mutating underlying cell data."""
+    if not rules:
+        return {}
+    disp = str((cell_eval or {}).get("display") or "")
+    num = (cell_eval or {}).get("numeric")
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        if not _range_contains_cell(str(rule.get("range") or ""), row, col):
+            continue
+        op = str(rule.get("op") or "").strip().lower()
+        target = str(rule.get("value") or "").strip()
+        t_num = _try_float(target)
+        matched = False
+        if op == "not_empty":
+            matched = disp.strip() != ""
+        elif op == "contains":
+            matched = bool(target) and target.lower() in disp.lower()
+        elif op in (">", "<", ">=", "<=", "==", "!="):
+            if num is not None and t_num is not None:
+                if op == ">":
+                    matched = num > t_num
+                elif op == "<":
+                    matched = num < t_num
+                elif op == ">=":
+                    matched = num >= t_num
+                elif op == "<=":
+                    matched = num <= t_num
+                elif op == "==":
+                    matched = abs(num - t_num) < 1e-12
+                elif op == "!=":
+                    matched = abs(num - t_num) >= 1e-12
+            else:
+                a_s, b_s = disp.strip().lower(), target.lower()
+                if op == "==":
+                    matched = a_s == b_s
+                elif op == "!=":
+                    matched = a_s != b_s
+        if matched:
+            out: Dict[str, str] = {}
+            bg = clean_hex_color(rule.get("bg"))
+            fg = clean_hex_color(rule.get("fg"))
+            if bg:
+                out["bg"] = bg
+            if fg:
+                out["fg"] = fg
+            if out:
+                return out
+    return {}
+
+
+def get_validation_choices(sheet: Dict[str, Any], row: int, col: int) -> List[str]:
+    """Return dropdown validation choices configured for `(row, col)` if present."""
+    vals = sheet.get("validations")
+    if not isinstance(vals, dict):
+        return []
+    for rng_key, choices in vals.items():
+        if isinstance(choices, list) and _range_contains_cell(str(rng_key), row, col):
+            return [str(c) for c in choices if str(c) != ""]
+    return []
+
+
+def extract_chart_series(
+    sheet: Dict[str, Any],
+    evaluated: Dict[str, Dict[str, Any]],
+    top: int,
+    left: int,
+    bottom: int,
+    right: int,
+) -> Dict[str, Any]:
+    """Extract clean category labels & numeric data series from a selected rectangular block."""
+    t, b = min(top, bottom), max(top, bottom)
+    l, r = min(left, right), max(left, right)
+    if b == t:
+        return {"labels": [], "series": []}
+
+    # Treat first row as header if >=1 string header sits above numeric columns
+    has_header = False
+    for ci in range(l, r + 1):
+        ev0 = evaluated.get(format_cell_ref(t, ci), {})
+        if ev0.get("display") and ev0.get("numeric") is None:
+            has_header = True
+            break
+
+    data_start = t + 1 if has_header and b > t else t
+    labels: List[str] = []
+    use_first_col_labels = (r - l >= 1) and (
+        evaluated.get(format_cell_ref(data_start, l), {}).get("numeric") is None
+    )
+
+    series_cols = list(range(l + 1 if use_first_col_labels else l, r + 1))
+    series_map: Dict[int, List[float]] = {c: [] for c in series_cols}
+
+    for ri in range(data_start, b + 1):
+        lbl = ""
+        if use_first_col_labels:
+            lbl = str(evaluated.get(format_cell_ref(ri, l), {}).get("display") or f"Row {ri + 1}")
+        else:
+            lbl = f"Row {ri + 1}"
+        labels.append(lbl)
+        for ci in series_cols:
+            num = evaluated.get(format_cell_ref(ri, ci), {}).get("numeric")
+            series_map[ci].append(float(num) if num is not None else 0.0)
+
+    series: List[Tuple[str, List[float]]] = []
+    for ci in series_cols:
+        name = (
+            str(evaluated.get(format_cell_ref(t, ci), {}).get("display") or "")
+            if has_header
+            else f"Col {col_index_to_label(ci)}"
+        ) or f"Col {col_index_to_label(ci)}"
+        series.append((name, series_map[ci]))
+
+    return {"labels": labels, "series": series}
