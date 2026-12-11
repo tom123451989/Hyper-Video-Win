@@ -191,3 +191,25 @@ def test_renamer_media_probe_signal_updates_preview_from_thread(tmp_path, monkey
         time.sleep(0.02)
     assert "1280x720_30fps" in rw.table_preview.item(0, 1).text()
     rw.close()
+
+
+def test_renamer_posix_case_insensitive_samefile_allows_case_only_rename(tmp_path, monkeypatch):
+    """Simulate macOS APFS where os.path.normcase is a no-op but samefile(old, new) is True."""
+    import core.renamer_engine as re_mod
+
+    f1 = tmp_path / "hello world.txt"
+    f1.write_text("apfs", encoding="utf-8")
+
+    monkeypatch.setattr(re_mod.os.path, "normcase", lambda p: p)
+    monkeypatch.setattr(re_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(re_mod.os.path, "exists", lambda _p: True)
+    monkeypatch.setattr(re_mod.os.path, "samefile", lambda a, b: os.path.abspath(a).lower() == os.path.abspath(b).lower())
+
+    rows = RenamerEngine.build_preview(
+        files=[str(f1)],
+        mode="Custom Template",
+        template="{name}",
+        case_mode="Title Case",
+    )
+    assert rows[0].new_name == "Hello World.txt"
+    assert rows[0].status == "Ready"

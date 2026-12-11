@@ -125,7 +125,7 @@ Use **🗄️ Global DB ▾** on the Welcome Screen (or the **Global Database** 
 # Hardware & FFmpeg probe check
 python main.py --test-hardware
 
-# Run automated test suite (70 tests)
+# Run automated test suite (71 tests)
 python -m pytest tests/ -v
 ```
 

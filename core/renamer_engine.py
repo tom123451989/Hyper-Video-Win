@@ -5,6 +5,7 @@ two-phase atomic rename (handling swap cycles), undo history, and CSV export.
 
 from __future__ import annotations
 import os
+import sys
 import re
 import csv
 import uuid
@@ -240,19 +241,24 @@ class RenamerEngine:
             targets.append(target)
             pairs.append((path, target))
 
-        # Check duplicate target names
-        norm_targets = [os.path.normcase(t) for t in targets]
+        # Check duplicate target names (case-folded on case-insensitive OSes like Windows & macOS APFS)
+        use_icase = sys.platform in ("win32", "darwin")
+
+        def _ckey(p: str) -> str:
+            ap = os.path.abspath(p)
+            return ap.lower() if use_icase else os.path.normcase(ap)
+
+        norm_targets = [_ckey(t) for t in targets]
         counts: Dict[str, int] = {}
         for t in norm_targets:
             counts[t] = counts.get(t, 0) + 1
 
-        source_set = {os.path.normcase(a) for a, _ in pairs}
+        source_paths = [a for a, _ in pairs]
         rows: List[RenamePreviewRow] = []
 
         for old_path, new_path in pairs:
-            norm_new = os.path.normcase(new_path)
-            dup_target = counts.get(norm_new, 0) > 1
-            exists_outside = os.path.exists(new_path) and norm_new not in source_set
+            dup_target = counts.get(_ckey(new_path), 0) > 1
+            exists_outside = cls._target_conflicts_with_outside(new_path, source_paths)
             # If target exists in source_set as a DIFFERENT file that isn't moving, flag only if external/duplicate
             if exists_outside or dup_target:
                 status = "CONFLICT"
@@ -273,6 +279,27 @@ class RenamerEngine:
         return rows
 
     @staticmethod
+    def _target_conflicts_with_outside(new_path: str, source_paths: List[str]) -> bool:
+        """Return True if `new_path` exists on disk and is not one of `source_paths` (supports Windows & macOS APFS)."""
+        if not os.path.exists(new_path):
+            return False
+        abs_new = os.path.abspath(new_path)
+        norm_new = os.path.normcase(abs_new)
+        icase_os = sys.platform in ("win32", "darwin")
+        for src in source_paths:
+            abs_src = os.path.abspath(src)
+            if os.path.normcase(abs_src) == norm_new:
+                return False
+            if icase_os and abs_src.lower() == abs_new.lower():
+                return False
+            try:
+                if os.path.samefile(new_path, src):
+                    return False
+            except OSError:
+                pass
+        return True
+
+    @staticmethod
     def execute_rename(plans: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
         """
         Execute two-phase atomic rename (via temporary UUID names) to safely support
@@ -285,15 +312,19 @@ class RenamerEngine:
         if not filtered:
             return []
 
-        source_set = {os.path.normcase(a) for a, _ in filtered}
-        target_norms = [os.path.normcase(b) for _, b in filtered]
-        if len(set(target_norms)) != len(target_norms):
+        use_icase = sys.platform in ("win32", "darwin")
+        source_paths = [a for a, _ in filtered]
+        target_keys = [
+            os.path.abspath(b).lower() if use_icase else os.path.normcase(os.path.abspath(b))
+            for _, b in filtered
+        ]
+        if len(set(target_keys)) != len(target_keys):
             raise ValueError(
                 "Two or more files would have the same new name. Adjust the naming pattern."
             )
 
         for _old, new in filtered:
-            if os.path.exists(new) and os.path.normcase(new) not in source_set:
+            if RenamerEngine._target_conflicts_with_outside(new, source_paths):
                 raise FileExistsError(f"Target already exists:\n{new}")
 
         temps: List[Tuple[str, str, str]] = []
