@@ -25,6 +25,8 @@ temp/
 tmp/
 vendor/
 .venv/
+.worktrees/
+.superpowers/
 linux/pkg_root/
 macos/stage/
 macos/*.icns
