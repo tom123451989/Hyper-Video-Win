@@ -5,17 +5,21 @@ split preview, inline find/replace, export, and optional asynchronous purge arch
 """
 
 from __future__ import annotations
+import json
 import os
 import re
 import sys
+import time
+import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Optional, List, Dict, Any
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QPlainTextEdit, QTextBrowser, QSplitter, QFrame, QComboBox,
     QSpinBox, QCheckBox, QLineEdit, QFileDialog, QMessageBox,
-    QProgressBar, QApplication, QToolButton, QScrollArea
+    QProgressBar, QApplication, QToolButton, QScrollArea, QTabBar,
+    QInputDialog, QDialog
 )
 from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QObject
 from PySide6.QtGui import (
@@ -208,6 +212,11 @@ class TextWriterWorkspace(QWidget):
         self._custom_paste_key_code: Optional[int] = None
         self._custom_paste_key_label: str = ""
         self._capturing_paste_key: bool = False
+        self._last_hold_paste_ts: float = 0.0
+
+        self._note_tabs: List[Dict[str, Any]] = []
+        self._active_note_idx: int = 0
+        self._pinned_snippets: List[str] = []
 
         # Debounce timers keep typing silky-smooth with zero UI stalls
         self._preview_timer = QTimer(self)
@@ -295,14 +304,29 @@ class TextWriterWorkspace(QWidget):
             return True
         return False
 
+    def _formatted_paste_suffix(self) -> str:
+        sep_key = (self.combo_paste_sep.currentData() if hasattr(self, "combo_paste_sep") else "none") or "none"
+        if sep_key == "newline":
+            return "\n"
+        if sep_key == "double_newline":
+            return "\n\n"
+        if sep_key == "space":
+            return " "
+        if sep_key == "tab":
+            return "\t"
+        if sep_key == "timestamp":
+            return f" [{datetime.now().strftime('%H:%M:%S')}]\n"
+        return ""
+
     def _paste_clipboard_fast(self) -> bool:
         """Insert clipboard text at cursor immediately at full speed (supports continuous key-hold)."""
         clip = QApplication.clipboard()
         clip_text = clip.text() if clip is not None else ""
         if not clip_text:
             return False
+        payload = clip_text + self._formatted_paste_suffix()
         cur = self.editor.textCursor()
-        cur.insertText(clip_text)
+        cur.insertText(payload)
         self.editor.setTextCursor(cur)
         self.editor.ensureCursorVisible()
         self.editor.viewport().update()
@@ -364,6 +388,13 @@ class TextWriterWorkspace(QWidget):
                 if event.type() == QEvent.ShortcutOverride:
                     event.accept()
                     return False
+                delay_ms = int(self.combo_paste_delay.currentData() or 0) if hasattr(self, "combo_paste_delay") else 0
+                now_mono = time.monotonic()
+                if event.isAutoRepeat() and delay_ms > 0:
+                    if (now_mono - self._last_hold_paste_ts) * 1000.0 < delay_ms:
+                        event.accept()
+                        return True
+                self._last_hold_paste_ts = now_mono
                 self._paste_clipboard_fast()
                 event.accept()
                 return True
@@ -629,6 +660,30 @@ class TextWriterWorkspace(QWidget):
         self.btn_clear_paste_key.clicked.connect(self._clear_custom_paste_key)
         arch_row.addWidget(self.btn_clear_paste_key)
 
+        self.combo_paste_sep = QComboBox()
+        self.combo_paste_sep.setFocusPolicy(Qt.NoFocus)
+        self.combo_paste_sep.addItem("Sep: None", "none")
+        self.combo_paste_sep.addItem("Sep: Newline", "newline")
+        self.combo_paste_sep.addItem("Sep: Blank Line", "double_newline")
+        self.combo_paste_sep.addItem("Sep: Space", "space")
+        self.combo_paste_sep.addItem("Sep: Tab", "tab")
+        self.combo_paste_sep.addItem("Sep: Time + \\n", "timestamp")
+        self.combo_paste_sep.currentIndexChanged.connect(lambda _i: self._save_settings())
+        arch_row.addWidget(self.combo_paste_sep)
+
+        self.combo_paste_delay = QComboBox()
+        self.combo_paste_delay.setFocusPolicy(Qt.NoFocus)
+        for ms_val, lbl_ms in ((0, "Speed: Full"), (25, "25ms"), (50, "50ms"), (100, "100ms"), (200, "200ms"), (250, "250ms")):
+            self.combo_paste_delay.addItem(lbl_ms, ms_val)
+        self.combo_paste_delay.currentIndexChanged.connect(lambda _i: self._save_settings())
+        arch_row.addWidget(self.combo_paste_delay)
+
+        self.btn_view_archive = QPushButton("📜 Archive")
+        self.btn_view_archive.setFocusPolicy(Qt.NoFocus)
+        self.btn_view_archive.setToolTip("Inspect and search purged archive lines without leaving Text Writer")
+        self.btn_view_archive.clicked.connect(self._open_archive_drawer)
+        arch_row.addWidget(self.btn_view_archive)
+
         arch_row.addStretch()
         ctrl_col.addLayout(arch_row)
 
@@ -672,6 +727,37 @@ class TextWriterWorkspace(QWidget):
 
         self.btn_find_toggle = add_md_btn("🔍 Find", "Find & Replace (Ctrl+F)", self._toggle_find_bar)
         m_layout.addWidget(tb_frame)
+
+        # Pinned Snippets Strip
+        self.snippets_frame = QFrame()
+        self.snippets_frame.setObjectName("NestedOptionsFrame")
+        self.snippets_layout = QHBoxLayout(self.snippets_frame)
+        self.snippets_layout.setContentsMargins(8, 4, 8, 4)
+        self.snippets_layout.setSpacing(6)
+        self.btn_pin_snippet = QPushButton("📌 + Pin Snippet")
+        self.btn_pin_snippet.setFocusPolicy(Qt.NoFocus)
+        self.btn_pin_snippet.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+        self.btn_pin_snippet.clicked.connect(self._prompt_pin_snippet)
+        self.snippets_layout.addWidget(self.btn_pin_snippet)
+        self.snippets_layout.addStretch()
+        m_layout.addWidget(self.snippets_frame)
+
+        # Multi-Tab Notebook Bar
+        tab_strip = QHBoxLayout()
+        tab_strip.setSpacing(6)
+        self.note_tab_bar = QTabBar()
+        self.note_tab_bar.setTabsClosable(True)
+        self.note_tab_bar.setExpanding(False)
+        self.note_tab_bar.currentChanged.connect(self._on_note_tab_changed)
+        self.note_tab_bar.tabCloseRequested.connect(self._close_note_tab)
+        self.note_tab_bar.tabBarDoubleClicked.connect(self._rename_note_tab)
+        tab_strip.addWidget(self.note_tab_bar, 1)
+        self.btn_add_tab = QPushButton("+ Note Tab")
+        self.btn_add_tab.setFocusPolicy(Qt.NoFocus)
+        self.btn_add_tab.setStyleSheet("padding: 3px 10px; font-size: 11px; font-weight: 600;")
+        self.btn_add_tab.clicked.connect(lambda: self.add_note_tab())
+        tab_strip.addWidget(self.btn_add_tab)
+        m_layout.addLayout(tab_strip)
 
         # Inline Find & Replace Bar (hidden by default)
         self.find_bar = QFrame()
@@ -1038,12 +1124,56 @@ class TextWriterWorkspace(QWidget):
         self.btn_browse_archive.setEnabled(arch_enabled)
 
         saved_draft = self.db.get_setting("textwriter_draft", None)
-        self.editor.blockSignals(True)
-        if saved_draft is not None:
-            self.editor.setPlainText(saved_draft)
-        else:
-            self.editor.setPlainText(DEFAULT_WELCOME_NOTE)
-        self.editor.blockSignals(False)
+        notes_raw = self.db.get_setting("textwriter_notes_json", "") or ""
+        loaded_tabs: List[Dict[str, Any]] = []
+        if notes_raw:
+            try:
+                parsed_tabs = json.loads(notes_raw)
+                if isinstance(parsed_tabs, list):
+                    loaded_tabs = [t for t in parsed_tabs if isinstance(t, dict)]
+            except Exception:
+                loaded_tabs = []
+        if not loaded_tabs:
+            initial_txt = saved_draft if saved_draft is not None else DEFAULT_WELCOME_NOTE
+            loaded_tabs = [{
+                "id": str(uuid.uuid4()),
+                "title": "Note 1",
+                "content": initial_txt,
+                "pages": self._pages_limit,
+                "color_mode": self._color_mode,
+                "color_seed": self._color_seed,
+            }]
+        self._note_tabs = loaded_tabs
+        try:
+            act_idx = int(self.db.get_setting("textwriter_active_tab", "0") or "0")
+        except ValueError:
+            act_idx = 0
+        self._active_note_idx = max(0, min(len(self._note_tabs) - 1, act_idx))
+        self._rebuild_note_tab_bar()
+        self._load_active_tab_into_editor()
+
+        sep_key = (self.db.get_setting("textwriter_paste_separator", "none") or "none").lower()
+        idx_sep = self.combo_paste_sep.findData(sep_key)
+        self.combo_paste_sep.blockSignals(True)
+        self.combo_paste_sep.setCurrentIndex(idx_sep if idx_sep >= 0 else 0)
+        self.combo_paste_sep.blockSignals(False)
+
+        try:
+            delay_ms = int(self.db.get_setting("textwriter_paste_delay_ms", "0") or "0")
+        except ValueError:
+            delay_ms = 0
+        idx_del = self.combo_paste_delay.findData(delay_ms)
+        self.combo_paste_delay.blockSignals(True)
+        self.combo_paste_delay.setCurrentIndex(idx_del if idx_del >= 0 else 0)
+        self.combo_paste_delay.blockSignals(False)
+
+        snip_raw = self.db.get_setting("textwriter_snippets_json", "") or ""
+        try:
+            s_list = json.loads(snip_raw) if snip_raw else []
+            self._pinned_snippets = [str(x) for x in s_list if str(x)] if isinstance(s_list, list) else []
+        except Exception:
+            self._pinned_snippets = []
+        self._rebuild_snippet_chips()
 
         kc_raw = (self.db.get_setting("textwriter_custom_paste_key_code", "") or "").strip()
         kl_raw = (self.db.get_setting("textwriter_custom_paste_key_label", "") or "").strip()
@@ -1058,6 +1188,202 @@ class TextWriterWorkspace(QWidget):
             self._custom_paste_key_code = None
             self._custom_paste_key_label = ""
         self._refresh_custom_paste_ui()
+
+    def _sync_active_tab_from_editor(self) -> None:
+        if not self._note_tabs:
+            self._note_tabs = [{
+                "id": str(uuid.uuid4()),
+                "title": "Note 1",
+                "content": self.editor.toPlainText(),
+                "pages": self._pages_limit,
+                "color_mode": self._color_mode,
+                "color_seed": self._color_seed,
+            }]
+            self._active_note_idx = 0
+            return
+        idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
+        self._note_tabs[idx]["content"] = self.editor.toPlainText()
+        self._note_tabs[idx]["pages"] = self._pages_limit
+        self._note_tabs[idx]["color_mode"] = self._color_mode
+        self._note_tabs[idx]["color_seed"] = self._color_seed
+
+    def _load_active_tab_into_editor(self) -> None:
+        if not self._note_tabs:
+            return
+        idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
+        tab = self._note_tabs[idx]
+        pages = int(tab.get("pages") or self._pages_limit or DEFAULT_PAGES)
+        self._pages_limit = pages
+        self._max_chars = compute_max_chars(pages, self._chars_per_page)
+        idx_pg = self.combo_pages.findData(pages)
+        if idx_pg >= 0:
+            self.combo_pages.blockSignals(True)
+            self.combo_pages.setCurrentIndex(idx_pg)
+            self.combo_pages.blockSignals(False)
+        cm = str(tab.get("color_mode") or "standard").lower()
+        self._color_mode = cm
+        if tab.get("color_seed"):
+            self._color_seed = int(tab["color_seed"])
+        idx_cm = self.combo_color_mode.findData(cm)
+        self.combo_color_mode.blockSignals(True)
+        self.combo_color_mode.setCurrentIndex(idx_cm if idx_cm >= 0 else 0)
+        self.combo_color_mode.blockSignals(False)
+        self.btn_shuffle_colors.setEnabled(self._color_mode in ("line", "word"))
+        self.highlighter.set_color_mode(self._color_mode, self._color_seed)
+
+        self.editor.blockSignals(True)
+        self.editor.setPlainText(str(tab.get("content") or ""))
+        self.editor.blockSignals(False)
+        self._update_stats()
+        self._update_preview()
+
+    def _rebuild_note_tab_bar(self) -> None:
+        self.note_tab_bar.blockSignals(True)
+        while self.note_tab_bar.count() > 0:
+            self.note_tab_bar.removeTab(0)
+        for t in self._note_tabs:
+            self.note_tab_bar.addTab(str(t.get("title") or "Note"))
+        if self._note_tabs:
+            self._active_note_idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
+            self.note_tab_bar.setCurrentIndex(self._active_note_idx)
+        self.note_tab_bar.blockSignals(False)
+
+    def get_note_tab_count(self) -> int:
+        return len(self._note_tabs)
+
+    def add_note_tab(self, title: Optional[str] = None) -> int:
+        self._sync_active_tab_from_editor()
+        idx_new = len(self._note_tabs)
+        tname = (title or "").strip() or f"Note {idx_new + 1}"
+        self._note_tabs.append({
+            "id": str(uuid.uuid4()),
+            "title": tname,
+            "content": "",
+            "pages": self._pages_limit,
+            "color_mode": self._color_mode,
+            "color_seed": self._color_seed,
+        })
+        self._active_note_idx = idx_new
+        self._rebuild_note_tab_bar()
+        self._load_active_tab_into_editor()
+        self._save_settings()
+        return idx_new
+
+    def switch_note_tab(self, index: int) -> None:
+        if not (0 <= index < len(self._note_tabs)):
+            return
+        if index != self._active_note_idx:
+            self._sync_active_tab_from_editor()
+            self._active_note_idx = index
+            self._rebuild_note_tab_bar()
+            self._load_active_tab_into_editor()
+            self._save_settings()
+
+    def _on_note_tab_changed(self, index: int) -> None:
+        if 0 <= index < len(self._note_tabs) and index != self._active_note_idx:
+            self._sync_active_tab_from_editor()
+            self._active_note_idx = index
+            self._load_active_tab_into_editor()
+            self._save_settings()
+
+    def _rename_note_tab(self, index: int) -> None:
+        if not (0 <= index < len(self._note_tabs)):
+            return
+        cur_name = str(self._note_tabs[index].get("title") or f"Note {index + 1}")
+        name, ok = QInputDialog.getText(self, "Rename Note Tab", "Tab title:", text=cur_name)
+        if ok and name.strip():
+            self._note_tabs[index]["title"] = name.strip()
+            self._rebuild_note_tab_bar()
+            self._save_settings()
+
+    def _close_note_tab(self, index: int) -> None:
+        if len(self._note_tabs) <= 1 or not (0 <= index < len(self._note_tabs)):
+            return
+        self._sync_active_tab_from_editor()
+        self._note_tabs.pop(index)
+        self._active_note_idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
+        self._rebuild_note_tab_bar()
+        self._load_active_tab_into_editor()
+        self._save_settings()
+
+    def add_pinned_snippet(self, text: str) -> None:
+        clean = str(text or "")
+        if not clean:
+            return
+        if clean not in self._pinned_snippets:
+            self._pinned_snippets.append(clean)
+            self._rebuild_snippet_chips()
+            self._save_settings()
+
+    def get_pinned_snippets(self) -> List[str]:
+        return list(self._pinned_snippets)
+
+    def _prompt_pin_snippet(self) -> None:
+        sel = self.editor.textCursor().selectedText().replace("\u2029", "\n").strip()
+        if not sel:
+            clip = QApplication.clipboard()
+            sel = (clip.text() if clip else "").strip()
+        val, ok = QInputDialog.getText(self, "Pin Quick Snippet", "Snippet text to copy to clipboard cleanly:", text=sel[:120])
+        if ok and val:
+            self.add_pinned_snippet(val)
+
+    def _rebuild_snippet_chips(self) -> None:
+        while self.snippets_layout.count() > 1:
+            it = self.snippets_layout.takeAt(1)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        for idx, snip in enumerate(self._pinned_snippets[:10]):
+            preview_lbl = snip.replace("\n", " ")[:20] + ("..." if len(snip) > 20 else "")
+            chip = QPushButton(f"📋 {preview_lbl}")
+            chip.setFocusPolicy(Qt.NoFocus)
+            chip.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+            chip.setToolTip(f"Copy '{snip[:120]}' to clipboard (Right-click to remove)")
+            chip.clicked.connect(lambda _=False, s=snip: self._copy_snippet_to_clipboard(s))
+            chip.setContextMenuPolicy(Qt.CustomContextMenu)
+            chip.customContextMenuRequested.connect(lambda _pos, i=idx: self._remove_snippet(i))
+            self.snippets_layout.addWidget(chip)
+        self.snippets_layout.addStretch()
+
+    def _copy_snippet_to_clipboard(self, snip: str) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(snip)
+        self.editor.setFocus()
+        self.lbl_status.setText(f"Copied snippet '{snip[:28]}' to clipboard.")
+
+    def _remove_snippet(self, idx: int) -> None:
+        if 0 <= idx < len(self._pinned_snippets):
+            self._pinned_snippets.pop(idx)
+            self._rebuild_snippet_chips()
+            self._save_settings()
+
+    def _open_archive_drawer(self) -> None:
+        path = self.edit_archive_path.text().strip()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Purged Archive Viewer")
+        dlg.resize(620, 420)
+        lay = QVBoxLayout(dlg)
+        info = QLabel(f"Archive File: {path or '(No archive path configured yet)'}")
+        info.setObjectName("CardSub")
+        lay.addWidget(info)
+        txt = QPlainTextEdit()
+        txt.setReadOnly(True)
+        if path and os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    content = f.read()
+                txt.setPlainText(content[-80000:])
+            except Exception as exc:
+                txt.setPlainText(f"Unable to read archive: {exc}")
+        else:
+            txt.setPlainText("Archive file is empty or has not been created yet.")
+        lay.addWidget(txt, 1)
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(dlg.accept)
+        lay.addWidget(btn_close)
+        dlg.exec()
 
     def reload_from_db(self) -> None:
         if hasattr(self, "_save_timer"):
@@ -1074,11 +1400,15 @@ class TextWriterWorkspace(QWidget):
     def _save_draft_only(self) -> None:
         if not self.db or not getattr(self, "_initialized", False):
             return
+        self._sync_active_tab_from_editor()
         self.db.set_setting("textwriter_draft", self.editor.toPlainText())
+        self.db.set_setting("textwriter_notes_json", json.dumps(self._note_tabs, ensure_ascii=False))
+        self.db.set_setting("textwriter_active_tab", str(self._active_note_idx))
 
     def _save_settings(self) -> None:
         if not self.db or not getattr(self, "_initialized", False):
             return
+        self._sync_active_tab_from_editor()
         self.db.set_setting("textwriter_pages", str(self._pages_limit))
         self.db.set_setting("textwriter_color_mode", self._color_mode)
         self.db.set_setting("textwriter_color_seed", str(self._color_seed))
@@ -1086,6 +1416,11 @@ class TextWriterWorkspace(QWidget):
         self.db.set_setting("textwriter_font_size", str(self.spin_font.value()))
         self.db.set_setting("textwriter_auto_archive", "1" if self.chk_auto_archive.isChecked() else "0")
         self.db.set_setting("textwriter_archive_path", self.edit_archive_path.text().strip())
+        self.db.set_setting("textwriter_paste_separator", str(self.combo_paste_sep.currentData() or "none"))
+        self.db.set_setting("textwriter_paste_delay_ms", str(self.combo_paste_delay.currentData() or 0))
+        self.db.set_setting("textwriter_snippets_json", json.dumps(self._pinned_snippets, ensure_ascii=False))
+        self.db.set_setting("textwriter_notes_json", json.dumps(self._note_tabs, ensure_ascii=False))
+        self.db.set_setting("textwriter_active_tab", str(self._active_note_idx))
         self.db.set_setting(
             "textwriter_custom_paste_key_code",
             str(self._custom_paste_key_code) if self._custom_paste_key_code is not None else "",

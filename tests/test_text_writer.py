@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+from core.database import JobDatabase
 from core.text_writer_engine import (
     DEFAULT_CHARS_PER_PAGE,
     PurgedArchiveWriter,
@@ -293,4 +294,77 @@ def test_text_writer_custom_paste_key_and_continuous_hold(qapp, tmp_path, monkey
     qapp.processEvents()
     assert tw2.editor.toPlainText() == "p"
 
+    win2.close()
+
+
+def test_text_writer_multitabs_separator_throttle_snippets(qapp, tmp_path, monkeypatch):
+    import time
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    db_path = str(tmp_path / "tw_v240.db")
+    seed_db = JobDatabase(db_path)
+    seed_db.set_setting("textwriter_draft", "# Legacy Note Content")
+    seed_db.close()
+
+    win = MainWindow(db_path=db_path)
+    win.show()
+    win.activateWindow()
+    win.switch_app("textwriter")
+    qapp.processEvents()
+
+    tw = win.textwriter_workspace
+    assert tw.get_note_tab_count() == 1
+    assert "# Legacy Note Content" in tw.editor.toPlainText()
+
+    # Add second independent note tab
+    tw.add_note_tab("Log Two")
+    assert tw.get_note_tab_count() == 2
+    tw.editor.setPlainText("Second note text")
+    tw.switch_note_tab(0)
+    assert "# Legacy Note Content" in tw.editor.toPlainText()
+    tw.switch_note_tab(1)
+    assert tw.editor.toPlainText() == "Second note text"
+
+    # Configure mapped paste key + separator="newline" + throttle 0ms
+    clip_box = {"text": "ROW"}
+    cb_cls = type(qapp.clipboard())
+    monkeypatch.setattr(cb_cls, "text", lambda _self, *args, **kwargs: clip_box["text"])
+    tw.editor.clear()
+    tw.btn_map_paste_key.click()
+    QTest.keyClick(tw, Qt.Key_K)
+    tw.combo_paste_sep.setCurrentIndex(tw.combo_paste_sep.findData("newline"))
+    tw.combo_paste_delay.setCurrentIndex(tw.combo_paste_delay.findData(0))
+
+    tw.editor.setFocus()
+    for rep in (False, True, True):
+        QApplication.sendEvent(tw.editor, QKeyEvent(QEvent.KeyPress, Qt.Key_K, Qt.NoModifier, "k", autorep=rep))
+    qapp.processEvents()
+    assert tw.editor.toPlainText().count("ROW\n") == 3
+
+    # Test 200ms throttle suppresses rapid auto-repeat bursts
+    tw.editor.clear()
+    tw.combo_paste_delay.setCurrentIndex(tw.combo_paste_delay.findData(200))
+    QApplication.sendEvent(tw.editor, QKeyEvent(QEvent.KeyPress, Qt.Key_K, Qt.NoModifier, "k", autorep=False))
+    QApplication.sendEvent(tw.editor, QKeyEvent(QEvent.KeyPress, Qt.Key_K, Qt.NoModifier, "k", autorep=True))
+    assert tw.editor.toPlainText().count("ROW\n") == 1
+    time.sleep(0.22)
+    QApplication.sendEvent(tw.editor, QKeyEvent(QEvent.KeyPress, Qt.Key_K, Qt.NoModifier, "k", autorep=True))
+    assert tw.editor.toPlainText().count("ROW\n") == 2
+
+    # Pinned Quick Snippets + archive drawer availability
+    tw.add_pinned_snippet("QuickSig")
+    assert "QuickSig" in tw.get_pinned_snippets()
+    assert tw.btn_view_archive is not None
+
+    tw._save_settings()
+    win.close()
+
+    # Reopen and verify multi-tab & paste separator/snippet persistence
+    win2 = MainWindow(db_path=db_path)
+    tw2 = win2.textwriter_workspace
+    assert tw2.get_note_tab_count() == 2
+    assert tw2.combo_paste_sep.currentData() == "newline"
+    assert "QuickSig" in tw2.get_pinned_snippets()
     win2.close()
