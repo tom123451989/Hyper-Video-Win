@@ -407,7 +407,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "tab_settings"):
             self.tab_settings.reload_from_db()
         if hasattr(self, "tab_queue"):
-            self.tab_queue.refresh_queue()
+            self.tab_queue.reload_from_db()
         if hasattr(self, "tab_history"):
             self.tab_history.refresh_history()
         if hasattr(self, "mp4auto_workspace"):
@@ -579,7 +579,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "spreadsheet_workspace"):
             self.spreadsheet_workspace.update_theme_ui(self.current_theme)
         if hasattr(self, "tab_queue"):
-            self.tab_queue.refresh_queue()
+            self.tab_queue.reload_from_db()
             self.tab_queue._update_forecast()
         if hasattr(self, "tab_hardware"):
             self.tab_hardware.gauge_enc.apply_theme(self.current_theme)
@@ -707,6 +707,17 @@ class MainWindow(QMainWindow):
             level="info"
         )
         self.banner_area.addWidget(banner)
+
+        pending = any(j.get("status") in ("queued", "running") for j in self.db.get_all_jobs())
+        if not pending:
+            post_action = (self.db.get_setting("post_queue_action", "none") or "none").lower()
+            if post_action == "notify":
+                QApplication.beep()
+            elif post_action == "open_folder" and out_file:
+                from core.process_utils import open_path
+                folder = os.path.dirname(out_file)
+                if os.path.isdir(folder):
+                    open_path(folder)
 
     def _handle_job_fail(self, job_id: str, error_msg: str) -> None:
         self.tab_queue.refresh_queue()

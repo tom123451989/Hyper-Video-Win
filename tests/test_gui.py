@@ -499,3 +499,52 @@ def test_startup_target_preference_and_command_palette(qapp, tmp_path):
     assert win3.app_stack.currentIndex() == 5
     win3.db.close()
     win3.close()
+
+
+def test_hypervideo_presets_batch_queue_and_completion_action(qapp, tmp_path):
+    db_path = str(tmp_path / "hv_presets.db")
+    win = MainWindow(db_path=db_path)
+    tq = win.tab_queue
+
+    # 1. Save encoding preset & apply after modifying spinboxes
+    tq.spin_speed.setValue(42.5)
+    tq.spin_join.setValue(3)
+    tq.spin_repeats.setValue(4)
+    tq.spin_crf.setValue(19)
+    tq.combo_preset.setCurrentText("slow")
+    pid = tq.save_current_preset("Cinema 42x")
+    assert pid
+    assert tq.combo_presets.count() >= 2
+
+    tq.spin_speed.setValue(1.0)
+    tq.spin_crf.setValue(35)
+    assert tq.apply_preset_by_id(pid) is True
+    assert tq.spin_speed.value() == 42.5
+    assert tq.spin_join.value() == 3
+    assert tq.spin_repeats.value() == 4
+    assert tq.spin_crf.value() == 19
+    assert tq.combo_preset.currentText() == "slow"
+
+    # 2. Multi-file batch queue enqueue
+    f1 = tmp_path / "a.mp4"
+    f2 = tmp_path / "b.mp4"
+    f1.write_bytes(b"fake1")
+    f2.write_bytes(b"fake2")
+    tq.set_selected_input_files([str(f1), str(f2)])
+    assert len(tq.get_selected_input_files()) == 2
+    tq._create_job_clicked(start_now=False)
+    jobs = win.db.get_all_jobs()
+    assert len(jobs) == 2
+
+    # 3. Post-queue action persistence across reload_from_db
+    idx_open = tq.combo_post_action.findData("open_folder")
+    assert idx_open >= 0
+    tq.combo_post_action.setCurrentIndex(idx_open)
+    assert win.db.get_setting("post_queue_action") == "open_folder"
+
+    win.db.set_setting("post_queue_action", "notify")
+    tq.reload_from_db()
+    assert tq.combo_post_action.currentData() == "notify"
+
+    win.db.close()
+    win.close()
