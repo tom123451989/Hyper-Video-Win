@@ -103,3 +103,63 @@ def test_renamer_db_history_and_csv_export():
     assert "Current Path,New Path" in content
     assert "old.mp4,new.mp4" in content
     db.close()
+
+
+def test_renamer_regex_case_tokens_and_presets(tmp_path):
+    assert "snake_case" in RenamerEngine.CASE_MODES
+    sub = tmp_path / "ShootDay1"
+    sub.mkdir()
+    f_raw = sub / "01_Raw  Clip.txt"
+    f_raw.write_text("x", encoding="utf-8")
+
+    # 1. Regex capture + Title Case + {parent} & {date} tokens
+    rows = RenamerEngine.build_preview(
+        files=[str(f_raw)],
+        mode="Custom Template",
+        template="{parent}_{name}",
+        regex_pattern=r"(\d+)_(.+)",
+        regex_replace=r"\2_\1",
+        case_mode="Title Case",
+    )
+    assert len(rows) == 1
+    assert rows[0].new_name == "Shootday1_Raw Clip_01.txt"
+    assert rows[0].status == "Ready"
+
+    # 2. Case-only rename on Windows must report Ready & actually rename via two-phase swap
+    f_case = sub / "hello world.txt"
+    f_case.write_text("case", encoding="utf-8")
+    case_rows = RenamerEngine.build_preview(
+        files=[str(f_case)],
+        mode="Custom Template",
+        template="{name}",
+        case_mode="Title Case",
+    )
+    assert case_rows[0].new_name == "Hello World.txt"
+    assert case_rows[0].status == "Ready"
+    completed = RenamerEngine.execute_rename([(case_rows[0].old_path, case_rows[0].new_path)])
+    assert len(completed) == 1
+    assert "Hello World.txt" in os.listdir(sub)
+
+    # 3. Invalid regex raises clear ValueError
+    with pytest.raises(ValueError):
+        RenamerEngine.make_new_name(
+            str(f_raw), 0, mode="Custom Template", template="{name}", regex_pattern="[unclosed"
+        )
+
+    # 4. snake_case + {date} token + media metadata substitution
+    sn_rows = RenamerEngine.build_preview(
+        files=[str(f_raw)],
+        mode="Custom Template",
+        template="{date}_{name}_{resolution}_{duration_s}_{fps}",
+        case_mode="snake_case",
+        media_meta_by_path={str(f_raw): {"resolution": "1920x1080", "duration_s": "12s", "fps": "60fps"}},
+    )
+    assert "1920x1080_12s_60fps" in sn_rows[0].new_name
+    assert "__" not in sn_rows[0].new_name
+
+    # 5. Preset save/load persistence in JobDatabase
+    db = JobDatabase(str(tmp_path / "ren_presets.db"))
+    presets = [{"name": "YouTube Clean", "mode": "Custom Template", "template": "{name}", "case_mode": "Title Case"}]
+    RenamerEngine.save_presets(presets, db=db)
+    assert RenamerEngine.load_presets(db=db) == presets
+    db.close()

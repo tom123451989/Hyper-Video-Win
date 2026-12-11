@@ -7,14 +7,14 @@ from __future__ import annotations
 import os
 import sys
 from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Dict
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QFileDialog, QSpinBox, QComboBox, QCheckBox,
     QTableWidget, QTableWidgetItem, QHeaderView, QFrame,
-    QMessageBox, QSplitter
+    QMessageBox, QSplitter, QScrollArea, QInputDialog
 )
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QPixmap, QColor
 
 from core.database import JobDatabase
@@ -40,6 +40,9 @@ class RenamerWorkspace(QWidget):
         self.files: List[str] = []
         self.preview_rows: List[RenamePreviewRow] = []
         self.history = RenamerEngine.load_history(self.db)
+        self.presets: List[Dict] = RenamerEngine.load_presets(self.db)
+        self._media_meta_cache: Dict[str, Dict[str, str]] = {}
+        self._probing_media = False
 
         self._build_ui()
         self._load_saved_settings()
@@ -251,7 +254,7 @@ class RenamerWorkspace(QWidget):
         lbl_tpl.setStyleSheet("font-weight: 600;")
         self.edit_template = QLineEdit("{prefix}{number}")
         self.edit_template.textChanged.connect(self.refresh_preview)
-        lbl_tokens = QLabel("Tokens: {prefix} {suffix} {number} {name} {ext}")
+        lbl_tokens = QLabel("Tokens: {prefix} {suffix} {number} {name} {ext} {date} {parent} {duration_s} {resolution} {fps}")
         lbl_tokens.setObjectName("CardSub")
         lbl_tokens.setWordWrap(True)
 
@@ -260,6 +263,30 @@ class RenamerWorkspace(QWidget):
         tpl_l.addWidget(lbl_tokens)
         card_settings.add_widget(self.template_widget)
 
+        # Regex & Case Transform
+        lbl_rx = QLabel("Regex Find / Replace (Optional):")
+        lbl_rx.setStyleSheet("font-weight: 600;")
+        rx_row = QHBoxLayout()
+        rx_row.setSpacing(6)
+        self.edit_regex_find = QLineEdit("")
+        self.edit_regex_find.setPlaceholderText(r"Regex find (e.g. (\d+)_(.+))")
+        self.edit_regex_find.textChanged.connect(self.refresh_preview)
+        self.edit_regex_replace = QLineEdit("")
+        self.edit_regex_replace.setPlaceholderText(r"Replace (\2_\1)")
+        self.edit_regex_replace.textChanged.connect(self.refresh_preview)
+        rx_row.addWidget(self.edit_regex_find, 1)
+        rx_row.addWidget(self.edit_regex_replace, 1)
+        card_settings.add_widget(lbl_rx)
+        card_settings.add_layout(rx_row)
+
+        lbl_case = QLabel("Case Transform:")
+        lbl_case.setStyleSheet("font-weight: 600;")
+        self.combo_case = QComboBox()
+        self.combo_case.addItems(RenamerEngine.CASE_MODES)
+        self.combo_case.currentTextChanged.connect(self.refresh_preview)
+        card_settings.add_widget(lbl_case)
+        card_settings.add_widget(self.combo_case)
+
         lbl_sort = QLabel("Sort Files By:")
         lbl_sort.setStyleSheet("font-weight: 600;")
         self.combo_sort = QComboBox()
@@ -267,6 +294,21 @@ class RenamerWorkspace(QWidget):
         self.combo_sort.currentTextChanged.connect(self.refresh_preview)
         card_settings.add_widget(lbl_sort)
         card_settings.add_widget(self.combo_sort)
+
+        # Saved Presets Row
+        pr_row = QHBoxLayout()
+        self.combo_ren_presets = QComboBox()
+        self.combo_ren_presets.currentIndexChanged.connect(self._on_preset_selected)
+        btn_save_pr = QPushButton("💾 Save")
+        btn_save_pr.clicked.connect(self._save_preset_dialog)
+        btn_del_pr = QPushButton("🗑️")
+        btn_del_pr.setFixedWidth(34)
+        btn_del_pr.clicked.connect(self._delete_selected_preset)
+        pr_row.addWidget(self.combo_ren_presets, 1)
+        pr_row.addWidget(btn_save_pr)
+        pr_row.addWidget(btn_del_pr)
+        card_settings.add_layout(pr_row)
+        self._refresh_presets_combo()
 
         # Action Buttons
         card_settings._layout.addSpacing(6)
@@ -294,7 +336,13 @@ class RenamerWorkspace(QWidget):
         card_settings.add_widget(self.btn_export)
 
         card_settings._layout.addStretch()
-        splitter.addWidget(card_settings)
+        settings_scroll = QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setFrameShape(QFrame.NoFrame)
+        settings_scroll.setMinimumWidth(330)
+        settings_scroll.setMaximumWidth(420)
+        settings_scroll.setWidget(card_settings)
+        splitter.addWidget(settings_scroll)
 
         # Right Panel: Preview Table Card
         card_preview = FluentCard("👀 Live Rename Preview", "Verify new filenames & conflict status before applying")
@@ -369,6 +417,15 @@ class RenamerWorkspace(QWidget):
                 self.combo_sort.setCurrentText(sort)
             sub = self.db.get_setting("renamer_subfolders", "0")
             self.chk_subfolders.setChecked(sub == "1")
+            rx_f = self.db.get_setting("renamer_regex_find", "")
+            self.edit_regex_find.setText(rx_f)
+            rx_r = self.db.get_setting("renamer_regex_replace", "")
+            self.edit_regex_replace.setText(rx_r)
+            c_mode = self.db.get_setting("renamer_case_mode", "Preserve")
+            if c_mode in RenamerEngine.CASE_MODES:
+                self.combo_case.setCurrentText(c_mode)
+            self.presets = RenamerEngine.load_presets(self.db)
+            self._refresh_presets_combo()
             folder = self.db.get_setting("renamer_folder", "")
             if folder and os.path.isdir(folder):
                 self.folder = folder
@@ -378,6 +435,8 @@ class RenamerWorkspace(QWidget):
             pass
 
     def reload_from_db(self) -> None:
+        self.history = RenamerEngine.load_history(self.db)
+        self._update_history_badge()
         self._load_saved_settings()
 
     def _save_settings(self) -> None:
@@ -394,8 +453,64 @@ class RenamerWorkspace(QWidget):
             self.db.set_setting("renamer_template", self.edit_template.text())
             self.db.set_setting("renamer_sort", self.combo_sort.currentText())
             self.db.set_setting("renamer_subfolders", "1" if self.chk_subfolders.isChecked() else "0")
+            self.db.set_setting("renamer_regex_find", self.edit_regex_find.text())
+            self.db.set_setting("renamer_regex_replace", self.edit_regex_replace.text())
+            self.db.set_setting("renamer_case_mode", self.combo_case.currentText())
         except Exception:
             pass
+
+    def _refresh_presets_combo(self) -> None:
+        self.combo_ren_presets.blockSignals(True)
+        self.combo_ren_presets.clear()
+        self.combo_ren_presets.addItem("-- Rename Presets --", -1)
+        for idx, p in enumerate(self.presets):
+            self.combo_ren_presets.addItem(str(p.get("name", f"Preset {idx + 1}")), idx)
+        self.combo_ren_presets.blockSignals(False)
+
+    def _on_preset_selected(self, combo_idx: int) -> None:
+        pidx = self.combo_ren_presets.itemData(combo_idx)
+        if pidx is None or int(pidx) < 0 or int(pidx) >= len(self.presets):
+            return
+        p = self.presets[int(pidx)]
+        if p.get("mode") in RenamerEngine.MODES:
+            self.combo_mode.setCurrentText(p["mode"])
+        if "prefix" in p:
+            self.edit_prefix.setText(str(p["prefix"]))
+        if "suffix" in p:
+            self.edit_suffix.setText(str(p["suffix"]))
+        if "template" in p:
+            self.edit_template.setText(str(p["template"]))
+        if "regex_pattern" in p:
+            self.edit_regex_find.setText(str(p["regex_pattern"]))
+        if "regex_replace" in p:
+            self.edit_regex_replace.setText(str(p["regex_replace"]))
+        if p.get("case_mode") in RenamerEngine.CASE_MODES:
+            self.combo_case.setCurrentText(p["case_mode"])
+        self.refresh_preview()
+
+    def _save_preset_dialog(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save Rename Preset", "Preset name:")
+        if not ok or not name.strip():
+            return
+        self.presets.append({
+            "name": name.strip(),
+            "mode": self.combo_mode.currentText(),
+            "prefix": self.edit_prefix.text(),
+            "suffix": self.edit_suffix.text(),
+            "template": self.edit_template.text(),
+            "regex_pattern": self.edit_regex_find.text(),
+            "regex_replace": self.edit_regex_replace.text(),
+            "case_mode": self.combo_case.currentText(),
+        })
+        RenamerEngine.save_presets(self.presets, self.db)
+        self._refresh_presets_combo()
+
+    def _delete_selected_preset(self) -> None:
+        pidx = self.combo_ren_presets.currentData()
+        if pidx is not None and 0 <= int(pidx) < len(self.presets):
+            self.presets.pop(int(pidx))
+            RenamerEngine.save_presets(self.presets, self.db)
+            self._refresh_presets_combo()
 
     def _on_subfolders_toggled(self) -> None:
         self._save_settings()
@@ -440,6 +555,24 @@ class RenamerWorkspace(QWidget):
             self.lbl_status.setText("Select a folder or files to begin.")
             return
 
+        tpl = self.edit_template.text()
+        needs_media = any(tok in tpl for tok in ("{duration_s}", "{resolution}", "{fps}"))
+        if needs_media and not self._probing_media:
+            missing = [f for f in self.files if f not in self._media_meta_cache]
+            if missing:
+                import threading
+                self._probing_media = True
+
+                def _probe_bg():
+                    try:
+                        for fp in missing:
+                            self._media_meta_cache[fp] = RenamerEngine.probe_media_tokens(fp)
+                    finally:
+                        self._probing_media = False
+                        QTimer.singleShot(0, self.refresh_preview)
+
+                threading.Thread(target=_probe_bg, daemon=True).start()
+
         try:
             self.preview_rows = RenamerEngine.build_preview(
                 files=self.files,
@@ -449,8 +582,12 @@ class RenamerWorkspace(QWidget):
                 start_num=self.spin_start.value(),
                 step_num=self.spin_step.value(),
                 digits=self.spin_digits.value(),
-                template=self.edit_template.text(),
+                template=tpl,
                 sort_mode=self.combo_sort.currentText(),
+                regex_pattern=self.edit_regex_find.text(),
+                regex_replace=self.edit_regex_replace.text(),
+                case_mode=self.combo_case.currentText(),
+                media_meta_by_path=self._media_meta_cache,
             )
             is_dark = is_dark_theme(get_current_theme())
             self.table_preview.setRowCount(len(self.preview_rows))
