@@ -5,6 +5,7 @@ two-phase atomic rename (handling swap cycles), undo history, and CSV export.
 
 from __future__ import annotations
 import os
+import re
 import csv
 import uuid
 import json
@@ -13,6 +14,7 @@ from typing import List, Tuple, Dict, Any, Optional
 from dataclasses import dataclass
 
 from core.database import JobDatabase
+from core.process_utils import find_ffmpeg_binary, run_silent
 
 LEGACY_HISTORY_FILE = os.path.join(
     os.path.expanduser("~"), ".hyperbatch_renamer_history.json"
@@ -39,6 +41,64 @@ class RenamerEngine:
     ]
 
     MODES = ["Sequential", "Custom Template"]
+
+    CASE_MODES = [
+        "Preserve",
+        "lower",
+        "UPPER",
+        "Title Case",
+        "snake_case",
+        "Normalize Spaces",
+    ]
+
+    @staticmethod
+    def apply_case_transform(text: str, case_mode: str = "Preserve") -> str:
+        mode = (case_mode or "Preserve").strip()
+        if mode == "lower":
+            return text.lower()
+        if mode == "UPPER":
+            return text.upper()
+        if mode == "Title Case":
+            collapsed = re.sub(r"\s+", " ", text).strip()
+            return re.sub(r"[A-Za-z0-9]+", lambda m: m.group(0).capitalize(), collapsed) if collapsed else ""
+        if mode == "snake_case":
+            s = re.sub(r"[^A-Za-z0-9_]+", "_", text)
+            s = re.sub(r"_+", "_", s).strip("_").lower()
+            return s
+        if mode == "Normalize Spaces":
+            return re.sub(r"\s+", " ", text).strip()
+        return text
+
+    @staticmethod
+    def probe_media_tokens(path: str, ffprobe_bin: Optional[str] = None) -> Dict[str, str]:
+        """Extract {duration_s}, {resolution}, {fps} cleanly via ffprobe (returns safe defaults on non-media)."""
+        defaults = {"duration_s": "0s", "resolution": "0x0", "fps": "0fps"}
+        if not path or not os.path.isfile(path):
+            return defaults
+        probe = ffprobe_bin or find_ffmpeg_binary("ffprobe")
+        if not probe:
+            return defaults
+        try:
+            res = run_silent(
+                [probe, "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,r_frame_rate", "-of", "json", path],
+                timeout=8.0,
+            )
+            if res.returncode != 0 or not res.stdout.strip():
+                return defaults
+            obj = json.loads(res.stdout)
+            dur = float(obj.get("format", {}).get("duration") or 0.0)
+            vs = next((s for s in obj.get("streams", []) if s.get("codec_type") == "video"), None)
+            res_str = f"{int(vs.get('width', 0))}x{int(vs.get('height', 0))}" if vs else "0x0"
+            fps_str = "0fps"
+            if vs and vs.get("r_frame_rate"):
+                parts = str(vs["r_frame_rate"]).split("/")
+                if len(parts) == 2 and float(parts[1]) > 0:
+                    fps_str = f"{round(float(parts[0]) / float(parts[1]))}fps"
+                elif parts[0].isdigit():
+                    fps_str = f"{parts[0]}fps"
+            return {"duration_s": f"{int(round(dur))}s", "resolution": res_str, "fps": fps_str}
+        except Exception:
+            return defaults
 
     @staticmethod
     def collect_files(folder: str, include_subfolders: bool = False) -> List[str]:
@@ -84,6 +144,10 @@ class RenamerEngine:
         step_num: int = 1,
         digits: int = 4,
         template: str = "{prefix}{number}",
+        regex_pattern: str = "",
+        regex_replace: str = "",
+        case_mode: str = "Preserve",
+        media_meta: Optional[Dict[str, str]] = None,
     ) -> str:
         """Compute target filename (including original extension) for a file at `index`."""
         old = os.path.basename(path)
@@ -94,7 +158,20 @@ class RenamerEngine:
                 "Step must be nonzero and padding digits must be between 1 and 20."
             )
 
+        if regex_pattern:
+            try:
+                rx = re.compile(regex_pattern)
+                stem = rx.sub(regex_replace or "", stem)
+            except re.error as exc:
+                raise ValueError(f"Invalid regex pattern: {exc}") from exc
+
         number = str(start_num + index * step_num).zfill(digits)
+        try:
+            mtime_str = datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d")
+        except OSError:
+            mtime_str = datetime.now().strftime("%Y-%m-%d")
+        parent_name = os.path.basename(os.path.dirname(os.path.abspath(path)))
+        meta = media_meta or {}
 
         if mode == "Sequential":
             new_stem = f"{prefix}{number}{suffix}"
@@ -105,7 +182,13 @@ class RenamerEngine:
                 number=number,
                 name=stem,
                 ext=ext.lstrip("."),
+                date=mtime_str,
+                parent=parent_name,
+                duration_s=meta.get("duration_s", "0s"),
+                resolution=meta.get("resolution", "0x0"),
+                fps=meta.get("fps", "0fps"),
             )
+        new_stem = RenamerEngine.apply_case_transform(new_stem, case_mode)
         return new_stem + ext
 
     @classmethod
@@ -120,12 +203,23 @@ class RenamerEngine:
         digits: int = 4,
         template: str = "{prefix}{number}",
         sort_mode: str = "Name (A-Z)",
+        regex_pattern: str = "",
+        regex_replace: str = "",
+        case_mode: str = "Preserve",
+        media_meta_by_path: Optional[Dict[str, Dict[str, str]]] = None,
     ) -> List[RenamePreviewRow]:
         """Build full rename preview rows and mark collisions/unchanged entries."""
         paths = cls.sort_files(files, sort_mode)
         pairs: List[Tuple[str, str]] = []
         targets: List[str] = []
 
+        if regex_pattern:
+            try:
+                re.compile(regex_pattern)
+            except re.error as exc:
+                raise ValueError(f"Invalid regex pattern: {exc}") from exc
+
+        meta_map = media_meta_by_path or {}
         for i, path in enumerate(paths):
             new_name = cls.make_new_name(
                 path=path,
@@ -137,6 +231,10 @@ class RenamerEngine:
                 step_num=step_num,
                 digits=digits,
                 template=template,
+                regex_pattern=regex_pattern,
+                regex_replace=regex_replace,
+                case_mode=case_mode,
+                media_meta=meta_map.get(path),
             )
             target = os.path.join(os.path.dirname(path), new_name)
             targets.append(target)
@@ -153,13 +251,12 @@ class RenamerEngine:
 
         for old_path, new_path in pairs:
             norm_new = os.path.normcase(new_path)
-            norm_old = os.path.normcase(old_path)
             dup_target = counts.get(norm_new, 0) > 1
             exists_outside = os.path.exists(new_path) and norm_new not in source_set
             # If target exists in source_set as a DIFFERENT file that isn't moving, flag only if external/duplicate
             if exists_outside or dup_target:
                 status = "CONFLICT"
-            elif norm_old == norm_new:
+            elif os.path.abspath(old_path) == os.path.abspath(new_path):
                 status = "UNCHANGED"
             else:
                 status = "Ready"
@@ -183,7 +280,7 @@ class RenamerEngine:
         Returns list of completed (old_path, new_path) pairs.
         """
         filtered = [
-            (a, b) for a, b in plans if os.path.normcase(a) != os.path.normcase(b)
+            (a, b) for a, b in plans if os.path.abspath(a) != os.path.abspath(b)
         ]
         if not filtered:
             return []
@@ -313,3 +410,21 @@ class RenamerEngine:
         else:
             with open(LEGACY_HISTORY_FILE, "w", encoding="utf-8") as f:
                 json.dump(history, f, indent=2)
+
+    @staticmethod
+    def load_presets(db: Optional[JobDatabase] = None) -> List[Dict[str, Any]]:
+        if db is None:
+            return []
+        raw = db.get_setting("renamer_presets_json", "")
+        if not raw:
+            return []
+        try:
+            parsed = json.loads(raw)
+            return [p for p in parsed if isinstance(p, dict)] if isinstance(parsed, list) else []
+        except json.JSONDecodeError:
+            return []
+
+    @staticmethod
+    def save_presets(presets: List[Dict[str, Any]], db: Optional[JobDatabase] = None) -> None:
+        if db is not None:
+            db.set_setting("renamer_presets_json", json.dumps(presets, ensure_ascii=False))

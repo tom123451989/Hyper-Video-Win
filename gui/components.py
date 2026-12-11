@@ -58,11 +58,13 @@ class FluentCard(QFrame):
         if title:
             self.title_label = QLabel(title)
             self.title_label.setObjectName("CardTitle")
+            self.title_label.setWordWrap(True)
             self._layout.addWidget(self.title_label)
 
         if subtitle:
             self.sub_label = QLabel(subtitle)
             self.sub_label.setObjectName("CardSub")
+            self.sub_label.setWordWrap(True)
             self._layout.addWidget(self.sub_label)
 
     def add_widget(self, widget: QWidget) -> None:

@@ -102,6 +102,14 @@ def normalize_mantra(m: Dict[str, Any]) -> Dict[str, Any]:
     m["count"] = _non_neg_int(m.get("count"), 0)
     m["physicalCount"] = _non_neg_int(m.get("physicalCount"), 0)
     m["physicalMalas"] = _non_neg_int(m.get("physicalMalas"), 0)
+    m["dailyTarget"] = _non_neg_int(m.get("dailyTarget"), 0)
+    raw_dc = m.get("dailyCounts")
+    clean_dc: Dict[str, int] = {}
+    if isinstance(raw_dc, dict):
+        for dk, dv in raw_dc.items():
+            if isinstance(dk, str) and len(dk) == 10:
+                clean_dc[dk] = _non_neg_int(dv, 0)
+    m["dailyCounts"] = clean_dc
     m.setdefault("createdAt", ts)
     m.setdefault("updatedAt", ts)
 
@@ -181,6 +189,8 @@ def normalize_state(parsed: Any) -> Dict[str, Any]:
     else:
         parsed["customKeyCode"] = None
         parsed["customKeyLabel"] = ""
+    parsed["customTapChimePath"] = str(parsed.get("customTapChimePath") or "").strip()
+    parsed["customMalaChimePath"] = str(parsed.get("customMalaChimePath") or "").strip()
     return parsed
 
 
@@ -287,9 +297,48 @@ def record_event(m: Dict[str, Any], event_type: str, delta: int = 0, detail: str
         del hist[MAX_HISTORY_ITEMS:]
 
 
+def _bump_daily_count(m: Dict[str, Any], delta: int, date_obj: Optional[datetime.date] = None) -> None:
+    d_key = (date_obj or datetime.date.today()).isoformat()
+    dc = m.setdefault("dailyCounts", {})
+    cur = _non_neg_int(dc.get(d_key), 0)
+    dc[d_key] = max(0, cur + int(delta))
+
+
+def set_daily_target(state: Dict[str, Any], target: int) -> None:
+    m = active_mantra(state)
+    m["dailyTarget"] = _non_neg_int(target, 0)
+
+
+def compute_streak_stats(
+    m: Dict[str, Any],
+    today_date: Optional[datetime.date] = None,
+) -> Dict[str, Any]:
+    """Compute today's jaap count, target completion flag, and consecutive qualifying streak days."""
+    today = today_date or datetime.date.today()
+    dc = m.get("dailyCounts") if isinstance(m.get("dailyCounts"), dict) else {}
+    target = _non_neg_int(m.get("dailyTarget"), 0)
+    today_count = _non_neg_int(dc.get(today.isoformat()), 0)
+    target_met = bool(target > 0 and today_count >= target)
+
+    threshold = target if target > 0 else 1
+    streak = 0
+    cursor = today if today_count >= threshold else (today - datetime.timedelta(days=1))
+    while _non_neg_int(dc.get(cursor.isoformat()), 0) >= threshold:
+        streak += 1
+        cursor -= datetime.timedelta(days=1)
+
+    return {
+        "todayCount": today_count,
+        "dailyTarget": target,
+        "targetMet": target_met,
+        "streakDays": streak,
+    }
+
+
 def increment_jaap(m: Dict[str, Any]) -> Tuple[int, bool]:
     """Increment active mantra/session jaap by +1. Returns (new_count, mala_completed)."""
     m["count"] = _non_neg_int(m.get("count"), 0) + 1
+    _bump_daily_count(m, 1)
     sync_session_count(m)
     record_event(m, "count", 1)
     mala_size = max(1, int(m.get("malaSize") or DEFAULT_MALA_SIZE))
@@ -307,6 +356,7 @@ def add_physical_malas(m: Dict[str, Any], num_malas: int) -> Tuple[int, int]:
     m["count"] = _non_neg_int(m.get("count"), 0) + jaap_to_add
     m["physicalCount"] = _non_neg_int(m.get("physicalCount"), 0) + jaap_to_add
     m["physicalMalas"] = _non_neg_int(m.get("physicalMalas"), 0) + n
+    _bump_daily_count(m, jaap_to_add)
     sync_session_count(m)
     detail = f"{n} physical mala{'s' if n > 1 else ''}"
     record_event(m, "physical_mala", jaap_to_add, detail)
@@ -329,11 +379,13 @@ def undo_last_action(m: Dict[str, Any]) -> Tuple[bool, str]:
         m["count"] = max(0, cur_count - delta)
         m["physicalCount"] = max(0, _non_neg_int(m.get("physicalCount"), 0) - delta)
         m["physicalMalas"] = max(0, _non_neg_int(m.get("physicalMalas"), 0) - malas)
+        _bump_daily_count(m, -delta)
         sync_session_count(m)
         record_event(m, "undo", -delta, f"Undid {malas} physical mala(s)")
         return True, f"Undid physical mala (-{delta:,} jaap)"
 
     m["count"] = max(0, cur_count - 1)
+    _bump_daily_count(m, -1)
     sync_session_count(m)
     record_event(m, "undo", -1)
     return True, "Last count undone"
@@ -535,6 +587,14 @@ class SoundChimePlayer:
         self._initialized = False
         self._tap_wav: Optional[str] = None
         self._mala_wav: Optional[str] = None
+        self._custom_tap_wav: str = ""
+        self._custom_mala_wav: str = ""
+
+    def set_custom_chimes(self, tap_path: str = "", mala_path: str = "") -> None:
+        t = (tap_path or "").strip()
+        m = (mala_path or "").strip()
+        self._custom_tap_wav = t if (t and os.path.isfile(t)) else ""
+        self._custom_mala_wav = m if (m and os.path.isfile(m)) else ""
 
     @staticmethod
     def _write_tone_wav(path: str, freqs_weights: List[Tuple[float, float]], duration_sec: float, volume: float) -> None:
@@ -587,7 +647,9 @@ class SoundChimePlayer:
         try:
             import winsound
             self._ensure_waves()
-            wav = self._mala_wav if kind in ("mala_complete", "success") else self._tap_wav
+            is_mala = kind in ("mala_complete", "success")
+            custom = self._custom_mala_wav if is_mala else self._custom_tap_wav
+            wav = custom if (custom and os.path.isfile(custom)) else (self._mala_wav if is_mala else self._tap_wav)
             if wav and os.path.isfile(wav):
                 winsound.PlaySound(wav, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
         except Exception:

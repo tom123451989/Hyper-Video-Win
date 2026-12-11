@@ -20,7 +20,7 @@ from PySide6.QtGui import QPixmap
 from core.hardware import HardwareManager
 from core.database import JobDatabase
 from core.ffmpeg_engine import JobProgress, FFmpegProcessController
-from core.mp4auto_engine import MP4AutoEngine, MP4ScanResult, MP4CycleResult
+from core.mp4auto_engine import MP4AutoEngine, MP4ScanResult, MP4CycleResult, match_mp4_files
 from core.process_utils import open_path
 from gui.components import (
     FluentCard, StatusBadge, BannerAlert, get_current_theme,
@@ -37,6 +37,7 @@ class MP4AutoBridge(QObject):
     cycle_completed = Signal(object)     # MP4CycleResult
     run_finished = Signal(list)          # List[MP4CycleResult]
     run_failed = Signal(str)
+    watch_trigger_ready = Signal(tuple)  # Stable file signature ready for GUI trigger
 
 
 class MP4AutoWorkspace(QWidget):
@@ -60,6 +61,7 @@ class MP4AutoWorkspace(QWidget):
         self.bridge.cycle_completed.connect(self._on_cycle_completed)
         self.bridge.run_finished.connect(self._on_run_finished)
         self.bridge.run_failed.connect(self._on_run_failed)
+        self.bridge.watch_trigger_ready.connect(self._on_watch_trigger_ready)
 
         self._is_running = False
         self._cancel_event: Optional[threading.Event] = None
@@ -69,6 +71,12 @@ class MP4AutoWorkspace(QWidget):
         self._elapsed_timer = QTimer(self)
         self._elapsed_timer.setInterval(1000)
         self._elapsed_timer.timeout.connect(self._tick_elapsed)
+
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setInterval(30000)
+        self._watch_timer.timeout.connect(self._watch_tick)
+        self._watch_last_signature: Tuple[str, ...] = ()
+        self._watch_ignored_outputs: set[str] = set()
 
         self._build_ui()
         self._load_saved_settings()
@@ -175,7 +183,7 @@ class MP4AutoWorkspace(QWidget):
         lbl_hw_badge.setStyleSheet(f"color: {hw_color}; font-size: 11px; padding: 6px 12px; font-weight: 600;")
         s_layout.addWidget(lbl_hw_badge)
 
-        lbl_version = QLabel("v2.0 • Hyper Set Tools • By Chotu TPP")
+        lbl_version = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
         lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px;")
         s_layout.addWidget(lbl_version)
 
@@ -349,15 +357,18 @@ class MP4AutoWorkspace(QWidget):
         # Folder Retention Option Row (1 - 1000 max latest MP4s)
         retention_frame = QFrame()
         retention_frame.setObjectName("NestedOptionsFrame")
-        ret_layout = QHBoxLayout(retention_frame)
-        ret_layout.setContentsMargins(12, 8, 12, 8)
+        ret_vbox = QVBoxLayout(retention_frame)
+        ret_vbox.setContentsMargins(12, 8, 12, 8)
+        ret_vbox.setSpacing(6)
+
+        ret_layout = QHBoxLayout()
         ret_layout.setSpacing(12)
 
-        self.chk_max_keep = QCheckBox("Auto-Keep Only Latest MP4s in Target Folder (Delete Older):")
+        self.chk_max_keep = QCheckBox("Auto-Keep Only Latest MP4s in Target Folder:")
         self.chk_max_keep.setChecked(False)
         self.chk_max_keep.setToolTip(
             "When enabled (e.g. set to 100), if the target folder has 101 or more MP4 files, "
-            "only the latest N files are kept and older ones are deleted automatically."
+            "only the latest N files are kept and older ones are pruned automatically."
         )
 
         self.spin_max_keep = QSpinBox()
@@ -368,12 +379,37 @@ class MP4AutoWorkspace(QWidget):
         self.spin_max_keep.setFixedWidth(120)
         self.chk_max_keep.toggled.connect(self.spin_max_keep.setEnabled)
 
-        lbl_ret_hint = QLabel("(Range 1–1000: if folder exceeds limit, keeps latest N & deletes rest)")
-        lbl_ret_hint.setObjectName("CardSub")
+        self.chk_archive_pruned = QCheckBox("Move pruned to _pruned_archive/")
+        self.chk_archive_pruned.setChecked(False)
+        self.chk_archive_pruned.setEnabled(False)
+        self.chk_max_keep.toggled.connect(self.chk_archive_pruned.setEnabled)
+
+        self.btn_preview_prune = QPushButton("🔍 Preview Prune")
+        self.btn_preview_prune.clicked.connect(self._preview_retention_prune)
 
         ret_layout.addWidget(self.chk_max_keep)
         ret_layout.addWidget(self.spin_max_keep)
-        ret_layout.addWidget(lbl_ret_hint, 1)
+        ret_layout.addWidget(self.chk_archive_pruned)
+        ret_layout.addWidget(self.btn_preview_prune)
+        ret_layout.addStretch()
+        ret_vbox.addLayout(ret_layout)
+
+        watch_layout = QHBoxLayout()
+        watch_layout.setSpacing(12)
+        self.chk_auto_watch = QCheckBox("Auto-Watch Folder for New Prefix Clips:")
+        self.chk_auto_watch.toggled.connect(self._on_watch_toggled)
+        self.spin_watch_interval = QSpinBox()
+        self.spin_watch_interval.setRange(15, 300)
+        self.spin_watch_interval.setValue(30)
+        self.spin_watch_interval.setSuffix(" sec")
+        self.spin_watch_interval.valueChanged.connect(lambda v: self._watch_timer.setInterval(int(v) * 1000))
+        lbl_watch_hint = QLabel("(Checks file-size stability before auto-merging new clips)")
+        lbl_watch_hint.setObjectName("CardSub")
+        watch_layout.addWidget(self.chk_auto_watch)
+        watch_layout.addWidget(self.spin_watch_interval)
+        watch_layout.addWidget(lbl_watch_hint, 1)
+        ret_vbox.addLayout(watch_layout)
+
         card_opts.add_widget(retention_frame)
 
         # Action Buttons
@@ -501,6 +537,11 @@ class MP4AutoWorkspace(QWidget):
             mk_val = self.db.get_setting("mp4auto_max_keep", "100")
             if mk_val:
                 self.spin_max_keep.setValue(int(mk_val))
+            self.chk_archive_pruned.setChecked(self.db.get_setting("mp4auto_archive_pruned", "0") == "1")
+            wi = self.db.get_setting("mp4auto_watch_interval", "30")
+            if wi:
+                self.spin_watch_interval.setValue(max(15, min(300, int(wi))))
+            self.chk_auto_watch.setChecked(self.db.get_setting("mp4auto_watch_enabled", "0") == "1")
         except Exception:
             pass
 
@@ -521,8 +562,75 @@ class MP4AutoWorkspace(QWidget):
             self.db.set_setting("mp4auto_preset", self.combo_preset.currentText())
             self.db.set_setting("mp4auto_max_keep_enabled", "1" if self.chk_max_keep.isChecked() else "0")
             self.db.set_setting("mp4auto_max_keep", str(self.spin_max_keep.value()))
+            self.db.set_setting("mp4auto_archive_pruned", "1" if self.chk_archive_pruned.isChecked() else "0")
+            self.db.set_setting("mp4auto_watch_enabled", "1" if self.chk_auto_watch.isChecked() else "0")
+            self.db.set_setting("mp4auto_watch_interval", str(self.spin_watch_interval.value()))
         except Exception:
             pass
+
+    def _on_watch_toggled(self, enabled: bool) -> None:
+        self._watch_timer.setInterval(int(self.spin_watch_interval.value()) * 1000)
+        if enabled:
+            self._watch_timer.start()
+        else:
+            self._watch_timer.stop()
+
+    def _watch_tick(self) -> None:
+        if self._is_running:
+            return
+        folder = self.folder_edit.text().strip()
+        prefix = self.prefix_edit.text().strip()
+        if not folder or not prefix or not os.path.isdir(folder):
+            return
+        try:
+            candidates = match_mp4_files(folder, prefix)
+        except Exception:
+            return
+        external_candidates = [p for p in candidates if p.name not in self._watch_ignored_outputs]
+        if len(external_candidates) < 2 and not (len(candidates) >= 2 and not self._watch_last_signature):
+            return
+        sig = tuple(sorted(p.name for p in external_candidates or candidates))
+        if sig == self._watch_last_signature:
+            return
+
+        def _stability_probe():
+            if MP4AutoEngine.are_files_stable(candidates, settle_seconds=1.0):
+                self.bridge.watch_trigger_ready.emit(sig)
+
+        threading.Thread(target=_stability_probe, daemon=True).start()
+
+    def _on_watch_trigger_ready(self, sig: tuple) -> None:
+        if self._is_running or sig == self._watch_last_signature:
+            return
+        self._watch_last_signature = sig
+        self._start_processing()
+
+    def _preview_retention_prune(self) -> None:
+        folder = self.folder_edit.text().strip()
+        if not folder or not os.path.isdir(folder):
+            QMessageBox.warning(self, "Invalid Folder", "Please select a valid folder first.")
+            return
+        limit = self.spin_max_keep.value()
+        plan = MP4AutoEngine.plan_retention_prune(folder, max_keep=limit)
+        keep_names = [p.name for p in plan["keep"]]
+        prune_names = [p.name for p in plan["prune"]]
+        if not prune_names:
+            QMessageBox.information(
+                self,
+                "Retention Dry-Run",
+                f"No files would be pruned (found {len(keep_names)} MP4s, limit is {limit}).",
+            )
+            return
+        mode_txt = "moved to _pruned_archive/" if self.chk_archive_pruned.isChecked() else "deleted"
+        sample = "\n".join(f"• {n}" for n in prune_names[:20])
+        if len(prune_names) > 20:
+            sample += f"\n... (+{len(prune_names) - 20} more)"
+        QMessageBox.information(
+            self,
+            "Retention Dry-Run Preview",
+            f"Keeping latest {len(keep_names)} MP4(s).\n"
+            f"{len(prune_names)} older MP4(s) would be {mode_txt}:\n\n{sample}",
+        )
 
     def _make_chip(self, parent_layout: QHBoxLayout, title: str, initial: str) -> QLabel:
         frame = QFrame()
@@ -657,6 +765,7 @@ class MP4AutoWorkspace(QWidget):
         crf = self.spin_crf.value()
         preset = self.combo_preset.currentText()
         max_keep_mp4s = self.spin_max_keep.value() if self.chk_max_keep.isChecked() else None
+        archive_pruned = self.chk_archive_pruned.isChecked()
         self._save_settings()
 
         def worker():
@@ -671,6 +780,7 @@ class MP4AutoWorkspace(QWidget):
                     crf=crf,
                     preset=preset,
                     max_keep_mp4s=max_keep_mp4s,
+                    archive_pruned=archive_pruned,
                     on_log=self.bridge.log_received.emit,
                     on_progress=self.bridge.progress_updated.emit,
                     on_cycle_done=self.bridge.cycle_completed.emit,
@@ -721,6 +831,8 @@ class MP4AutoWorkspace(QWidget):
             self.lbl_elapsed.setText(f"{eh:02d}:{em:02d}:{es:02d}" if eh > 0 else f"{em:02d}:{es:02d}")
 
     def _on_cycle_completed(self, res: MP4CycleResult) -> None:
+        if res.output_filename:
+            self._watch_ignored_outputs.add(res.output_filename)
         row_idx = self.table_results.rowCount()
         self.table_results.insertRow(row_idx)
         self.table_results.setItem(row_idx, 0, QTableWidgetItem(str(res.cycle)))

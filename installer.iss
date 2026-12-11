@@ -2,7 +2,7 @@
 ; Cross-app Fluent UI Suite (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap, HyperSheets Grid)
 
 #define MyAppName "Hyper Set Tools"
-#define MyAppVersion "2.3.0"
+#define MyAppVersion "2.4.0"
 #define MyAppPublisher "Chotu TPP"
 #define MyAppExeName "HyperVideoWin.exe"
 #define MyAppAssocName MyAppName + " Video Project"
@@ -94,12 +94,12 @@ procedure InitializeWizard;
 begin
   DataChoicePage := CreateInputOptionPage(
     wpSelectDir,
-    'User Data & Database Configuration (All 5 Apps)',
-    'Choose whether to keep or reset saved user data across all 5 apps.',
+    'User Data & Database Configuration (All 6 Apps)',
+    'Choose whether to keep or reset saved user data across all 6 apps.',
     'Hyper Set Tools stores all user data across HyperVideo Win, MP4Auto Processor,' + #13#10 +
-    'HyperBatch Renamer, Text Writer, and Mantra Jaap (job queues, round history,' + #13#10 +
-    'MP4Auto limits, Renamer undo, Text Writer drafts, Mantra Jaap counts/images,' + #13#10 +
-    'and theme/hardware settings) in your unified profile database (hyper_video.db).' + #13#10#13#10 +
+    'HyperBatch Renamer, Text Writer, Mantra Jaap, and HyperSheets Grid (job queues,' + #13#10 +
+    'encoding profiles, MP4Auto limits, Renamer presets & undo, Text Writer tabs,' + #13#10 +
+    'Mantra Jaap counts/streaks/images, spreadsheets & themes) in hyper_video.db.' + #13#10#13#10 +
     'Note: Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, and source code are bundled offline.' + #13#10#13#10 +
     'Please choose your preferred installation mode:',
     True, False
@@ -239,7 +239,7 @@ begin
     DbFile := DbDir + '\hyper_video.db';
     if (not UninstallSilent()) and FileExists(DbFile) then
     begin
-      if MsgBox('Do you also want to delete all saved user data across all 5 apps in hyper_video.db?' + #13#10 +
+      if MsgBox('Do you also want to delete all saved user data across all 6 apps in hyper_video.db?' + #13#10 +
                 'Select "Yes" to remove all user data across all apps, or "No" to keep it for future reinstalls.',
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       begin

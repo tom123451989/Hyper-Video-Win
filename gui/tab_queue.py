@@ -3,12 +3,12 @@
 from __future__ import annotations
 import os
 import math
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QFileDialog, QSpinBox, QDoubleSpinBox, QCheckBox,
     QComboBox, QTableWidget, QTableWidgetItem, QHeaderView,
-    QScrollArea, QFrame, QMessageBox
+    QScrollArea, QFrame, QMessageBox, QInputDialog
 )
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
@@ -19,14 +19,22 @@ from core.forecaster import DiskForecaster
 from core.process_utils import open_path
 from gui.components import FluentCard, StatusBadge, format_number_human, get_current_theme
 
+POST_QUEUE_ACTIONS = [
+    ("Do Nothing", "none"),
+    ("Play Notification Chime", "notify"),
+    ("Open Output Folder", "open_folder"),
+]
+
+
 class VideoDropLineEdit(QLineEdit):
-    """File path input supporting drag-and-drop of video files."""
+    """File path input supporting drag-and-drop of single or multiple video files."""
     file_dropped = Signal(str)
+    files_dropped = Signal(list)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setAcceptDrops(True)
-        self.setPlaceholderText("Select or drag & drop video file here (MP4, MKV, MOV, AVI)...")
+        self.setPlaceholderText("Select or drag & drop one or more video files here (MP4, MKV, MOV, AVI)...")
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
@@ -36,11 +44,13 @@ class VideoDropLineEdit(QLineEdit):
 
     def dropEvent(self, event: QDropEvent):
         urls = event.mimeData().urls()
-        if urls:
-            path = urls[0].toLocalFile()
-            if os.path.isfile(path):
-                self.setText(path)
-                self.file_dropped.emit(path)
+        files = [u.toLocalFile() for u in urls if u.toLocalFile() and os.path.isfile(u.toLocalFile())]
+        if len(files) == 1:
+            self.setText(files[0])
+            self.file_dropped.emit(files[0])
+            self.files_dropped.emit(files)
+        elif len(files) > 1:
+            self.files_dropped.emit(files)
 
 class TabQueue(QWidget):
     job_created = Signal(str, bool)  # (job_id, start_immediately)
@@ -60,6 +70,8 @@ class TabQueue(QWidget):
         super().__init__(parent)
         self.db = db
         self.hardware_mgr = hardware_mgr
+        self._selected_files: List[str] = []
+        self._presets_cache: List[Dict[str, Any]] = []
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(20, 20, 20, 20)
@@ -80,21 +92,38 @@ class TabQueue(QWidget):
         scroll.setWidget(scroll_content)
         main_layout.addWidget(scroll)
 
-        self.refresh_queue()
+        self.reload_from_db()
         self._update_effective_multiplier()
 
     def _build_job_creator_card(self) -> None:
         card = FluentCard("⚡ New Speed-Up & Concat Job", "Configure multi-round recursive speedup, join multiplier, audio limiter, and GPU acceleration")
 
-        # 1. Input File Picker
+        # 0. Saved Encoding Profiles Bar
+        preset_row = QHBoxLayout()
+        lbl_pr = QLabel("Encoding Profile:")
+        lbl_pr.setStyleSheet("font-weight: 600; min-width: 95px;")
+        self.combo_presets = QComboBox()
+        self.combo_presets.currentIndexChanged.connect(self._on_preset_combo_changed)
+        self.btn_save_preset = QPushButton("💾 Save Profile...")
+        self.btn_save_preset.clicked.connect(self._prompt_save_preset)
+        self.btn_delete_preset = QPushButton("🗑️ Delete")
+        self.btn_delete_preset.clicked.connect(self._delete_selected_preset)
+        preset_row.addWidget(lbl_pr)
+        preset_row.addWidget(self.combo_presets, 1)
+        preset_row.addWidget(self.btn_save_preset)
+        preset_row.addWidget(self.btn_delete_preset)
+        card.add_layout(preset_row)
+
+        # 1. Input File(s) Picker
         file_layout = QHBoxLayout()
-        lbl_in = QLabel("Input Video:")
+        lbl_in = QLabel("Input Video(s):")
         lbl_in.setStyleSheet("font-weight: 600; min-width: 95px;")
         self.input_edit = VideoDropLineEdit()
         self.input_edit.file_dropped.connect(self._on_file_selected)
+        self.input_edit.files_dropped.connect(self.set_selected_input_files)
         self.input_edit.textChanged.connect(self._on_input_text_changed)
 
-        btn_browse = QPushButton("📁 Browse Video...")
+        btn_browse = QPushButton("📁 Browse Video(s)...")
         btn_browse.clicked.connect(self._browse_file)
         file_layout.addWidget(lbl_in)
         file_layout.addWidget(self.input_edit, 1)
@@ -274,8 +303,16 @@ class TabQueue(QWidget):
         """)
         card.add_widget(self.lbl_forecast)
 
-        # 5. Action Buttons
+        # 5. Completion Action & Action Buttons
         btn_row = QHBoxLayout()
+        lbl_post = QLabel("When Queue Finishes:")
+        lbl_post.setStyleSheet("font-weight: 600;")
+        self.combo_post_action = QComboBox()
+        for label, key in POST_QUEUE_ACTIONS:
+            self.combo_post_action.addItem(label, key)
+        self.combo_post_action.currentIndexChanged.connect(self._on_post_action_changed)
+        btn_row.addWidget(lbl_post)
+        btn_row.addWidget(self.combo_post_action)
         btn_row.addStretch()
 
         self.btn_queue_only = QPushButton("➕ Add to Queue")
@@ -337,15 +374,144 @@ class TabQueue(QWidget):
             self.inspect_requested.emit(jobs[row]["id"])
 
     def _browse_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
+        paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Select Video File",
+            "Select Video File(s)",
             "",
             "Video Files (*.mp4 *.mkv *.mov *.avi *.webm *.ts *.flv);;All Files (*.*)"
         )
-        if path:
-            self.input_edit.setText(path)
-            self._on_file_selected(path)
+        if paths:
+            self.set_selected_input_files(paths)
+
+    def set_selected_input_files(self, paths: List[str]) -> None:
+        valid = [p for p in paths if p and os.path.isfile(p)]
+        self._selected_files = valid
+        if len(valid) == 1:
+            self.input_edit.blockSignals(True)
+            self.input_edit.setText(valid[0])
+            self.input_edit.blockSignals(False)
+            self._on_file_selected(valid[0])
+        elif len(valid) > 1:
+            names = ", ".join(os.path.basename(p) for p in valid[:2])
+            extra = f" (+{len(valid) - 2} more)" if len(valid) > 2 else ""
+            self.input_edit.blockSignals(True)
+            self.input_edit.setText(f"[{len(valid)} files selected] {names}{extra}")
+            self.input_edit.blockSignals(False)
+            if not self.output_edit.text().strip():
+                self.output_edit.setText(os.path.dirname(valid[0]))
+            self._update_forecast()
+
+    def get_selected_input_files(self) -> List[str]:
+        if len(self._selected_files) > 1:
+            return [p for p in self._selected_files if os.path.isfile(p)]
+        raw = self.input_edit.text().strip()
+        if os.path.isfile(raw):
+            return [raw]
+        if self._selected_files:
+            return [p for p in self._selected_files if os.path.isfile(p)]
+        return []
+
+    def reload_presets(self) -> None:
+        self._presets_cache = self.db.list_video_presets()
+        self.combo_presets.blockSignals(True)
+        cur_id = self.combo_presets.currentData()
+        self.combo_presets.clear()
+        self.combo_presets.addItem("-- Custom / Current Settings --", "")
+        for p in self._presets_cache:
+            self.combo_presets.addItem(p["name"], p["id"])
+        if cur_id:
+            idx = self.combo_presets.findData(cur_id)
+            if idx >= 0:
+                self.combo_presets.setCurrentIndex(idx)
+        self.combo_presets.blockSignals(False)
+
+    def reload_from_db(self) -> None:
+        self.reload_presets()
+        post_act = (self.db.get_setting("post_queue_action", "none") or "none").lower()
+        self.combo_post_action.blockSignals(True)
+        idx = self.combo_post_action.findData(post_act)
+        self.combo_post_action.setCurrentIndex(idx if idx >= 0 else 0)
+        self.combo_post_action.blockSignals(False)
+        self.refresh_queue()
+
+    def _on_post_action_changed(self, index: int) -> None:
+        act = (self.combo_post_action.itemData(index) or "none").lower()
+        self.db.set_setting("post_queue_action", act)
+
+    def save_current_preset(self, name: str, preset_id: Optional[str] = None) -> str:
+        cfg = {
+            "speed_factor": float(self.spin_speed.value()),
+            "join_times": int(self.spin_join.value()),
+            "full_repeats": int(self.spin_repeats.value()),
+            "include_audio": bool(self.chk_audio.isChecked()),
+            "audio_boost_percent": int(self.spin_boost.value()),
+            "audio_limiter": bool(self.chk_limiter.isChecked()),
+            "audio_loudnorm": bool(self.chk_loudnorm.isChecked()),
+            "assigned_gpu": self.combo_device.currentText(),
+            "codec": self.combo_codec.currentText(),
+            "preset": self.combo_preset.currentText(),
+            "crf": int(self.spin_crf.value()),
+        }
+        pid = self.db.save_video_preset(preset_id, name, cfg)
+        self.reload_presets()
+        idx = self.combo_presets.findData(pid)
+        if idx >= 0:
+            self.combo_presets.blockSignals(True)
+            self.combo_presets.setCurrentIndex(idx)
+            self.combo_presets.blockSignals(False)
+        return pid
+
+    def apply_preset_by_id(self, preset_id: str) -> bool:
+        match = next((p for p in self._presets_cache if p["id"] == preset_id), None)
+        if not match:
+            self._presets_cache = self.db.list_video_presets()
+            match = next((p for p in self._presets_cache if p["id"] == preset_id), None)
+        if not match:
+            return False
+        cfg = match.get("config", {})
+        if "speed_factor" in cfg:
+            self.spin_speed.setValue(float(cfg["speed_factor"]))
+        if "join_times" in cfg:
+            self.spin_join.setValue(int(cfg["join_times"]))
+        if "full_repeats" in cfg:
+            self.spin_repeats.setValue(int(cfg["full_repeats"]))
+        if "include_audio" in cfg:
+            self.chk_audio.setChecked(bool(cfg["include_audio"]))
+        if "audio_boost_percent" in cfg:
+            self.spin_boost.setValue(int(cfg["audio_boost_percent"]))
+        if "audio_limiter" in cfg:
+            self.chk_limiter.setChecked(bool(cfg["audio_limiter"]))
+        if "audio_loudnorm" in cfg:
+            self.chk_loudnorm.setChecked(bool(cfg["audio_loudnorm"]))
+        if cfg.get("assigned_gpu"):
+            idx = self.combo_device.findText(str(cfg["assigned_gpu"]))
+            if idx >= 0:
+                self.combo_device.setCurrentIndex(idx)
+        if cfg.get("codec"):
+            self.combo_codec.setCurrentText(str(cfg["codec"]))
+        if cfg.get("preset"):
+            self.combo_preset.setCurrentText(str(cfg["preset"]))
+        if "crf" in cfg:
+            self.spin_crf.setValue(int(cfg["crf"]))
+        return True
+
+    def _on_preset_combo_changed(self, index: int) -> None:
+        pid = self.combo_presets.itemData(index)
+        if pid:
+            self.apply_preset_by_id(str(pid))
+
+    def _prompt_save_preset(self) -> None:
+        cur_name = ""
+        if self.combo_presets.currentData():
+            cur_name = self.combo_presets.currentText()
+        name, ok = QInputDialog.getText(self, "Save Encoding Profile", "Profile name:", text=cur_name)
+        if ok and name.strip():
+            self.save_current_preset(name.strip())
+
+    def _delete_selected_preset(self) -> None:
+        pid = self.combo_presets.currentData()
+        if pid and self.db.delete_video_preset(str(pid)):
+            self.reload_presets()
 
     def _browse_output_dir(self) -> None:
         start_dir = self.output_edit.text().strip()
@@ -378,9 +544,12 @@ class TabQueue(QWidget):
 
     def _on_input_text_changed(self, text: str) -> None:
         if os.path.isfile(text):
+            self._selected_files = [text]
             if not self.output_edit.text().strip():
                 self.output_edit.setText(os.path.dirname(text))
             self._update_forecast()
+        elif not text.startswith("["):
+            self._selected_files = []
 
     def _update_effective_multiplier(self) -> None:
         join_times = self.spin_join.value()
@@ -403,7 +572,8 @@ class TabQueue(QWidget):
         self._update_forecast()
 
     def _update_forecast(self) -> None:
-        path = self.input_edit.text().strip()
+        files = self.get_selected_input_files()
+        path = files[0] if files else self.input_edit.text().strip()
         if not path or not os.path.isfile(path):
             self.lbl_forecast.setText("💾 Disk Space Forecast: Select an input file to preview required storage.")
             is_dark = (get_current_theme() == "dark")
@@ -413,7 +583,7 @@ class TabQueue(QWidget):
             self.lbl_forecast.setStyleSheet(f"background-color: {bg}; border: 1px solid {bd}; color: {fg}; border-radius: 6px; padding: 8px 12px;")
             return
 
-        size = os.path.getsize(path)
+        size = sum(os.path.getsize(f) for f in files) if files else os.path.getsize(path)
         out_dir = self.output_edit.text().strip()
         if not out_dir or not os.path.isdir(out_dir):
             out_dir = os.path.dirname(path)
@@ -450,46 +620,49 @@ class TabQueue(QWidget):
         self.lbl_forecast.setStyleSheet(f"background-color: {bg}; border: 1px solid {border}; color: {color}; border-radius: 6px; padding: 8px 12px;")
 
     def _create_job_clicked(self, start_now: bool) -> None:
-        path = self.input_edit.text().strip()
-        if not path or not os.path.isfile(path):
-            QMessageBox.warning(self, "Invalid Video", "Please select a valid input video file.")
+        files = self.get_selected_input_files()
+        if not files:
+            QMessageBox.warning(self, "Invalid Video", "Please select at least one valid input video file.")
             return
 
-        out_dir = self.output_edit.text().strip()
-        if not out_dir:
-            out_dir = os.path.dirname(path)
-        try:
-            os.makedirs(out_dir, exist_ok=True)
-        except Exception as e:
-            QMessageBox.critical(self, "Invalid Output Directory", f"Failed to access or create output folder:\n{e}")
-            return
-
-        base_name = os.path.splitext(os.path.basename(path))[0]
+        custom_out = self.output_edit.text().strip()
         repeats = self.spin_repeats.value()
-        final_file = os.path.join(out_dir, f"{base_name}_final_{repeats}x.mp4")
+        created_ids: List[str] = []
 
-        params = {
-            "name": base_name,
-            "input_file": path,
-            "output_dir": out_dir,
-            "final_file": final_file,
-            "speed_factor": self.spin_speed.value(),
-            "join_times": self.spin_join.value(),
-            "full_repeats": repeats,
-            "include_audio": self.chk_audio.isChecked(),
-            "audio_boost_percent": float(self.spin_boost.value()),
-            "audio_limiter": self.chk_limiter.isChecked(),
-            "audio_loudnorm": self.chk_loudnorm.isChecked(),
-            "codec": self.combo_codec.currentText(),
-            "preset": self.combo_preset.currentText(),
-            "crf": self.spin_crf.value(),
-            "assigned_gpu": self.combo_device.currentText(),
-            "status": "queued"
-        }
+        for path in files:
+            out_dir = custom_out or os.path.dirname(path)
+            try:
+                os.makedirs(out_dir, exist_ok=True)
+            except Exception as e:
+                QMessageBox.critical(self, "Invalid Output Directory", f"Failed to access or create output folder:\n{e}")
+                return
 
-        job_id = self.db.create_job(params)
+            base_name = os.path.splitext(os.path.basename(path))[0]
+            final_file = os.path.join(out_dir, f"{base_name}_final_{repeats}x.mp4")
+
+            params = {
+                "name": base_name,
+                "input_file": path,
+                "output_dir": out_dir,
+                "final_file": final_file,
+                "speed_factor": self.spin_speed.value(),
+                "join_times": self.spin_join.value(),
+                "full_repeats": repeats,
+                "include_audio": self.chk_audio.isChecked(),
+                "audio_boost_percent": float(self.spin_boost.value()),
+                "audio_limiter": self.chk_limiter.isChecked(),
+                "audio_loudnorm": self.chk_loudnorm.isChecked(),
+                "codec": self.combo_codec.currentText(),
+                "preset": self.combo_preset.currentText(),
+                "crf": self.spin_crf.value(),
+                "assigned_gpu": self.combo_device.currentText(),
+                "status": "queued"
+            }
+            created_ids.append(self.db.create_job(params))
+
         self.refresh_queue()
-        self.job_created.emit(job_id, start_now)
+        for idx, jid in enumerate(created_ids):
+            self.job_created.emit(jid, start_now and idx == 0)
 
     def refresh_queue(self) -> None:
         jobs = self.db.get_all_jobs()

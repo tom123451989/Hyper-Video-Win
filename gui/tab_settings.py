@@ -11,22 +11,36 @@ from PySide6.QtWidgets import (
     QSpinBox, QDoubleSpinBox, QLineEdit, QFileDialog, QFrame,
     QMessageBox, QScrollArea, QComboBox
 )
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 
 from core.database import JobDatabase
 from core.process_utils import find_ffmpeg_binary, open_path
 from gui.components import FluentCard, sync_theme_selector
 from gui.theme import THEME_CHOICES
 
+STARTUP_CHOICES = [
+    ("Welcome Screen (Default)", "welcome"),
+    ("Reopen Last Used App", "last"),
+    ("HyperVideo Win", "hypervideo"),
+    ("MP4Auto Processor", "mp4auto"),
+    ("HyperBatch Renamer", "renamer"),
+    ("Text Writer", "textwriter"),
+    ("Mantra Jaap", "mantrajaap"),
+    ("HyperSheets Grid", "spreadsheet"),
+]
+
 class TabSettings(QWidget):
     settings_saved = Signal()
     theme_changed = Signal(str)
     global_db_import_requested = Signal()
     global_db_export_requested = Signal()
+    _update_checked = Signal(dict)
 
     def __init__(self, db: JobDatabase, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.db = db
+        self._update_checked.connect(self._handle_update_result)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
@@ -100,6 +114,21 @@ class TabSettings(QWidget):
         theme_row.addWidget(self.combo_theme)
         theme_row.addStretch()
         card_theme.add_layout(theme_row)
+
+        startup_row = QHBoxLayout()
+        lbl_startup = QLabel("Startup Workspace:")
+        lbl_startup.setStyleSheet("font-weight: 600;")
+        self.combo_startup = QComboBox()
+        for label, key in STARTUP_CHOICES:
+            self.combo_startup.addItem(label, key)
+        saved_startup = (self.db.get_setting("startup_target", "welcome") or "welcome").lower()
+        idx_st = self.combo_startup.findData(saved_startup)
+        self.combo_startup.setCurrentIndex(idx_st if idx_st >= 0 else 0)
+        startup_row.addWidget(lbl_startup)
+        startup_row.addWidget(self.combo_startup)
+        startup_row.addStretch()
+        card_theme.add_layout(startup_row)
+
         scroll_layout.addWidget(card_theme)
 
         # 3. FFmpeg Binaries Card
@@ -173,7 +202,7 @@ class TabSettings(QWidget):
         # 4. System Diagnostics Card
         card_diag = FluentCard("ℹ️ System Runtime Information", "Environment versions and system architecture")
         diag_lines = [
-            f"• Suite: Hyper Set Tools v2.3.0 (by Chotu TPP)",
+            f"• Suite: Hyper Set Tools v2.4.0 (by Chotu TPP)",
             f"• Python Runtime: {sys.version.split()[0]} ({sys.platform})",
             f"• Operating System: Windows 11 Fluent UI Shell",
             f"• Database Engine: SQLite 3 (WAL Mode Active)",
@@ -181,6 +210,15 @@ class TabSettings(QWidget):
         lbl_diag = QLabel("\n".join(diag_lines))
         lbl_diag.setObjectName("CardSub")
         card_diag.add_widget(lbl_diag)
+
+        upd_row = QHBoxLayout()
+        self.btn_check_updates = QPushButton("🔄 Check for Updates (GitHub Releases)")
+        self.btn_check_updates.setCursor(Qt.PointingHandCursor)
+        self.btn_check_updates.clicked.connect(self._check_updates)
+        upd_row.addWidget(self.btn_check_updates)
+        upd_row.addStretch()
+        card_diag.add_layout(upd_row)
+
         scroll_layout.addWidget(card_diag)
 
         # Save settings button
@@ -242,20 +280,56 @@ class TabSettings(QWidget):
         self.combo_theme.blockSignals(True)
         sync_theme_selector(self.combo_theme, saved_theme)
         self.combo_theme.blockSignals(False)
+        saved_startup = (self.db.get_setting("startup_target", "welcome") or "welcome").lower()
+        idx_st = self.combo_startup.findData(saved_startup)
+        self.combo_startup.setCurrentIndex(idx_st if idx_st >= 0 else 0)
+
+    def _check_updates(self) -> None:
+        import threading
+        from gui.about_dialog import check_latest_github_release
+        self.btn_check_updates.setEnabled(False)
+        self.btn_check_updates.setText("Checking...")
+
+        def _worker():
+            res = check_latest_github_release()
+            self._update_checked.emit(res)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _handle_update_result(self, res: dict) -> None:
+        self.btn_check_updates.setEnabled(True)
+        self.btn_check_updates.setText("🔄 Check for Updates (GitHub Releases)")
+        if not res.get("ok"):
+            QMessageBox.warning(self, "Update Check Failed", str(res.get("error") or "Network error"))
+            return
+        if res.get("has_update"):
+            ans = QMessageBox.question(
+                self,
+                "Update Available",
+                f"Version {res['latest']} is available (current: v{res['current']}).\nOpen the release page?",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if ans == QMessageBox.Yes:
+                QDesktopServices.openUrl(QUrl(res["url"]))
+        else:
+            QMessageBox.information(self, "Up to Date", f"You are running the latest version (v{res['current']}).")
 
     def _on_theme_combo_changed(self, index: int) -> None:
         theme = (self.combo_theme.itemData(index) or "dark").lower()
         self.db.set_setting("theme", theme)
         self.theme_changed.emit(theme)
 
-    def _save_settings(self) -> None:
+    def _save_settings(self, _checked: bool = False, silent: bool = False) -> None:
         self.db.set_setting("max_concurrent_jobs", str(self.spin_concurrency.value()))
         self.db.set_setting("disk_safety_margin_gb", str(self.spin_margin.value()))
         self.db.set_setting("default_output_dir", self.edit_def_output.text().strip())
         self.db.set_setting("ffmpeg_path", self.edit_ffmpeg.text().strip())
         self.db.set_setting("ffprobe_path", self.edit_probe.text().strip())
+        startup = (self.combo_startup.currentData() or "welcome").lower()
+        self.db.set_setting("startup_target", startup)
         theme = (self.combo_theme.currentData() or "dark").lower()
         self.db.set_setting("theme", theme)
         self.theme_changed.emit(theme)
-        QMessageBox.information(self, "Saved", "Preferences have been updated successfully.")
+        if not silent:
+            QMessageBox.information(self, "Saved", "Preferences have been updated successfully.")
         self.settings_saved.emit()

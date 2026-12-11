@@ -186,7 +186,7 @@ def test_sqlite_persistence_and_android_backup_compatibility(tmp_path):
     assert '"physicalMalas": 4' in exported_str
 
 
-def test_deity_image_resize_encode_and_decode(tmp_path):
+def test_deity_image_resize_encode_and_decode(qapp, tmp_path):
     img_path = tmp_path / "large_deity.png"
     img = QImage(1200, 900, QImage.Format_RGB32)
     img.fill(Qt.darkYellow)
@@ -359,5 +359,96 @@ def test_custom_key_mapping_dual_shortcut_and_persistence(qapp, tmp_path):
     QTest.keyClick(mj2, Qt.Key_Space)
     qapp.processEvents()
     assert mj2.lbl_count_display.text() == "6"
-
     win2.close()
+
+
+def test_mantra_sankalp_streak_custom_chime_and_mini_window(qapp, tmp_path):
+    import datetime
+    from core.mantra_jaap_engine import (
+        SoundChimePlayer,
+        compute_streak_stats,
+        set_daily_target,
+        validate_and_import_backup,
+        active_mantra,
+        increment_jaap,
+        undo_last_action,
+        add_physical_malas,
+        create_starter_state,
+    )
+
+    state = create_starter_state()
+    m = active_mantra(state)
+    set_daily_target(state, 108)
+    today = datetime.date.today()
+    yest = (today - datetime.timedelta(days=1)).isoformat()
+    day_before = (today - datetime.timedelta(days=2)).isoformat()
+    m["dailyCounts"] = {day_before: 108, yest: 216}
+
+    for _ in range(107):
+        increment_jaap(m)
+    st1 = compute_streak_stats(m, today_date=today)
+    assert st1["todayCount"] == 107
+    assert st1["targetMet"] is False
+    assert st1["streakDays"] == 2  # yesterday + day_before qualified!
+
+    # 108th meets today's target -> streak becomes 3!
+    increment_jaap(m)
+    st2 = compute_streak_stats(m, today_date=today)
+    assert st2["todayCount"] == 108
+    assert st2["targetMet"] is True
+    assert st2["streakDays"] == 3
+
+    # Undo decrements todayCount back to 107 cleanly
+    undo_last_action(m)
+    st3 = compute_streak_stats(m, today_date=today)
+    assert st3["todayCount"] == 107
+
+    # Physical mala adds 108 to todayCount
+    add_physical_malas(m, 1)
+    assert compute_streak_stats(m, today_date=today)["todayCount"] == 215
+
+    # SoundChimePlayer custom chime path support (falls back cleanly if file removed)
+    chime = SoundChimePlayer()
+    wav_ok = tmp_path / "custom.wav"
+    SoundChimePlayer._write_tone_wav(str(wav_ok), [(440.0, 1.0)], 0.05, 0.2)
+    chime.set_custom_chimes(tap_path=str(wav_ok), mala_path=str(tmp_path / "missing.wav"))
+    assert chime._custom_tap_wav == str(wav_ok)
+    assert chime._custom_mala_wav == ""
+
+    # GUI test: sankalp spinbox & floating mini counter sync
+    db_path = str(tmp_path / "mantra_sankalp.db")
+    win = MainWindow(db_path=db_path)
+    win.show()
+    win.switch_app("mantra")
+    qapp.processEvents()
+    mj = win.mantra_workspace
+    mj.spin_daily_target.setValue(108)
+    qapp.processEvents()
+    assert "108" in mj.lbl_sankalp_status.text()
+
+    mj.toggle_mini_window()
+    qapp.processEvents()
+    assert mj._mini_window is not None and mj._mini_window.isVisible()
+    mj._mini_window.btn_mini_count.click()
+    qapp.processEvents()
+    assert mj.lbl_count_display.text() == "1"
+    assert mj._mini_window.lbl_mini_count.text() == "1"
+
+    # Custom mapped shortcut inside FloatingMantraMiniWindow increments cleanly + theme sync applies
+    from PySide6.QtTest import QTest
+    mj.btn_map_key.click()
+    qapp.processEvents()
+    QTest.keyClick(mj, Qt.Key_M)
+    qapp.processEvents()
+    win.switch_app("spreadsheet")  # Simulate main Mantra tab inactive while Floating Mini stays visible
+    mj._mini_window.show()
+    mj._mini_window.activateWindow()
+    qapp.processEvents()
+    QTest.keyClick(mj._mini_window, Qt.Key_M)
+    qapp.processEvents()
+    assert mj.lbl_count_display.text() == "2"
+    assert mj._mini_window.lbl_mini_count.text() == "2"
+
+    win.set_theme("light")
+    assert mj._mini_window.styleSheet() == win.styleSheet()
+    win.close()

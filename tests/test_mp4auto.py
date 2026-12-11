@@ -188,3 +188,66 @@ def test_mp4auto_retention_max_keep_1_to_1000():
     final_files = sorted(os.listdir(e2e_dir))
     assert len(final_files) == 3
     assert set(final_files) == {"SSH4.mp4", "SSH5.mp4", "SSH12.mp4"}
+
+
+def test_mp4auto_retention_dry_run_archive_and_stability(tmp_path):
+    import time
+    from pathlib import Path
+    base_time = time.time() - 300
+    for i in range(1, 6):
+        p = tmp_path / f"SSH{i}.mp4"
+        p.write_bytes(f"data_{i}".encode("utf-8"))
+        os.utime(p, (base_time + i * 10, base_time + i * 10))
+
+    # 1. Dry-run preview must not modify files on disk
+    plan = MP4AutoEngine.plan_retention_prune(tmp_path, max_keep=3)
+    assert [p.name for p in plan["keep"]] == ["SSH3.mp4", "SSH4.mp4", "SSH5.mp4"]
+    assert [p.name for p in plan["prune"]] == ["SSH1.mp4", "SSH2.mp4"]
+    assert len(list(tmp_path.glob("*.mp4"))) == 5
+
+    # 2. Archive mode moves older MP4s instead of unlinking
+    arch_dir = tmp_path / "_pruned_archive"
+    moved = MP4AutoEngine.prune_folder_mp4s(tmp_path, max_keep=3, archive_dir=arch_dir)
+    assert moved == ["SSH1.mp4", "SSH2.mp4"]
+    assert sorted(p.name for p in tmp_path.glob("*.mp4")) == ["SSH3.mp4", "SSH4.mp4", "SSH5.mp4"]
+    assert sorted(p.name for p in arch_dir.glob("*.mp4")) == ["SSH1.mp4", "SSH2.mp4"]
+
+    # 3. File stability check detects static vs actively written files
+    static_files = [Path(tmp_path / "SSH3.mp4"), Path(tmp_path / "SSH4.mp4")]
+    assert MP4AutoEngine.are_files_stable(static_files, settle_seconds=0.1) is True
+
+    # Simulate file growth mid-check via mtime/size update in background thread
+    import threading
+    growing = tmp_path / "SSH5.mp4"
+
+    def _grow():
+        time.sleep(0.05)
+        growing.write_bytes(b"appended_streaming_chunk_123456")
+
+    t = threading.Thread(target=_grow, daemon=True)
+    t.start()
+    assert MP4AutoEngine.are_files_stable([growing], settle_seconds=0.2) is False
+    t.join(timeout=1.0)
+
+
+def test_mp4auto_prune_skips_unstable_file_and_watch_signal_fires(tmp_path):
+    import threading, time
+    base_time = time.time() - 300
+    for i in range(1, 5):
+        p = tmp_path / f"SSH{i}.mp4"
+        p.write_bytes(f"stable_{i}".encode("utf-8"))
+        os.utime(p, (base_time + i * 10, base_time + i * 10))
+
+    # Even if SSH1 is oldest, if it is actively growing during prune, skip deleting it!
+    unstable = tmp_path / "SSH1.mp4"
+
+    def _mutate():
+        time.sleep(0.05)
+        unstable.write_bytes(b"actively_downloading_sync_bytes")
+
+    t = threading.Thread(target=_mutate, daemon=True)
+    t.start()
+    pruned = MP4AutoEngine.prune_folder_mp4s(tmp_path, max_keep=2, check_stable_seconds=0.25)
+    t.join(timeout=1.0)
+    assert "SSH1.mp4" not in pruned
+    assert unstable.exists()

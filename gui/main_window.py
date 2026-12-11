@@ -4,13 +4,14 @@ from __future__ import annotations
 import os
 import sys
 import datetime
-from typing import Optional, List
+from typing import Optional, List, Tuple, Callable
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QPushButton,
-    QLabel, QStackedWidget, QFrame, QMessageBox, QApplication, QFileDialog
+    QLabel, QStackedWidget, QFrame, QMessageBox, QApplication, QFileDialog,
+    QDialog, QLineEdit, QListWidget, QListWidgetItem
 )
-from PySide6.QtCore import Qt, QTimer, QObject, Signal
-from PySide6.QtGui import QIcon, QFont, QPixmap
+from PySide6.QtCore import Qt, QTimer, QObject, Signal, QEvent
+from PySide6.QtGui import QIcon, QFont, QPixmap, QKeySequence, QShortcut
 
 from core.database import JobDatabase
 from core.hardware import HardwareManager
@@ -42,6 +43,70 @@ class SchedulerBridge(QObject):
     job_completed = Signal(str, str)
     job_failed = Signal(str, str)
     job_log = Signal(str, str)
+
+
+class CommandPaletteDialog(QDialog):
+    """Quick keyboard launcher (Ctrl+K) to switch workspaces, themes, or Global DB actions."""
+
+    def __init__(self, actions: List[Tuple[str, str, Callable[[], None]]], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle("Quick Switcher & Command Palette (Ctrl+K)")
+        self.resize(540, 380)
+        self._all_actions = list(actions)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 14)
+        layout.setSpacing(10)
+
+        lbl = QLabel("⌨️ Jump to App, Theme, or Command")
+        lbl.setStyleSheet("font-size: 14px; font-weight: 700;")
+        layout.addWidget(lbl)
+
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Type to filter (e.g. HyperSheets, Mantra, Light, Global DB)...")
+        self.search_edit.textChanged.connect(self._populate_list)
+        self.search_edit.returnPressed.connect(self.trigger_selected)
+        self.search_edit.installEventFilter(self)
+        layout.addWidget(self.search_edit)
+
+        self.list_actions = QListWidget()
+        self.list_actions.itemActivated.connect(lambda _item: self.trigger_selected())
+        layout.addWidget(self.list_actions, 1)
+
+        self._populate_list("")
+        self.search_edit.setFocus()
+
+    def eventFilter(self, obj, event):
+        if obj is self.search_edit and event.type() == QEvent.KeyPress:
+            if event.key() in (Qt.Key_Down, Qt.Key_Up) and self.list_actions.count() > 0:
+                row = self.list_actions.currentRow()
+                nxt = (row + 1) % self.list_actions.count() if event.key() == Qt.Key_Down else (row - 1) % self.list_actions.count()
+                self.list_actions.setCurrentRow(nxt)
+                return True
+        return super().eventFilter(obj, event)
+
+    def _populate_list(self, query: str) -> None:
+        q = (query or "").strip().lower()
+        self.list_actions.clear()
+        for label, keywords, callback in self._all_actions:
+            hay = f"{label} {keywords}".lower()
+            if not q or all(part in hay for part in q.split()):
+                item = QListWidgetItem(label)
+                item.setData(Qt.UserRole, callback)
+                self.list_actions.addItem(item)
+        if self.list_actions.count() > 0:
+            self.list_actions.setCurrentRow(0)
+
+    def trigger_selected(self) -> None:
+        item = self.list_actions.currentItem()
+        if item is None and self.list_actions.count() > 0:
+            item = self.list_actions.item(0)
+        if item is None:
+            return
+        cb = item.data(Qt.UserRole)
+        self.accept()
+        if callable(cb):
+            cb()
 
 class MainWindow(QMainWindow):
     def __init__(self, db_path: Optional[str] = None):
@@ -133,11 +198,15 @@ class MainWindow(QMainWindow):
         self.spreadsheet_workspace.about_requested.connect(lambda: self.show_about_dialog("HyperSheets Grid"))
         self.app_stack.addWidget(self.spreadsheet_workspace)
 
-        # Always show Welcome Screen on startup
-        self.app_stack.setCurrentIndex(0)
+        # Apply startup workspace preference (defaults to Welcome Screen)
+        self._apply_startup_target()
 
         # Apply initial theme
         self.set_theme(self.current_theme)
+
+        # Global Command Palette shortcut (Ctrl+K)
+        self.shortcut_palette = QShortcut(QKeySequence("Ctrl+K"), self)
+        self.shortcut_palette.activated.connect(self.open_command_palette)
 
         # Connect scheduler callbacks to Qt thread-safe triggers
         self._wire_scheduler_callbacks()
@@ -249,7 +318,7 @@ class MainWindow(QMainWindow):
 
         s_layout.addWidget(lbl_hw_badge)
 
-        lbl_version = QLabel("v2.3 • Hyper Set Tools • By Chotu TPP")
+        lbl_version = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
         lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px;")
         s_layout.addWidget(lbl_version)
 
@@ -338,7 +407,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "tab_settings"):
             self.tab_settings.reload_from_db()
         if hasattr(self, "tab_queue"):
-            self.tab_queue.refresh_queue()
+            self.tab_queue.reload_from_db()
         if hasattr(self, "tab_history"):
             self.tab_history.refresh_history()
         if hasattr(self, "mp4auto_workspace"):
@@ -510,7 +579,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "spreadsheet_workspace"):
             self.spreadsheet_workspace.update_theme_ui(self.current_theme)
         if hasattr(self, "tab_queue"):
-            self.tab_queue.refresh_queue()
+            self.tab_queue.reload_from_db()
             self.tab_queue._update_forecast()
         if hasattr(self, "tab_hardware"):
             self.tab_hardware.gauge_enc.apply_theme(self.current_theme)
@@ -522,6 +591,42 @@ class MainWindow(QMainWindow):
         if hasattr(self, "tab_history"):
             self.tab_history.refresh_history()
 
+    def _apply_startup_target(self) -> None:
+        target = (self.db.get_setting("startup_target", "welcome") or "welcome").lower()
+        if target == "last":
+            target = (self.db.get_setting("last_active_app", "welcome") or "welcome").lower()
+        if target in ("hypervideo", "mp4auto", "renamer", "textwriter", "mantrajaap", "mantra", "spreadsheet", "hypersheets", "sheets", "excel"):
+            self.switch_app(target)
+        else:
+            self.app_stack.setCurrentIndex(0)
+
+    def build_command_palette(self) -> CommandPaletteDialog:
+        actions: List[Tuple[str, str, Callable[[], None]]] = [
+            ("🏠 Welcome Screen / Home Portal", "home welcome switch", lambda: self.switch_app("welcome")),
+            ("⚡ HyperVideo Win (Speed & Concat)", "video speedup gpu ffmpeg", lambda: self.switch_app("hypervideo")),
+            ("🎬 MP4Auto Processor", "mp4 auto cumulative merge", lambda: self.switch_app("mp4auto")),
+            ("📝 HyperBatch Renamer", "batch rename files undo", lambda: self.switch_app("renamer")),
+            ("✍️ Text Writer (Rolling Markdown)", "notes markdown paste", lambda: self.switch_app("textwriter")),
+            ("ॐ Mantra Jaap Counter", "mantra jaap mala", lambda: self.switch_app("mantrajaap")),
+            ("📊 HyperSheets Grid", "spreadsheet excel sheets calc", lambda: self.switch_app("spreadsheet")),
+            ("⚙️ Settings & Diagnostics", "settings preferences config", lambda: self._navigate_to(4)),
+            ("🎨 Theme: Dark Fluent", "theme dark fluent", lambda: self.set_theme("dark")),
+            ("☀️ Theme: Light Fluent", "theme light fluent", lambda: self.set_theme("light")),
+            ("💎 Theme: Liquid Glass", "theme glass aero", lambda: self.set_theme("liquid_glass")),
+            ("🫧 Theme: Neumorphism Soft-UI", "theme neumorphism soft", lambda: self.set_theme("neumorphism")),
+            ("📤 Global DB: Export SQLite Backup (.db)", "backup export db global", lambda: self.prompt_export_global_database("db")),
+            ("📄 Global DB: Export JSON Backup (.json)", "backup export json global", lambda: self.prompt_export_global_database("json")),
+            ("📥 Global DB: Import Backup...", "restore import merge replace", self.prompt_import_global_database),
+            ("ℹ️ About, Docs & Check Updates", "about help docs update", lambda: self.show_about_dialog("Hyper Set Tools")),
+        ]
+        dlg = CommandPaletteDialog(actions, parent=self)
+        dlg.setStyleSheet(self.styleSheet())
+        return dlg
+
+    def open_command_palette(self) -> None:
+        dlg = self.build_command_palette()
+        dlg.exec()
+
     def show_about_dialog(self, active_app: str = "Hyper Set Tools") -> None:
         dlg = AboutDialog(self.hardware_mgr, active_app=active_app, parent=self)
         dlg.setStyleSheet(self.styleSheet())
@@ -529,20 +634,29 @@ class MainWindow(QMainWindow):
 
     def switch_app(self, app_key: str) -> None:
         key = (app_key or "").lower()
+        persist_key = ""
         if key in ("welcome", "home"):
             self.app_stack.setCurrentIndex(0)
         elif key == "hypervideo":
             self.app_stack.setCurrentIndex(1)
+            persist_key = "hypervideo"
         elif key == "mp4auto":
             self.app_stack.setCurrentIndex(2)
+            persist_key = "mp4auto"
         elif key == "renamer":
             self.app_stack.setCurrentIndex(3)
+            persist_key = "renamer"
         elif key == "textwriter":
             self.app_stack.setCurrentIndex(4)
+            persist_key = "textwriter"
         elif key in ("mantrajaap", "mantra"):
             self.app_stack.setCurrentIndex(5)
+            persist_key = "mantrajaap"
         elif key in ("spreadsheet", "hypersheets", "sheets", "excel"):
             self.app_stack.setCurrentIndex(6)
+            persist_key = "spreadsheet"
+        if persist_key and hasattr(self, "db"):
+            self.db.set_setting("last_active_app", persist_key)
 
     def _navigate_to(self, index: int) -> None:
         if hasattr(self, "app_stack"):
@@ -593,6 +707,17 @@ class MainWindow(QMainWindow):
             level="info"
         )
         self.banner_area.addWidget(banner)
+
+        pending = any(j.get("status") in ("queued", "running") for j in self.db.get_all_jobs())
+        if not pending:
+            post_action = (self.db.get_setting("post_queue_action", "none") or "none").lower()
+            if post_action == "notify":
+                QApplication.beep()
+            elif post_action == "open_folder" and out_file:
+                from core.process_utils import open_path
+                folder = os.path.dirname(out_file)
+                if os.path.isdir(folder):
+                    open_path(folder)
 
     def _handle_job_fail(self, job_id: str, error_msg: str) -> None:
         self.tab_queue.refresh_queue()
@@ -715,6 +840,8 @@ class MainWindow(QMainWindow):
                 self.telemetry_timer.stop()
             if hasattr(self, "mp4auto_workspace"):
                 self.mp4auto_workspace._elapsed_timer.stop()
+                if hasattr(self.mp4auto_workspace, "_watch_timer"):
+                    self.mp4auto_workspace._watch_timer.stop()
                 self.mp4auto_workspace._save_settings()
                 if self.mp4auto_workspace._cancel_event:
                     self.mp4auto_workspace._cancel_event.set()

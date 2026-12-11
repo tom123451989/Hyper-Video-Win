@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from core.database import JobDatabase
+from core.database import JobDatabase, GLOBAL_BACKUP_TABLES
 from core.mantra_jaap_engine import increment_jaap, set_custom_shortcut
 from gui.main_window import MainWindow
 
@@ -151,3 +151,120 @@ def test_global_json_merge_legacy_db_and_invalid_guards(qapp, tmp_path):
         win.db.import_global_database(db_file)
 
     win.close()
+
+
+def test_video_presets_crud_and_global_db_roundtrip(tmp_path):
+    assert "video_presets" in GLOBAL_BACKUP_TABLES
+    src_db = JobDatabase(str(tmp_path / "src_presets.db"))
+    pid = src_db.save_video_preset(
+        None,
+        "Reels 10x Fast",
+        {"speed_factor": 10.0, "join_times": 2, "full_repeats": 1, "crf": 24, "preset": "fast"},
+    )
+    assert pid
+    presets = src_db.list_video_presets()
+    assert len(presets) == 1
+    assert presets[0]["id"] == pid
+    assert presets[0]["name"] == "Reels 10x Fast"
+    assert presets[0]["config"]["speed_factor"] == 10.0
+
+    # Update existing preset id cleanly
+    src_db.save_video_preset(pid, "Reels 20x", {"speed_factor": 20.0, "crf": 22})
+    presets = src_db.list_video_presets()
+    assert len(presets) == 1
+    assert presets[0]["name"] == "Reels 20x"
+    assert presets[0]["config"]["speed_factor"] == 20.0
+
+    # Export to JSON & SQLite, then import into fresh DB
+    json_path = str(tmp_path / "with_presets.json")
+    db_path = str(tmp_path / "with_presets.db")
+    src_db.export_global_json(json_path)
+    src_db.export_global_db(db_path)
+
+    dst_db = JobDatabase(str(tmp_path / "dst_presets.db"))
+    res = dst_db.import_global_database(json_path, merge_mode="replace")
+    assert res["counts"]["video_presets"] == 1
+    assert dst_db.list_video_presets()[0]["name"] == "Reels 20x"
+
+    # Delete preset
+    assert dst_db.delete_video_preset(pid) is True
+    assert dst_db.list_video_presets() == []
+    assert dst_db.delete_video_preset(pid) is False
+
+
+def test_import_legacy_v230_backup_without_video_presets(tmp_path):
+    legacy_db_path = str(tmp_path / "legacy_v230.db")
+    conn = sqlite3.connect(legacy_db_path)
+    conn.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, name TEXT NOT NULL, input_file TEXT NOT NULL, output_dir TEXT NOT NULL, final_file TEXT NOT NULL, created_at TEXT NOT NULL);")
+    conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+    conn.execute("INSERT INTO app_settings VALUES ('startup_target', 'welcome');")
+    conn.commit()
+    conn.close()
+
+    info = JobDatabase.inspect_global_backup(legacy_db_path)
+    assert info["valid"] is True
+    assert info["counts"]["video_presets"] == 0
+
+    dst_db = JobDatabase(str(tmp_path / "target_v240.db"))
+    dst_db.save_video_preset(None, "Existing Preset", {"speed_factor": 5.0})
+
+    # Merge preserves local video_presets even though legacy DB lacks the table
+    res = dst_db.import_global_database(legacy_db_path, merge_mode="merge")
+    assert res["counts"]["video_presets"] == 0
+    assert len(dst_db.list_video_presets()) == 1
+
+    # Replace clears tables safely without error even though legacy DB lacks video_presets
+    res_rep = dst_db.import_global_database(legacy_db_path, merge_mode="replace")
+    assert res_rep["counts"]["video_presets"] == 0
+    assert dst_db.list_video_presets() == []
+
+
+def test_global_db_merge_preserves_mantra_sankalp_and_legacy_textwriter_draft(tmp_path):
+    import json, datetime
+    target_db = JobDatabase(str(tmp_path / "target_merge.db"))
+    today_str = datetime.date.today().isoformat()
+    target_state = {
+        "activeId": "starter",
+        "mantras": [{
+            "id": "starter",
+            "name": "My first mantra",
+            "text": "Om",
+            "count": 50,
+            "dailyTarget": 108,
+            "dailyCounts": {today_str: 50},
+            "sessions": [{"id": "s1", "name": "S1", "count": 50}],
+            "activeSessionId": "s1",
+        }],
+    }
+    target_db.set_setting("mantra_jaap_state", json.dumps(target_state))
+    target_db.set_setting("textwriter_notes_json", json.dumps([{"id": "n1", "title": "Note 1", "content": "Current"}]))
+
+    # Legacy v2.3.0 backup has starter mantra WITHOUT dailyTarget/dailyCounts + legacy textwriter_draft ONLY
+    legacy_db_path = str(tmp_path / "legacy_merge.db")
+    conn = sqlite3.connect(legacy_db_path)
+    conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+    legacy_state = {
+        "activeId": "starter",
+        "mantras": [{
+            "id": "starter",
+            "name": "My first mantra",
+            "text": "Om",
+            "count": 20,
+            "sessions": [{"id": "s1", "name": "S1", "count": 20}],
+            "activeSessionId": "s1",
+        }],
+    }
+    conn.execute("INSERT INTO app_settings VALUES ('mantra_jaap_state', ?);", (json.dumps(legacy_state),))
+    conn.execute("INSERT INTO app_settings VALUES ('textwriter_draft', '# Legacy Draft Imported');")
+    conn.commit()
+    conn.close()
+
+    target_db.import_global_database(legacy_db_path, merge_mode="merge")
+    merged_mj = json.loads(target_db.get_setting("mantra_jaap_state"))
+    starter = next(m for m in merged_mj["mantras"] if m["id"] == "starter")
+    assert starter["dailyTarget"] == 108
+    assert starter["dailyCounts"][today_str] == 50
+
+    merged_notes = json.loads(target_db.get_setting("textwriter_notes_json"))
+    assert any("# Legacy Draft Imported" in str(n.get("content", "")) for n in merged_notes)
+    target_db.close()

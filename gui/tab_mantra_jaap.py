@@ -52,6 +52,7 @@ from core.mantra_jaap_engine import (
     add_physical_malas,
     clear_custom_shortcut,
     compute_mala_progress,
+    compute_streak_stats,
     compute_suite_summary,
     create_mantra,
     create_session,
@@ -66,6 +67,7 @@ from core.mantra_jaap_engine import (
     reset_active_session,
     save_state_to_db,
     set_custom_shortcut,
+    set_daily_target,
     switch_mantra,
     switch_session,
     undo_last_action,
@@ -267,6 +269,41 @@ class PhysicalMalaDialog(QDialog):
         self.accept()
 
 
+class FloatingMantraMiniWindow(QWidget):
+    """Compact always-on-top mini counter overlay synced live with MantraJaapWorkspace."""
+
+    count_triggered = Signal()
+
+    def __init__(self, parent_workspace: "MantraJaapWorkspace"):
+        super().__init__(None, Qt.Window | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setWindowTitle("Mantra Jaap Mini Counter")
+        self.resize(260, 140)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(6)
+
+        self.lbl_mini_title = QLabel("Mantra Jaap")
+        self.lbl_mini_title.setAlignment(Qt.AlignCenter)
+        self.lbl_mini_title.setStyleSheet("font-size: 12px; font-weight: 700;")
+        lay.addWidget(self.lbl_mini_title)
+
+        self.lbl_mini_count = QLabel("0")
+        self.lbl_mini_count.setAlignment(Qt.AlignCenter)
+        self.lbl_mini_count.setStyleSheet("font-size: 28px; font-weight: 800;")
+        lay.addWidget(self.lbl_mini_count)
+
+        self.btn_mini_count = QPushButton("＋ COUNT (+1)")
+        self.btn_mini_count.setMinimumHeight(34)
+        self.btn_mini_count.setCursor(Qt.PointingHandCursor)
+        self.btn_mini_count.clicked.connect(self.count_triggered.emit)
+        lay.addWidget(self.btn_mini_count)
+
+    def sync_display(self, title: str, count: int, malas: int) -> None:
+        self.lbl_mini_title.setText(f"{title} • {malas} malas")
+        self.lbl_mini_count.setText(f"{count:,}")
+
+
 class MantraJaapWorkspace(QWidget):
     """Complete Windows 11 Fluent UI Workspace for Mantra Jaap."""
 
@@ -294,6 +331,11 @@ class MantraJaapWorkspace(QWidget):
 
         self._accent_hex = "#60CDFF" if is_dark_theme(get_current_theme()) else "#005A9E"
         self._capturing_custom_key = False
+        self._mini_window: Optional[FloatingMantraMiniWindow] = None
+        self.chime.set_custom_chimes(
+            self.state.get("customTapChimePath", ""),
+            self.state.get("customMalaChimePath", ""),
+        )
         self._build_ui()
         self.setFocusPolicy(Qt.ClickFocus)
         app = QApplication.instance()
@@ -354,20 +396,29 @@ class MantraJaapWorkspace(QWidget):
         return False
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if not self.isVisible():
-            if self._capturing_custom_key:
+        win = self.window()
+        mini = self._mini_window
+        is_mini = bool(
+            mini is not None
+            and mini.isVisible()
+            and isinstance(watched, QWidget)
+            and (watched is mini or mini.isAncestorOf(watched))
+        )
+        is_main = bool(
+            self.isVisible()
+            and isinstance(watched, QWidget)
+            and win is not None
+            and (watched is win or win.isAncestorOf(watched))
+        )
+        if not is_main and not is_mini:
+            if not self.isVisible() and self._capturing_custom_key:
                 self._stop_capture_custom_key()
             return False
-
-        win = self.window()
-        if isinstance(watched, QWidget) and win is not None:
-            if watched is not win and not win.isAncestorOf(watched):
-                return False
 
         if QApplication.activeModalWidget() is not None:
             return False
 
-        if self._capturing_custom_key:
+        if self._capturing_custom_key and is_main:
             if event.type() == QEvent.ShortcutOverride:
                 event.accept()
                 return True
@@ -509,7 +560,7 @@ class MantraJaapWorkspace(QWidget):
         self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
         s_layout.addWidget(self.btn_theme_toggle)
 
-        lbl_ver = QLabel("v2.3 • Hyper Set Tools • By Chotu TPP")
+        lbl_ver = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
         lbl_ver.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-top: 6px;")
         s_layout.addWidget(lbl_ver)
 
@@ -519,6 +570,7 @@ class MantraJaapWorkspace(QWidget):
         scroll = QScrollArea()
         scroll.setObjectName("MantraScroll")
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.viewport().setObjectName("MantraScrollHost")
         scroll.setStyleSheet(
@@ -529,14 +581,16 @@ class MantraJaapWorkspace(QWidget):
         content_widget = QWidget()
         content_widget.setObjectName("MantraScrollHost")
         c_layout = QVBoxLayout(content_widget)
-        c_layout.setContentsMargins(24, 18, 24, 24)
-        c_layout.setSpacing(14)
+        c_layout.setContentsMargins(18, 16, 18, 20)
+        c_layout.setSpacing(12)
 
         # Top Practice Bar + Status Toast
         top_hdr = QHBoxLayout()
+        top_hdr.setSpacing(8)
         hdr_text = QVBoxLayout()
         hdr_text.setSpacing(2)
         self.lbl_eyebrow = QLabel("YOUR PERSONAL PRACTICE  •  SAVES AUTOMATICALLY")
+        self.lbl_eyebrow.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.lbl_eyebrow.setStyleSheet(f"font-size: 10px; letter-spacing: 1.5px; font-weight: 700; color: {self._accent_hex};")
         lbl_main_title = QLabel("Mantra Jaap")
         lbl_main_title.setStyleSheet("font-size: 24px; font-weight: 800;")
@@ -546,27 +600,41 @@ class MantraJaapWorkspace(QWidget):
 
         self.lbl_toast = QLabel("")
         self.lbl_toast.setStyleSheet(
-            "font-size: 12px; font-weight: 600; color: #3AA0FF; padding: 6px 12px;"
+            "font-size: 12px; font-weight: 600; color: #3AA0FF; padding: 6px 10px;"
         )
         self.lbl_toast.setVisible(False)
         top_hdr.addWidget(self.lbl_toast)
 
-        self.btn_options = QPushButton("⚙️ Manage Options")
+        self.btn_options = QPushButton("⚙️ Options")
         self.btn_options.setCursor(Qt.PointingHandCursor)
         self.btn_options.setToolTip("Delete current mantra/session or adjust mala size")
         self.btn_options.clicked.connect(self._open_manage_options)
         top_hdr.addWidget(self.btn_options)
+
+        self.btn_toggle_mini = QPushButton("🪟 Mini")
+        self.btn_toggle_mini.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_mini.setToolTip("Open always-on-top compact floating Jaap counter window")
+        self.btn_toggle_mini.clicked.connect(self.toggle_mini_window)
+        top_hdr.addWidget(self.btn_toggle_mini)
+
+        self.btn_custom_chime = QPushButton("🔔 Chime")
+        self.btn_custom_chime.setCursor(Qt.PointingHandCursor)
+        self.btn_custom_chime.setToolTip("Choose custom .wav audio files for tap & 108-mala completion chimes")
+        self.btn_custom_chime.clicked.connect(self._configure_custom_chimes)
+        top_hdr.addWidget(self.btn_custom_chime)
+
         c_layout.addLayout(top_hdr)
 
         # 2-Column Responsive Top Cards: Mantra Details (Left) & Live Counter (Right)
         top_split = QHBoxLayout()
-        top_split.setSpacing(14)
+        top_split.setSpacing(12)
 
         # ---- Left Card: Mantra Picker, Deity Picture, Name, Mantra Text ----
         card_mantra = FluentCard(
             "🪔 Mantra & Deity Picture",
-            "Select, create, or edit mantras cleanly (scroll inside Mantra Text for long chants)."
+            "Select, create, or edit mantras cleanly."
         )
+        card_mantra.setMinimumWidth(0)
         card_mantra.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         pick_row = QHBoxLayout()
@@ -592,8 +660,9 @@ class MantraJaapWorkspace(QWidget):
             "border: 2px dashed rgba(130, 160, 210, 0.45); border-radius: 22px; font-weight: 600; font-size: 12px;"
         )
         self.btn_deity_image.clicked.connect(self._on_deity_image_clicked)
-        lbl_deity_hint = QLabel("Deity picture · top center · click to upload, change, or remove")
+        lbl_deity_hint = QLabel("Deity picture · top center · click to change")
         lbl_deity_hint.setObjectName("CardSub")
+        lbl_deity_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         lbl_deity_hint.setAlignment(Qt.AlignCenter)
         deity_wrap.addWidget(self.btn_deity_image, 0, Qt.AlignCenter)
         deity_wrap.addWidget(lbl_deity_hint)
@@ -624,8 +693,9 @@ class MantraJaapWorkspace(QWidget):
         # ---- Right Card: Session Picker + Unified Counter Panel ----
         card_counter = FluentCard(
             "📿 Live Jaap & Mala Counter",
-            "Isolated sessions per mantra with unified Digital + Physical Bead counting."
+            "Isolated sessions with Digital + Physical Bead counting."
         )
+        card_counter.setMinimumWidth(0)
         card_counter.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         sess_row = QHBoxLayout()
@@ -644,18 +714,19 @@ class MantraJaapWorkspace(QWidget):
         counter_box = QFrame()
         counter_box.setObjectName("NestedOptionsFrame")
         cb_layout = QVBoxLayout(counter_box)
-        cb_layout.setContentsMargins(18, 16, 18, 16)
-        cb_layout.setSpacing(10)
+        cb_layout.setContentsMargins(12, 12, 12, 12)
+        cb_layout.setSpacing(8)
 
-        lbl_tot_cap = QLabel("TOTAL JAAP IN THIS SESSION")
+        lbl_tot_cap = QLabel("SESSION TOTAL JAAP")
         lbl_tot_cap.setObjectName("CardSub")
+        lbl_tot_cap.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         lbl_tot_cap.setAlignment(Qt.AlignCenter)
         lbl_tot_cap.setStyleSheet("font-size: 11px; font-weight: 700; letter-spacing: 1px;")
         cb_layout.addWidget(lbl_tot_cap)
 
         self.lbl_count_display = QLabel("0")
         self.lbl_count_display.setAlignment(Qt.AlignCenter)
-        self.lbl_count_display.setStyleSheet("font-size: 54px; font-weight: 800; padding: 2px 0;")
+        self.lbl_count_display.setStyleSheet("font-size: 48px; font-weight: 800; padding: 2px 0;")
         cb_layout.addWidget(self.lbl_count_display)
 
         # Mala progress row & bar
@@ -665,13 +736,15 @@ class MantraJaapWorkspace(QWidget):
         mala_v.setSpacing(6)
 
         mala_hdr = QHBoxLayout()
-        self.lbl_malas_done = QLabel("0 malas completed")
+        self.lbl_malas_done = QLabel("0 malas")
         self.lbl_malas_done.setObjectName("CardSub")
-        self.lbl_mala_bead = QLabel("0 / 108 in current mala")
+        self.lbl_malas_done.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.lbl_mala_bead = QLabel("0 / 108 beads")
         self.lbl_mala_bead.setObjectName("CardSub")
-        mala_hdr.addWidget(self.lbl_malas_done)
-        mala_hdr.addStretch()
-        mala_hdr.addWidget(self.lbl_mala_bead)
+        self.lbl_mala_bead.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.lbl_mala_bead.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        mala_hdr.addWidget(self.lbl_malas_done, 1)
+        mala_hdr.addWidget(self.lbl_mala_bead, 1)
         mala_v.addLayout(mala_hdr)
 
         self.mala_progress = QProgressBar()
@@ -690,20 +763,20 @@ class MantraJaapWorkspace(QWidget):
         cb_layout.addWidget(self.mala_info_widget)
 
         # Big +1 Count Button
-        self.btn_count = QPushButton("＋   COUNT JAAP   (+1)")
+        self.btn_count = QPushButton("＋ COUNT JAAP (+1)")
         self.btn_count.setObjectName("PrimaryBtn")
-        self.btn_count.setMinimumHeight(64)
+        self.btn_count.setMinimumHeight(56)
         self.btn_count.setFocusPolicy(Qt.NoFocus)
         self.btn_count.setCursor(Qt.PointingHandCursor)
-        self.btn_count.setStyleSheet("font-size: 17px; font-weight: 800; letter-spacing: 1px;")
+        self.btn_count.setStyleSheet("font-size: 15px; font-weight: 800; padding: 8px 12px;")
         self.btn_count.clicked.connect(self._on_count_clicked)
         cb_layout.addWidget(self.btn_count)
 
         # Physical Mala Button
-        self.btn_add_physical_mala = QPushButton("📿  ＋ Add Physical Mala (108 beads)")
-        self.btn_add_physical_mala.setMinimumHeight(44)
+        self.btn_add_physical_mala = QPushButton("📿 ＋ Physical Mala (108)")
+        self.btn_add_physical_mala.setMinimumHeight(42)
         self.btn_add_physical_mala.setCursor(Qt.PointingHandCursor)
-        self.btn_add_physical_mala.setStyleSheet("font-weight: 700; font-size: 13px;")
+        self.btn_add_physical_mala.setStyleSheet("font-weight: 700; font-size: 13px; padding: 6px 12px;")
         self.btn_add_physical_mala.clicked.connect(self._on_add_physical_mala)
         cb_layout.addWidget(self.btn_add_physical_mala)
 
@@ -726,11 +799,13 @@ class MantraJaapWorkspace(QWidget):
         cb_layout.addLayout(act_row)
 
         # Toggles (Mala tracking & Desktop Sound Bell)
-        self.chk_mala_enabled = QCheckBox("Track malas (108 jaap per mala)")
+        self.chk_mala_enabled = QCheckBox("Track malas (108 jaap/mala)")
+        self.chk_mala_enabled.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.chk_mala_enabled.toggled.connect(self._on_mala_toggled)
         cb_layout.addWidget(self.chk_mala_enabled)
 
-        self.chk_sound_feedback = QCheckBox("Sound chime feedback on tap && mala completion (Space = +1)")
+        self.chk_sound_feedback = QCheckBox("Chime on tap && mala (Space = +1)")
+        self.chk_sound_feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.chk_sound_feedback.toggled.connect(self._on_sound_toggled)
         cb_layout.addWidget(self.chk_sound_feedback)
 
@@ -739,19 +814,21 @@ class MantraJaapWorkspace(QWidget):
         key_row_frame.setObjectName("NestedOptionsFrame")
         kr_layout = QHBoxLayout(key_row_frame)
         kr_layout.setContentsMargins(10, 6, 10, 6)
-        kr_layout.setSpacing(8)
+        kr_layout.setSpacing(6)
 
-        lbl_k = QLabel("⌨️ Custom +1 Key:")
+        lbl_k = QLabel("⌨️ Key:")
         lbl_k.setStyleSheet("font-weight: 600; font-size: 12px;")
         kr_layout.addWidget(lbl_k)
 
         self.lbl_custom_key = QLabel("Space only")
+        self.lbl_custom_key.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.lbl_custom_key.setStyleSheet(f"font-weight: 700; font-size: 12px; color: {self._accent_hex};")
         kr_layout.addWidget(self.lbl_custom_key, 1)
 
-        self.btn_map_key = QPushButton("🎯 Map Key")
+        self.btn_map_key = QPushButton("🎯 Map")
         self.btn_map_key.setFocusPolicy(Qt.NoFocus)
         self.btn_map_key.setCursor(Qt.PointingHandCursor)
+        self.btn_map_key.setStyleSheet("padding: 4px 8px;")
         self.btn_map_key.setToolTip("Click then press any keyboard key to count +1 alongside Spacebar")
         self.btn_map_key.clicked.connect(self._start_capture_custom_key)
         kr_layout.addWidget(self.btn_map_key)
@@ -759,12 +836,46 @@ class MantraJaapWorkspace(QWidget):
         self.btn_clear_key = QPushButton("Reset")
         self.btn_clear_key.setFocusPolicy(Qt.NoFocus)
         self.btn_clear_key.setCursor(Qt.PointingHandCursor)
+        self.btn_clear_key.setStyleSheet("padding: 4px 8px;")
         self.btn_clear_key.setToolTip("Reset back to Spacebar only")
         self.btn_clear_key.clicked.connect(self._on_clear_custom_key)
         kr_layout.addWidget(self.btn_clear_key)
         cb_layout.addWidget(key_row_frame)
 
+        # Daily Sankalp Target & Streak Bar
+        sankalp_frame = QFrame()
+        sankalp_frame.setObjectName("NestedOptionsFrame")
+        sk_layout = QVBoxLayout(sankalp_frame)
+        sk_layout.setContentsMargins(10, 6, 10, 6)
+        sk_layout.setSpacing(4)
+
+        sk_top = QHBoxLayout()
+        sk_top.setSpacing(6)
+        sk_top.addWidget(QLabel("🎯 Sankalp:"))
+        self.spin_daily_target = QSpinBox()
+        self.spin_daily_target.setRange(0, 100000)
+        self.spin_daily_target.setSingleStep(108)
+        self.spin_daily_target.setSpecialValueText("Off")
+        self.spin_daily_target.valueChanged.connect(self._on_daily_target_changed)
+        sk_top.addWidget(self.spin_daily_target)
+
+        self.lbl_sankalp_status = QLabel("Today: 0 • Streak: 0d")
+        self.lbl_sankalp_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.lbl_sankalp_status.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {self._accent_hex};")
+        sk_top.addWidget(self.lbl_sankalp_status, 1)
+        sk_layout.addLayout(sk_top)
+
+        self.sankalp_progress = QProgressBar()
+        self.sankalp_progress.setRange(0, 100)
+        self.sankalp_progress.setValue(0)
+        self.sankalp_progress.setTextVisible(False)
+        self.sankalp_progress.setFixedHeight(6)
+        sk_layout.addWidget(self.sankalp_progress)
+        cb_layout.addWidget(sankalp_frame)
+
         card_counter.add_widget(counter_box)
+        card_mantra.sub_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        card_counter.sub_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         top_split.addWidget(card_counter, 1)
         c_layout.addLayout(top_split)
 
@@ -845,10 +956,19 @@ class MantraJaapWorkspace(QWidget):
         self._save_timer.stop()
         self._stop_capture_custom_key()
         self.state = load_state_from_db(self.db)
+        self.chime.set_custom_chimes(
+            self.state.get("customTapChimePath", ""),
+            self.state.get("customMalaChimePath", ""),
+        )
         self._refresh_all_ui()
 
     def shutdown(self) -> None:
         self._stop_capture_custom_key()
+        if self._mini_window is not None:
+            try:
+                self._mini_window.close()
+            except Exception:
+                pass
         app = QApplication.instance()
         if app is not None:
             try:
@@ -856,6 +976,58 @@ class MantraJaapWorkspace(QWidget):
             except Exception:
                 pass
         self.save_now()
+
+    def toggle_mini_window(self) -> None:
+        if self._mini_window is None:
+            self._mini_window = FloatingMantraMiniWindow(self)
+            self._mini_window.count_triggered.connect(self._on_count_clicked)
+        if self._mini_window.isVisible():
+            self._mini_window.hide()
+        else:
+            m = active_mantra(self.state)
+            prog = compute_mala_progress(m)
+            self._mini_window.sync_display(m.get("name") or "Mantra Jaap", prog["count"], prog["completed_malas"])
+            self._mini_window.setStyleSheet(self.window().styleSheet() if self.window() else "")
+            self._mini_window.show()
+            self._mini_window.raise_()
+
+    def _on_daily_target_changed(self, value: int) -> None:
+        if self._is_loading_ui:
+            return
+        set_daily_target(self.state, int(value))
+        self.schedule_save()
+        self._refresh_counter_and_history_dom()
+
+    def _configure_custom_chimes(self) -> None:
+        tap_cur = self.state.get("customTapChimePath", "")
+        mala_cur = self.state.get("customMalaChimePath", "")
+        choice, ok = QInputDialog.getItem(
+            self,
+            "Custom Chime Audio",
+            "Choose chime setting:",
+            ["1 — Pick Custom Tap Chime (.wav)...", "2 — Pick Custom 108-Mala Chime (.wav)...", "3 — Reset to Built-in Synth Chimes"],
+            0,
+            False,
+        )
+        if not ok or not choice:
+            return
+        if choice.startswith("1"):
+            p, _ = QFileDialog.getOpenFileName(self, "Select Tap Chime WAV", tap_cur, "Wave Audio (*.wav);;All Files (*.*)")
+            if p:
+                self.state["customTapChimePath"] = p
+        elif choice.startswith("2"):
+            p, _ = QFileDialog.getOpenFileName(self, "Select Mala Completion Bell WAV", mala_cur, "Wave Audio (*.wav);;All Files (*.*)")
+            if p:
+                self.state["customMalaChimePath"] = p
+        else:
+            self.state["customTapChimePath"] = ""
+            self.state["customMalaChimePath"] = ""
+        self.chime.set_custom_chimes(
+            self.state.get("customTapChimePath", ""),
+            self.state.get("customMalaChimePath", ""),
+        )
+        self.save_now()
+        self.show_toast("Chime audio preferences updated")
 
     def _refresh_shortcut_ui(self) -> None:
         kc, kl = get_custom_shortcut(self.state)
@@ -867,7 +1039,7 @@ class MantraJaapWorkspace(QWidget):
             self.lbl_custom_key.setText("Space only (None mapped)")
             self.btn_clear_key.setEnabled(False)
             shortcut_desc = "Space"
-        self.chk_sound_feedback.setText(f"Sound chime feedback on tap && mala completion ({shortcut_desc} = +1)")
+        self.chk_sound_feedback.setText(f"Sound chime ({shortcut_desc} = +1)")
         m = active_mantra(self.state)
         done = compute_mala_progress(m)["completed_malas"]
         self.lbl_sidebar_mala.setText(f"📿 {done} malas • {shortcut_desc} = +1")
@@ -914,9 +1086,10 @@ class MantraJaapWorkspace(QWidget):
             # Toggles & Mala size labels
             mala_size = max(1, int(m.get("malaSize") or DEFAULT_MALA_SIZE))
             self.chk_mala_enabled.setChecked(m.get("malaEnabled", True))
-            self.chk_mala_enabled.setText(f"Track malas ({mala_size} jaap per mala)")
-            self.btn_add_physical_mala.setText(f"📿  ＋ Add Physical Mala ({mala_size} beads)")
+            self.chk_mala_enabled.setText(f"Track malas ({mala_size}/mala)")
+            self.btn_add_physical_mala.setText(f"📿 ＋ Physical Mala ({mala_size})")
             self.chk_sound_feedback.setChecked(m.get("vibrationEnabled", True))
+            self.spin_daily_target.setValue(int(m.get("dailyTarget") or 0))
             self._refresh_shortcut_ui()
 
             self._refresh_counter_and_history_dom()
@@ -930,10 +1103,26 @@ class MantraJaapWorkspace(QWidget):
         self.lbl_count_display.setText(f"{prog['count']:,}")
         self.btn_undo.setEnabled(prog["count"] > 0)
 
+        sk = compute_streak_stats(m)
+        tgt = sk["dailyTarget"]
+        if tgt > 0:
+            pct_sk = min(100, int(round((sk["todayCount"] / tgt) * 100.0)))
+            self.sankalp_progress.setValue(pct_sk)
+            status_mark = "✅ Met" if sk["targetMet"] else f"{pct_sk}%"
+            self.lbl_sankalp_status.setText(
+                f"Today: {sk['todayCount']:,} / {tgt:,} ({status_mark}) • Streak: {sk['streakDays']}d"
+            )
+        else:
+            self.sankalp_progress.setValue(0)
+            self.lbl_sankalp_status.setText(f"Today: {sk['todayCount']:,} • Streak: {sk['streakDays']}d")
+
+        if self._mini_window is not None and self._mini_window.isVisible():
+            self._mini_window.sync_display(m.get("name") or "Mantra Jaap", prog["count"], prog["completed_malas"])
+
         self.mala_info_widget.setVisible(bool(prog["mala_enabled"]))
         done = prog["completed_malas"]
-        self.lbl_malas_done.setText(f"{done} {'mala' if done == 1 else 'malas'} completed")
-        self.lbl_mala_bead.setText(f"{prog['current_in_mala']} / {prog['mala_size']} in current mala")
+        self.lbl_malas_done.setText(f"{done} {'mala' if done == 1 else 'malas'}")
+        self.lbl_mala_bead.setText(f"{prog['current_in_mala']} / {prog['mala_size']} beads")
         self.mala_progress.setRange(0, prog["mala_size"])
         self.mala_progress.setValue(prog["current_in_mala"])
         kc, kl = get_custom_shortcut(self.state)
@@ -1344,5 +1533,11 @@ class MantraJaapWorkspace(QWidget):
             self.lbl_custom_key.setStyleSheet(
                 f"font-weight: 700; font-size: 12px; color: {self._accent_hex};"
             )
+        if hasattr(self, "lbl_sankalp_status"):
+            self.lbl_sankalp_status.setStyleSheet(
+                f"font-size: 12px; font-weight: 700; color: {self._accent_hex};"
+            )
+        if self._mini_window is not None:
+            self._mini_window.setStyleSheet(self.window().styleSheet() if self.window() else "")
         if hasattr(self, "history_rows_container"):
             self._refresh_all_ui()

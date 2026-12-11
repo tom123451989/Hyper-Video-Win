@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -75,6 +76,7 @@ from core.spreadsheet_engine import (
     add_sheet,
     clean_hex_color,
     col_index_to_label,
+    compute_autofill_values,
     compute_selection_stats,
     create_sample_reference_workbook,
     create_starter_workbook,
@@ -84,13 +86,16 @@ from core.spreadsheet_engine import (
     delete_workbook_from_db,
     duplicate_sheet,
     duplicate_workbook_in_db,
+    evaluate_conditional_rules,
     evaluate_sheet,
     export_sheet_to_csv,
     export_workbook_to_json,
     export_workbook_to_xlsx,
+    extract_chart_series,
     find_matching_cells,
     format_cell_ref,
     format_display_value,
+    get_validation_choices,
     import_csv_to_workbook,
     import_json_to_workbook,
     import_xlsx_to_workbook,
@@ -123,6 +128,8 @@ ROLE_RAW = Qt.UserRole + 1
 ROLE_STYLE = Qt.UserRole + 2
 ROLE_NUMERIC = Qt.UserRole + 3
 ROLE_FREEZE = Qt.UserRole + 4
+ROLE_COND_STYLE = Qt.UserRole + 5
+ROLE_VALIDATION = Qt.UserRole + 6
 
 PALETTE_COLORS: List[List[str]] = [
     ["#000000", "#434343", "#666666", "#999999", "#CCCCCC", "#FFFFFF"],
@@ -208,31 +215,46 @@ class SpreadsheetDelegate(QStyledItemDelegate):
         self.freeze_rows = 0
         self.freeze_cols = 0
 
-    def createEditor(self, parent: QWidget, option: QStyleOptionViewItem, index) -> QLineEdit:
+    def createEditor(self, parent: QWidget, option: QStyleOptionViewItem, index) -> QWidget:
+        choices = index.data(ROLE_VALIDATION)
+        if isinstance(choices, (list, tuple)) and choices:
+            combo = QComboBox(parent)
+            combo.setEditable(True)
+            combo.setObjectName("SheetCellInlineDropdown")
+            for ch in choices:
+                combo.addItem(str(ch))
+            return combo
         editor = QLineEdit(parent)
         editor.setObjectName("SheetCellInlineEditor")
         editor.setFrame(False)
         return editor
 
     def setEditorData(self, editor: QWidget, index) -> None:
-        if isinstance(editor, QLineEdit):
-            raw = index.data(ROLE_RAW)
-            text = str(raw) if raw is not None else str(index.data(Qt.DisplayRole) or "")
+        raw = index.data(ROLE_RAW)
+        text = str(raw) if raw is not None else str(index.data(Qt.DisplayRole) or "")
+        if isinstance(editor, QComboBox):
+            editor.setCurrentText(text)
+            if editor.lineEdit():
+                editor.lineEdit().selectAll()
+        elif isinstance(editor, QLineEdit):
             editor.setText(text)
             editor.selectAll()
 
     def setModelData(self, editor: QWidget, model, index) -> None:
-        if isinstance(editor, QLineEdit):
+        if isinstance(editor, QComboBox):
+            self.rawEdited.emit(index.row(), index.column(), editor.currentText())
+        elif isinstance(editor, QLineEdit):
             self.rawEdited.emit(index.row(), index.column(), editor.text())
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         painter.save()
         rect: QRect = option.rect
         style_dict: Dict[str, Any] = index.data(ROLE_STYLE) or {}
+        cond_dict: Dict[str, Any] = index.data(ROLE_COND_STYLE) or {}
         is_selected = bool(option.state & QStyle.State_Selected)
 
-        bg_hex = clean_hex_color(style_dict.get("bg"))
-        fg_hex = clean_hex_color(style_dict.get("fg"))
+        bg_hex = clean_hex_color(cond_dict.get("bg") or style_dict.get("bg"))
+        fg_hex = clean_hex_color(cond_dict.get("fg") or style_dict.get("fg"))
 
         # 1. Background fill (theme default or explicit cell fill)
         if bg_hex:
@@ -321,8 +343,175 @@ class SpreadsheetDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class SheetChartDialog(QDialog):
+    """Lightweight QPainter Bar / Line / Pie chart studio dialog (PNG export supported)."""
+
+    CHART_PALETTE = ("#3AA0FF", "#28C76F", "#FF9F43", "#EA5455", "#9E7BFF", "#00CFE8", "#FF6B8B", "#FFC107")
+
+    def __init__(self, series_data: Dict[str, Any], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle("HyperSheets Chart Studio")
+        self.resize(680, 460)
+        self.series_data = series_data or {"labels": [], "series": []}
+        self.chart_type = "bar"
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
+
+        ctrl = QHBoxLayout()
+        ctrl.addWidget(QLabel("Chart Type:"))
+        self.combo_type = QComboBox()
+        self.combo_type.addItem("📊 Bar Chart", "bar")
+        self.combo_type.addItem("📈 Line Chart", "line")
+        self.combo_type.addItem("🥧 Pie Chart", "pie")
+        self.combo_type.currentIndexChanged.connect(lambda _i: self.set_chart_type(self.combo_type.currentData() or "bar"))
+        ctrl.addWidget(self.combo_type)
+
+        self.edit_title = QLineEdit("Data Summary Chart")
+        self.edit_title.textChanged.connect(lambda _t: self._redraw())
+        ctrl.addWidget(self.edit_title, 1)
+
+        btn_png = QPushButton("💾 Export PNG...")
+        btn_png.clicked.connect(self._export_png)
+        ctrl.addWidget(btn_png)
+        lay.addLayout(ctrl)
+
+        self.canvas_lbl = QLabel()
+        self.canvas_lbl.setMinimumSize(620, 340)
+        self.canvas_lbl.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.canvas_lbl, 1)
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        lay.addWidget(btn_close, 0, Qt.AlignRight)
+        self._redraw()
+
+    def set_chart_type(self, kind: str) -> None:
+        self.chart_type = (kind or "bar").lower()
+        idx = self.combo_type.findData(self.chart_type)
+        if idx >= 0 and self.combo_type.currentIndex() != idx:
+            self.combo_type.blockSignals(True)
+            self.combo_type.setCurrentIndex(idx)
+            self.combo_type.blockSignals(False)
+        self._redraw()
+
+    def _render_pixmap(self, w: int = 640, h: int = 340) -> QPixmap:
+        pix = QPixmap(w, h)
+        dark = is_dark_theme(get_current_theme())
+        pix.fill(QColor("#1B1E26" if dark else "#FFFFFF"))
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        fg = QColor("#EAEFF7" if dark else "#1F242D")
+        grid_c = QColor("#303644" if dark else "#E1E6EE")
+
+        p.setPen(fg)
+        p.setFont(QFont("Segoe UI", 12, QFont.Bold))
+        p.drawText(QRect(12, 8, w - 24, 28), Qt.AlignCenter, self.edit_title.text().strip() or "Chart")
+
+        labels = list(self.series_data.get("labels") or [])
+        series = list(self.series_data.get("series") or [])
+        if not labels or not series:
+            p.setFont(QFont("Segoe UI", 10))
+            p.drawText(QRect(20, 50, w - 40, h - 80), Qt.AlignCenter, "Select a table range with labels + numeric column(s) first.")
+            p.end()
+            return pix
+
+        plot = QRect(56, 46, w - 84, h - 96)
+        all_vals = [v for _, vals in series for v in vals]
+        max_v = max(1e-9, max(all_vals) if all_vals else 1.0)
+        min_v = min(0.0, min(all_vals) if all_vals else 0.0)
+        span = max(1e-9, max_v - min_v)
+
+        if self.chart_type == "pie":
+            vals = series[0][1]
+            tot = sum(max(0.0, v) for v in vals)
+            if tot <= 0:
+                tot = 1.0
+            side = min(plot.width(), plot.height()) - 20
+            pie_rect = QRect(plot.left() + 20, plot.top() + 10, side, side)
+            angle16 = 0
+            for idx, v in enumerate(vals):
+                span16 = int(round((max(0.0, v) / tot) * 360 * 16))
+                col = QColor(self.CHART_PALETTE[idx % len(self.CHART_PALETTE)])
+                p.setBrush(col)
+                p.setPen(QPen(QColor("#111111" if dark else "#FFFFFF"), 1))
+                p.drawPie(pie_rect, angle16, span16)
+                angle16 += span16
+            # Legend on right
+            lx = pie_rect.right() + 22
+            ly = plot.top() + 14
+            p.setFont(QFont("Segoe UI", 9))
+            for idx, (lbl, v) in enumerate(zip(labels[:10], vals[:10])):
+                col = QColor(self.CHART_PALETTE[idx % len(self.CHART_PALETTE)])
+                p.fillRect(lx, ly, 12, 12, col)
+                p.setPen(fg)
+                p.drawText(lx + 18, ly + 11, f"{lbl}: {v:g}")
+                ly += 20
+        else:
+            # Draw Y gridlines + axes
+            p.setPen(grid_c)
+            p.setFont(QFont("Segoe UI", 8))
+            for g in range(5):
+                frac = g / 4.0
+                gy = int(plot.bottom() - frac * plot.height())
+                p.drawLine(plot.left(), gy, plot.right(), gy)
+                p.setPen(fg)
+                val_g = min_v + frac * span
+                p.drawText(4, gy + 4, f"{val_g:.4g}")
+                p.setPen(grid_c)
+            p.drawRect(plot)
+
+            n_cats = max(1, len(labels))
+            n_ser = max(1, len(series))
+            cat_w = plot.width() / float(n_cats)
+
+            if self.chart_type == "bar":
+                bar_w = max(4.0, (cat_w * 0.72) / n_ser)
+                for s_idx, (_sname, vals) in enumerate(series):
+                    col = QColor(self.CHART_PALETTE[s_idx % len(self.CHART_PALETTE)])
+                    p.setBrush(col)
+                    p.setPen(Qt.NoPen)
+                    for i, v in enumerate(vals):
+                        bx = plot.left() + i * cat_w + cat_w * 0.14 + s_idx * bar_w
+                        bh = ((v - min_v) / span) * plot.height()
+                        p.drawRect(int(bx), int(plot.bottom() - bh), max(3, int(bar_w - 2)), max(1, int(bh)))
+            else:
+                for s_idx, (_sname, vals) in enumerate(series):
+                    col = QColor(self.CHART_PALETTE[s_idx % len(self.CHART_PALETTE)])
+                    p.setPen(QPen(col, 2.5))
+                    pts: List[Tuple[int, int]] = []
+                    for i, v in enumerate(vals):
+                        px = int(plot.left() + (i + 0.5) * cat_w)
+                        py = int(plot.bottom() - ((v - min_v) / span) * plot.height())
+                        pts.append((px, py))
+                    for k in range(len(pts) - 1):
+                        p.drawLine(pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1])
+                    p.setBrush(col)
+                    for px, py in pts:
+                        p.drawEllipse(px - 3, py - 3, 6, 6)
+
+            p.setPen(fg)
+            p.setFont(QFont("Segoe UI", 8))
+            for i, lbl in enumerate(labels):
+                lx = int(plot.left() + i * cat_w)
+                p.drawText(QRect(lx, plot.bottom() + 4, max(20, int(cat_w)), 20), Qt.AlignCenter, lbl[:10])
+
+        p.end()
+        return pix
+
+    def _redraw(self) -> None:
+        self.canvas_lbl.setPixmap(self._render_pixmap())
+
+    def _export_png(self) -> None:
+        p, _ = QFileDialog.getSaveFileName(self, "Export Chart Image", "chart.png", "PNG Image (*.png)")
+        if p:
+            self._render_pixmap(900, 500).save(p, "PNG")
+
+
 class SpreadsheetTableWidget(QTableWidget):
-    """Spreadsheet grid widget supporting direct typing, clipboard, Fill Down/Right & context menu."""
+    """Spreadsheet grid widget supporting direct typing, clipboard, Fill Down/Right, Auto-Fill handle & context menu."""
 
     copyRequested = Signal()
     cutRequested = Signal()
@@ -330,7 +519,76 @@ class SpreadsheetTableWidget(QTableWidget):
     deleteRequested = Signal()
     fillDownRequested = Signal()
     fillRightRequested = Signal()
+    autofillDragged = Signal(int, int)
     contextActionRequested = Signal(str)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._dragging_autofill = False
+        self._autofill_target: Optional[Tuple[int, int]] = None
+
+    def _selection_corner_rect(self) -> Optional[QRect]:
+        rngs = self.selectedRanges()
+        if not rngs:
+            r, c = self.currentRow(), self.currentColumn()
+            if r < 0 or c < 0:
+                return None
+            br_idx = self.model().index(r, c)
+        else:
+            b = max(rng.bottomRow() for rng in rngs)
+            r_col = max(rng.rightColumn() for rng in rngs)
+            br_idx = self.model().index(b, r_col)
+        vrect = self.visualRect(br_idx)
+        if not vrect.isValid():
+            return None
+        return QRect(vrect.right() - 6, vrect.bottom() - 6, 8, 8)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        hrect = self._selection_corner_rect()
+        if hrect is not None:
+            p = QPainter(self.viewport())
+            p.fillRect(hrect, QColor("#0078D4"))
+            p.setPen(QColor("#FFFFFF"))
+            p.drawRect(hrect)
+            p.end()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            hrect = self._selection_corner_rect()
+            if hrect is not None and hrect.adjusted(-3, -3, 3, 3).contains(event.pos()):
+                self._dragging_autofill = True
+                self._autofill_target = None
+                self.setCursor(Qt.CrossCursor)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging_autofill:
+            idx = self.indexAt(event.pos())
+            if idx.isValid():
+                self._autofill_target = (idx.row(), idx.column())
+            event.accept()
+            return
+        hrect = self._selection_corner_rect()
+        if hrect is not None and hrect.adjusted(-3, -3, 3, 3).contains(event.pos()):
+            self.setCursor(Qt.CrossCursor)
+        else:
+            self.unsetCursor()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._dragging_autofill:
+            self._dragging_autofill = False
+            self.unsetCursor()
+            tgt = self._autofill_target
+            self._autofill_target = None
+            if tgt is not None:
+                self.autofillDragged.emit(tgt[0], tgt[1])
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event) -> None:
         key = event.key()
@@ -556,7 +814,7 @@ class SpreadsheetWorkspace(QWidget):
         self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
         s_layout.addWidget(self.btn_theme_toggle)
 
-        lbl_ver = QLabel("v2.3 • Hyper Set Tools • By Chotu TPP")
+        lbl_ver = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
         lbl_ver.setObjectName("SidebarVersion")
         lbl_ver.setAlignment(Qt.AlignCenter)
         s_layout.addWidget(lbl_ver)
@@ -825,7 +1083,33 @@ class SpreadsheetWorkspace(QWidget):
         fl_l.addStretch()
         m_layout.addWidget(self.filter_bar)
 
-        # Row D: Core Spreadsheet Grid
+        # Row D: Core Spreadsheet Grid + 4-Quadrant Synced Frozen Panes
+        grid_container = QWidget()
+        grid_g = QGridLayout(grid_container)
+        grid_g.setContentsMargins(0, 0, 0, 0)
+        grid_g.setSpacing(0)
+
+        def _make_frozen_pane(obj_name: str) -> QTableWidget:
+            t = QTableWidget()
+            t.setObjectName(obj_name)
+            t.setSelectionMode(QAbstractItemView.ContiguousSelection)
+            t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+            t.setWordWrap(True)
+            t.horizontalHeader().setSectionsMovable(False)
+            t.verticalHeader().setFixedWidth(44)
+            t.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            t.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            t.setVisible(False)
+            return t
+
+        self.frozen_corner_table = _make_frozen_pane("FrozenCornerGrid")
+        self.frozen_top_table = _make_frozen_pane("FrozenTopGrid")
+        self.frozen_left_table = _make_frozen_pane("FrozenLeftGrid")
+
+        grid_g.addWidget(self.frozen_corner_table, 0, 0)
+        grid_g.addWidget(self.frozen_top_table, 0, 1)
+        grid_g.addWidget(self.frozen_left_table, 1, 0)
+
         self.table = SpreadsheetTableWidget()
         self.table.setObjectName("SpreadsheetGrid")
         self.table.setSelectionMode(QAbstractItemView.ContiguousSelection)
@@ -837,10 +1121,24 @@ class SpreadsheetWorkspace(QWidget):
         self.table.verticalHeader().setDefaultSectionSize(24)
         self.table.verticalHeader().setFixedWidth(44)
         self.table.horizontalHeader().setSectionsMovable(False)
+        grid_g.addWidget(self.table, 1, 1)
+        grid_g.setRowStretch(1, 1)
+        grid_g.setColumnStretch(1, 1)
 
         self.delegate = SpreadsheetDelegate(self.table)
         self.delegate.rawEdited.connect(self._on_cell_edited)
-        self.table.setItemDelegate(self.delegate)
+        for gt in (self.table, self.frozen_corner_table, self.frozen_top_table, self.frozen_left_table):
+            gt.setItemDelegate(self.delegate)
+
+        self.table.horizontalScrollBar().valueChanged.connect(
+            self.frozen_top_table.horizontalScrollBar().setValue
+        )
+        self.table.verticalScrollBar().valueChanged.connect(
+            self.frozen_left_table.verticalScrollBar().setValue
+        )
+        self.frozen_top_table.cellClicked.connect(lambda r, c: self.table.setCurrentCell(r, c))
+        self.frozen_left_table.cellClicked.connect(lambda r, c: self.table.setCurrentCell(r, c))
+        self.frozen_corner_table.cellClicked.connect(lambda r, c: self.table.setCurrentCell(r, c))
 
         self.table.currentCellChanged.connect(self._on_current_cell_changed)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
@@ -853,9 +1151,9 @@ class SpreadsheetWorkspace(QWidget):
         self.table.deleteRequested.connect(self._clear_selected_values)
         self.table.fillDownRequested.connect(self.fill_down_selection)
         self.table.fillRightRequested.connect(self.fill_right_selection)
+        self.table.autofillDragged.connect(self.autofill_drag_to)
         self.table.contextActionRequested.connect(self._handle_context_action)
-
-        m_layout.addWidget(self.table, 1)
+        m_layout.addWidget(grid_container, 1)
 
         # Row E: Sheet Tabs + Live Status Footer
         bottom_bar = QHBoxLayout()
@@ -993,6 +1291,7 @@ class SpreadsheetWorkspace(QWidget):
         m.addAction("▦ Toggle Gridlines", self._toggle_gridlines)
         m.addSeparator()
         m.addAction("🧊 Freeze Top Row (Row 1)", lambda: self._set_freeze(1, 0))
+        m.addAction("🧊 Freeze First Column (Col A)", lambda: self._set_freeze(0, 1))
         m.addAction("🧊 Freeze Up To Current Cell", self._freeze_at_current)
         m.addAction("🔓 Unfreeze All Panes", lambda: self._set_freeze(0, 0))
         m.addSeparator()
@@ -1010,6 +1309,8 @@ class SpreadsheetWorkspace(QWidget):
         m.addAction("➕ Insert Column Right", lambda: self._insert_col_rel(1))
         m.addAction("🗑 Delete Selected Column(s)", self._delete_selected_cols)
         m.addSeparator()
+        m.addAction("📊 Insert Chart from Selection...", self._open_chart_dialog)
+        m.addSeparator()
         m.addAction("📄 Add New Sheet", self._on_add_sheet)
         return m
 
@@ -1017,6 +1318,7 @@ class SpreadsheetWorkspace(QWidget):
         m = QMenu(self)
         m.addAction("⊟ Merge / Unmerge Cells", self.toggle_merge_selection)
         m.addAction("↔ Auto-Fit Selected Columns", self._autofit_selected_columns)
+        m.addAction("✨ Conditional Formatting Rules...", self._open_cond_format_dialog)
         m.addSeparator()
         m.addAction("Auto Format", lambda: self._apply_number_format("auto"))
         m.addAction("Plain Text", lambda: self._apply_number_format("text"))
@@ -1034,6 +1336,7 @@ class SpreadsheetWorkspace(QWidget):
         m.addAction("A↓Z Sort Selected Range Ascending", lambda: self._sort_selection(True))
         m.addAction("Z↓A Sort Selected Range Descending", lambda: self._sort_selection(False))
         m.addSeparator()
+        m.addAction("📋 Dropdown Data Validation...", self._open_validation_dialog)
         m.addAction("⧖ Toggle Filter Bar", self._toggle_filter_bar)
         m.addAction("🧼 Trim Whitespace in Selection", self._trim_selection)
         m.addAction("🧹 Clear Filter", self._clear_row_filter)
@@ -1059,6 +1362,7 @@ class SpreadsheetWorkspace(QWidget):
             m.addAction(f"={fn}(...)", lambda _=False, f=fn: self._insert_quick_function(f))
         m.addSeparator()
         m.addAction("=IF(A1>0, \"Yes\", \"No\")", lambda: self._insert_template_formula('=IF(A1>0, "Yes", "No")'))
+        m.addAction("=VLOOKUP(E1, A1:C10, 2, FALSE)", lambda: self._insert_template_formula("=VLOOKUP(E1, A1:C10, 2, FALSE)"))
         m.addAction("=CONCAT(A1, \" \", B1)", lambda: self._insert_template_formula('=CONCAT(A1, " ", B1)'))
         m.addAction("=TODAY()", lambda: self._insert_template_formula("=TODAY()"))
         return m
@@ -1136,6 +1440,7 @@ class SpreadsheetWorkspace(QWidget):
             self.table.setVerticalHeaderLabels([str(r + 1) for r in range(rc)])
 
             cells = sh.get("cells", {})
+            cond_rules = sh.get("condRules", [])
             # Populate all items cleanly so AnyKeyPressed / styling never hits None item
             for r in range(rc):
                 for c in range(cc):
@@ -1151,6 +1456,8 @@ class SpreadsheetWorkspace(QWidget):
                     item.setData(ROLE_RAW, str(cdata.get("raw") or ""))
                     item.setData(ROLE_STYLE, cdata)
                     item.setData(ROLE_NUMERIC, ev.get("numeric"))
+                    item.setData(ROLE_COND_STYLE, evaluate_conditional_rules(cond_rules, ev, r, c))
+                    item.setData(ROLE_VALIDATION, get_validation_choices(sh, r, c))
                     if ev.get("error"):
                         item.setToolTip(f"Formula error: {ev['error']}")
                     else:
@@ -1169,6 +1476,8 @@ class SpreadsheetWorkspace(QWidget):
             for r in range(rc):
                 h = int((sh.get("rowHeights") or {}).get(str(r), default_h))
                 self.table.setRowHeight(r, h)
+
+            self._sync_frozen_top_overlay(sh, rc, cc, default_w, default_h)
 
             self.table.setCurrentCell(min(cur_r, rc - 1), min(cur_c, cc - 1))
             if saved_ranges:
@@ -1618,6 +1927,242 @@ class SpreadsheetWorkspace(QWidget):
         self._render_sheet_to_grid()
         self.schedule_save()
 
+    def autofill_drag_to(self, target_row: int, target_col: int) -> None:
+        """Drag-fill selection downward or rightward cleanly with smart series/formula progression."""
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        cells = sh.setdefault("cells", {})
+
+        if target_row > bottom:
+            count = target_row - bottom
+            self._push_undo()
+            for c in range(left, right + 1):
+                seeds = [copy.deepcopy(cells.get(format_cell_ref(r, c), {})) for r in range(top, bottom + 1)]
+                gen = compute_autofill_values(seeds, count, axis="row")
+                base_style = copy.deepcopy(seeds[-1]) if seeds else {}
+                base_style.pop("raw", None)
+                for step_i, val_raw in enumerate(gen):
+                    dest_ref = format_cell_ref(bottom + 1 + step_i, c)
+                    nc_obj = dict(base_style)
+                    if val_raw != "":
+                        nc_obj["raw"] = val_raw
+                    nc = normalize_cell(nc_obj)
+                    if nc:
+                        cells[dest_ref] = nc
+                    else:
+                        cells.pop(dest_ref, None)
+            self._render_sheet_to_grid()
+            self.schedule_save()
+        elif target_col > right:
+            count = target_col - right
+            self._push_undo()
+            for r in range(top, bottom + 1):
+                seeds = [copy.deepcopy(cells.get(format_cell_ref(r, c), {})) for c in range(left, right + 1)]
+                gen = compute_autofill_values(seeds, count, axis="col")
+                base_style = copy.deepcopy(seeds[-1]) if seeds else {}
+                base_style.pop("raw", None)
+                for step_i, val_raw in enumerate(gen):
+                    dest_ref = format_cell_ref(r, right + 1 + step_i)
+                    nc_obj = dict(base_style)
+                    if val_raw != "":
+                        nc_obj["raw"] = val_raw
+                    nc = normalize_cell(nc_obj)
+                    if nc:
+                        cells[dest_ref] = nc
+                    else:
+                        cells.pop(dest_ref, None)
+            self._render_sheet_to_grid()
+            self.schedule_save()
+
+    def _clone_frozen_item(self, r: int, c: int) -> QTableWidgetItem:
+        src = self.table.item(r, c)
+        clone = QTableWidgetItem(src.text() if src else "")
+        if src:
+            for role in (ROLE_RAW, ROLE_STYLE, ROLE_NUMERIC, ROLE_COND_STYLE, ROLE_VALIDATION):
+                clone.setData(role, src.data(role))
+        return clone
+
+    def _sync_frozen_top_overlay(self, sh: Dict[str, Any], rc: int, cc: int, default_w: int, default_h: int) -> None:
+        fr = min(rc, max(0, int(sh.get("freezeRows") or 0)))
+        fc = min(cc, max(0, int(sh.get("freezeCols") or 0)))
+
+        # Hide frozen rows/cols inside main grid so Row 1 / Col A are never duplicated visually
+        self.table.horizontalHeader().setVisible(fr == 0)
+        self.table.verticalHeader().setVisible(fc == 0)
+        for r in range(rc):
+            self.table.setRowHidden(r, r < fr)
+        for c in range(cc):
+            self.table.setColumnHidden(c, c < fc)
+
+        hdr_h = max(24, self.table.horizontalHeader().height() or 26)
+        vhdr_w = self.table.verticalHeader().width() or 44
+
+        frozen_rows_h = sum(int((sh.get("rowHeights") or {}).get(str(r), default_h)) for r in range(fr))
+        frozen_cols_w = sum(int((sh.get("colWidths") or {}).get(str(c), default_w)) for c in range(fc))
+
+        # 1. Top Frozen Pane
+        if fr > 0:
+            self.frozen_top_table.clearSpans()
+            self.frozen_top_table.setRowCount(fr)
+            self.frozen_top_table.setColumnCount(cc)
+            self.frozen_top_table.setHorizontalHeaderLabels([col_index_to_label(c) for c in range(cc)])
+            self.frozen_top_table.horizontalHeader().setVisible(True)
+            self.frozen_top_table.verticalHeader().setVisible(fc == 0)
+            self.frozen_top_table.setVerticalHeaderLabels([str(r + 1) for r in range(fr)])
+            for r in range(fr):
+                rh = int((sh.get("rowHeights") or {}).get(str(r), default_h))
+                self.frozen_top_table.setRowHeight(r, rh)
+                for c in range(cc):
+                    self.frozen_top_table.setItem(r, c, self._clone_frozen_item(r, c))
+            for c in range(cc):
+                w = int((sh.get("colWidths") or {}).get(str(c), default_w))
+                self.frozen_top_table.setColumnWidth(c, w)
+                self.frozen_top_table.setColumnHidden(c, c < fc)
+            for r0, c0, rs, cs in sh.get("merges", []):
+                if r0 < fr and r0 + rs <= fr and c0 + cs <= cc and (rs > 1 or cs > 1):
+                    self.frozen_top_table.setSpan(r0, c0, rs, cs)
+            self.frozen_top_table.setFixedHeight(min(260, hdr_h + frozen_rows_h + 2))
+            self.frozen_top_table.setVisible(True)
+            self.frozen_top_table.horizontalScrollBar().setValue(self.table.horizontalScrollBar().value())
+        else:
+            self.frozen_top_table.setVisible(False)
+            self.frozen_top_table.setRowCount(0)
+
+        # 2. Left Frozen Pane
+        if fc > 0:
+            self.frozen_left_table.clearSpans()
+            self.frozen_left_table.setRowCount(rc)
+            self.frozen_left_table.setColumnCount(fc)
+            self.frozen_left_table.setHorizontalHeaderLabels([col_index_to_label(c) for c in range(fc)])
+            self.frozen_left_table.horizontalHeader().setVisible(fr == 0)
+            self.frozen_left_table.verticalHeader().setVisible(True)
+            self.frozen_left_table.setVerticalHeaderLabels([str(r + 1) for r in range(rc)])
+            for c in range(fc):
+                w = int((sh.get("colWidths") or {}).get(str(c), default_w))
+                self.frozen_left_table.setColumnWidth(c, w)
+            for r in range(rc):
+                rh = int((sh.get("rowHeights") or {}).get(str(r), default_h))
+                self.frozen_left_table.setRowHeight(r, rh)
+                self.frozen_left_table.setRowHidden(r, r < fr)
+                for c in range(fc):
+                    self.frozen_left_table.setItem(r, c, self._clone_frozen_item(r, c))
+            for r0, c0, rs, cs in sh.get("merges", []):
+                if c0 < fc and c0 + cs <= fc and r0 + rs <= rc and (rs > 1 or cs > 1):
+                    self.frozen_left_table.setSpan(r0, c0, rs, cs)
+            self.frozen_left_table.setFixedWidth(min(360, vhdr_w + frozen_cols_w + 2))
+            self.frozen_left_table.setVisible(True)
+            self.frozen_left_table.verticalScrollBar().setValue(self.table.verticalScrollBar().value())
+        else:
+            self.frozen_left_table.setVisible(False)
+            self.frozen_left_table.setColumnCount(0)
+
+        # 3. Top-Left Corner Intersection Pane
+        if fr > 0 and fc > 0:
+            self.frozen_corner_table.clearSpans()
+            self.frozen_corner_table.setRowCount(fr)
+            self.frozen_corner_table.setColumnCount(fc)
+            self.frozen_corner_table.setHorizontalHeaderLabels([col_index_to_label(c) for c in range(fc)])
+            self.frozen_corner_table.setVerticalHeaderLabels([str(r + 1) for r in range(fr)])
+            self.frozen_corner_table.horizontalHeader().setVisible(True)
+            self.frozen_corner_table.verticalHeader().setVisible(True)
+            for c in range(fc):
+                w = int((sh.get("colWidths") or {}).get(str(c), default_w))
+                self.frozen_corner_table.setColumnWidth(c, w)
+            for r in range(fr):
+                rh = int((sh.get("rowHeights") or {}).get(str(r), default_h))
+                self.frozen_corner_table.setRowHeight(r, rh)
+                for c in range(fc):
+                    self.frozen_corner_table.setItem(r, c, self._clone_frozen_item(r, c))
+            for r0, c0, rs, cs in sh.get("merges", []):
+                if r0 + rs <= fr and c0 + cs <= fc and (rs > 1 or cs > 1):
+                    self.frozen_corner_table.setSpan(r0, c0, rs, cs)
+            self.frozen_corner_table.setFixedWidth(self.frozen_left_table.width())
+            self.frozen_corner_table.setFixedHeight(self.frozen_top_table.height())
+            self.frozen_corner_table.setVisible(True)
+        else:
+            self.frozen_corner_table.setVisible(False)
+            self.frozen_corner_table.setRowCount(0)
+
+    def _open_chart_dialog(self) -> None:
+        top, left, bottom, right = self._selected_box()
+        sh = active_sheet(self.workbook)
+        if top == bottom and left == right:
+            max_r, max_c = 0, 0
+            for ref in sh.get("cells", {}):
+                rc = parse_cell_ref(ref)
+                if rc:
+                    max_r = max(max_r, rc[0])
+                    max_c = max(max_c, rc[1])
+            top, left, bottom, right = 0, 0, max_r, max_c
+        series = extract_chart_series(sh, self.evaluated, top, left, bottom, right)
+        dlg = SheetChartDialog(series, parent=self)
+        dlg.setStyleSheet(self.window().styleSheet() if self.window() else "")
+        dlg.exec()
+
+    def _open_cond_format_dialog(self) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        rng_str = f"{format_cell_ref(top, left)}:{format_cell_ref(bottom, right)}"
+        op, ok = QInputDialog.getItem(
+            self,
+            "Conditional Formatting Rule",
+            f"Target range: {rng_str}\nCondition operator (select 'clear' to remove rules on sheet):",
+            [">", "<", ">=", "<=", "==", "!=", "contains", "not_empty", "clear_all"],
+            0,
+            False,
+        )
+        if not ok or not op:
+            return
+        if op == "clear_all":
+            self._push_undo()
+            sh["condRules"] = []
+            self._render_sheet_to_grid()
+            self.schedule_save()
+            return
+        val = ""
+        if op != "not_empty":
+            val, ok_v = QInputDialog.getText(self, "Rule Threshold / Text", f"Compare cell {op}:")
+            if not ok_v:
+                return
+        col = QColorDialog.getColor(QColor("#DFF6DD"), self, "Pick Highlight Fill Color")
+        if not col.isValid():
+            return
+        bg_hex = col.name().upper()
+        fg_hex = "#107C41" if _is_light_hex(bg_hex) else "#FFFFFF"
+        self._push_undo()
+        sh.setdefault("condRules", []).append({
+            "range": rng_str,
+            "op": op,
+            "value": val,
+            "bg": bg_hex,
+            "fg": fg_hex,
+        })
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _open_validation_dialog(self) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        rng_str = f"{format_cell_ref(top, left)}:{format_cell_ref(bottom, right)}"
+        existing = ", ".join(get_validation_choices(sh, top, left))
+        raw, ok = QInputDialog.getText(
+            self,
+            "Dropdown Data Validation",
+            f"Comma-separated dropdown choices for {rng_str} (leave blank to clear):",
+            text=existing,
+        )
+        if not ok:
+            return
+        self._push_undo()
+        vals = sh.setdefault("validations", {})
+        choices = [x.strip() for x in raw.split(",") if x.strip()]
+        if choices:
+            vals[rng_str] = choices
+        else:
+            vals.pop(rng_str, None)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
     def _insert_row_rel(self, offset: int) -> None:
         r = max(0, self.table.currentRow()) + offset
         self._push_undo()
@@ -1843,7 +2388,14 @@ class SpreadsheetWorkspace(QWidget):
         if self._is_loading_ui:
             return
         sh = active_sheet(self.workbook)
-        sh.setdefault("colWidths", {})[str(col)] = max(28, min(900, int(new_w)))
+        w = max(28, min(900, int(new_w)))
+        sh.setdefault("colWidths", {})[str(col)] = w
+        if hasattr(self, "frozen_top_table") and self.frozen_top_table.isVisible():
+            self.frozen_top_table.setColumnWidth(col, w)
+        if hasattr(self, "frozen_left_table") and self.frozen_left_table.isVisible() and col < self.frozen_left_table.columnCount():
+            self.frozen_left_table.setColumnWidth(col, w)
+        if hasattr(self, "frozen_corner_table") and self.frozen_corner_table.isVisible() and col < self.frozen_corner_table.columnCount():
+            self.frozen_corner_table.setColumnWidth(col, w)
         self.schedule_save()
 
     def _on_row_resized(self, row: int, _old: int, new_h: int) -> None:
@@ -2166,3 +2718,7 @@ class SpreadsheetWorkspace(QWidget):
             )
         if hasattr(self, "table"):
             self.table.viewport().update()
+        for ft in ("frozen_top_table", "frozen_left_table", "frozen_corner_table"):
+            obj = getattr(self, ft, None)
+            if obj is not None and obj.isVisible():
+                obj.viewport().update()

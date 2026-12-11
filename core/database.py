@@ -11,8 +11,32 @@ import json
 import uuid
 import datetime
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import threading
+
+GLOBAL_BACKUP_TABLES: Tuple[str, ...] = (
+    "jobs",
+    "rounds",
+    "hardware_metrics",
+    "app_settings",
+    "spreadsheets",
+    "video_presets",
+)
+_JSON_EXPORT_TABLES: Tuple[str, ...] = (
+    "jobs",
+    "rounds",
+    "app_settings",
+    "spreadsheets",
+    "video_presets",
+)
+_DELETE_ORDER_TABLES: Tuple[str, ...] = (
+    "rounds",
+    "jobs",
+    "hardware_metrics",
+    "app_settings",
+    "spreadsheets",
+    "video_presets",
+)
 
 
 def get_default_db_path() -> str:
@@ -162,10 +186,21 @@ class JobDatabase:
                 );
                 """)
 
+                conn.execute("""
+                CREATE TABLE IF NOT EXISTS video_presets (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """)
+
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_rounds_job_id ON rounds(job_id);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_time ON hardware_metrics(timestamp);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_spreadsheets_updated ON spreadsheets(updated_at DESC);")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_video_presets_updated ON video_presets(updated_at DESC);")
 
     def create_job(self, params: Dict[str, Any]) -> str:
         """Create a new video speedup/join job record."""
@@ -393,11 +428,58 @@ class JobDatabase:
             with conn:
                 conn.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);", (key, str(value)))
 
+    def save_video_preset(self, preset_id: Optional[str], name: str, config: Dict[str, Any]) -> str:
+        """Create or update a named HyperVideo encoding profile cleanly in SQLite."""
+        pid = (preset_id or "").strip() or str(uuid.uuid4())
+        clean_name = (name or "Preset").strip() or "Preset"
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        payload = json.dumps(config or {}, ensure_ascii=False)
+        with self._lock:
+            conn = self.get_connection()
+            with conn:
+                existing = conn.execute("SELECT created_at FROM video_presets WHERE id = ?;", (pid,)).fetchone()
+                created_at = existing["created_at"] if existing else now
+                conn.execute(
+                    "INSERT OR REPLACE INTO video_presets (id, name, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?);",
+                    (pid, clean_name, payload, created_at, now),
+                )
+        return pid
+
+    def list_video_presets(self) -> List[Dict[str, Any]]:
+        """Return saved HyperVideo presets ordered most recently updated first."""
+        with self._lock:
+            conn = self.get_connection()
+            rows = conn.execute(
+                "SELECT id, name, config_json, created_at, updated_at FROM video_presets ORDER BY updated_at DESC, name ASC;"
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                try:
+                    cfg = json.loads(r["config_json"]) if r["config_json"] else {}
+                except Exception:
+                    cfg = {}
+                out.append({
+                    "id": r["id"],
+                    "name": r["name"],
+                    "config": cfg if isinstance(cfg, dict) else {},
+                    "created_at": r["created_at"],
+                    "updated_at": r["updated_at"],
+                })
+            return out
+
+    def delete_video_preset(self, preset_id: str) -> bool:
+        """Delete a saved HyperVideo preset by id; returns True if deleted."""
+        with self._lock:
+            conn = self.get_connection()
+            with conn:
+                cur = conn.execute("DELETE FROM video_presets WHERE id = ?;", (preset_id,))
+                return cur.rowcount > 0
+
     # ------------------------------------------------------------------
     # Global Database Export, Inspection & Import (All 6 Apps Data)
     # ------------------------------------------------------------------
 
-    _GLOBAL_TABLES = ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets")
+    _GLOBAL_TABLES = GLOBAL_BACKUP_TABLES
 
     def get_table_counts(self) -> Dict[str, int]:
         """Return row counts for every application table in hyper_video.db."""
@@ -437,7 +519,7 @@ class JobDatabase:
         with self._lock:
             conn = self.get_connection()
             tables: Dict[str, List[Dict[str, Any]]] = {}
-            for tbl in ("jobs", "rounds", "app_settings", "spreadsheets"):
+            for tbl in _JSON_EXPORT_TABLES:
                 rows = conn.execute(f"SELECT * FROM {tbl};").fetchall()
                 tables[tbl] = [dict(r) for r in rows]
             payload = json.dumps(
@@ -504,7 +586,7 @@ class JobDatabase:
         tbls = parsed["tables"]
         counts = {
             t: len(tbls.get(t, [])) if isinstance(tbls.get(t), list) else 0
-            for t in ("jobs", "rounds", "app_settings", "spreadsheets")
+            for t in _JSON_EXPORT_TABLES
         }
         return {"format": "json", "valid": True, "tables": list(counts.keys()), "counts": counts}
 
@@ -545,7 +627,7 @@ class JobDatabase:
                 try:
                     cur = s_conn.execute("SELECT name FROM sqlite_master WHERE type='table';")
                     present = {r["name"] for r in cur.fetchall()}
-                    for tbl in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets"):
+                    for tbl in GLOBAL_BACKUP_TABLES:
                         if tbl in present:
                             rows = s_conn.execute(f"SELECT * FROM {tbl};").fetchall()
                             src_tables[tbl] = [dict(r) for r in rows]
@@ -558,18 +640,19 @@ class JobDatabase:
 
             conn = self.get_connection()
             dst_cols_by_tbl: Dict[str, List[str]] = {}
-            for tbl in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets"):
+            for tbl in GLOBAL_BACKUP_TABLES:
                 dst_cols_by_tbl[tbl] = [r["name"] for r in conn.execute(f"PRAGMA table_info({tbl});").fetchall()]
 
-            imported_counts: Dict[str, int] = {t: 0 for t in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets")}
+            imported_counts: Dict[str, int] = {t: 0 for t in GLOBAL_BACKUP_TABLES}
             with conn:
                 if mode == "replace":
                     # Delete in FK-safe order
-                    for tbl in ("rounds", "jobs", "hardware_metrics", "app_settings", "spreadsheets"):
+                    for tbl in _DELETE_ORDER_TABLES:
                         conn.execute(f"DELETE FROM {tbl};")
 
-                # Preserve union of mantras when merging two Mantra Jaap states
+                # Preserve union of mantras + Sankalp targets/streaks & legacy Text Writer draft on merge
                 merged_mantra_json: Optional[str] = None
+                merged_notes_json: Optional[str] = None
                 if mode == "merge":
                     cur_mj_row = conn.execute("SELECT value FROM app_settings WHERE key = 'mantra_jaap_state';").fetchone()
                     inc_mj_val = next(
@@ -582,15 +665,70 @@ class JobDatabase:
                             inc_mj = json.loads(inc_mj_val)
                             cur_by_id = {m["id"]: m for m in cur_mj.get("mantras", []) if isinstance(m, dict) and m.get("id")}
                             for im in inc_mj.get("mantras", []):
-                                if isinstance(im, dict) and im.get("id"):
-                                    cur_by_id[im["id"]] = im
+                                if not (isinstance(im, dict) and im.get("id")):
+                                    continue
+                                mid = im["id"]
+                                existing = cur_by_id.get(mid)
+                                if not existing:
+                                    cur_by_id[mid] = im
+                                    continue
+                                merged_m = dict(im)
+                                merged_m["count"] = max(int(existing.get("count", 0) or 0), int(im.get("count", 0) or 0))
+                                merged_m["dailyTarget"] = max(
+                                    int(existing.get("dailyTarget", 0) or 0),
+                                    int(im.get("dailyTarget", 0) or 0),
+                                )
+                                dc: Dict[str, int] = {}
+                                for dsrc in (existing.get("dailyCounts") or {}, im.get("dailyCounts") or {}):
+                                    if isinstance(dsrc, dict):
+                                        for dk, dv in dsrc.items():
+                                            dc[str(dk)] = max(dc.get(str(dk), 0), int(dv or 0))
+                                merged_m["dailyCounts"] = dc
+                                # Merge sessions by id, keeping max count
+                                sess_map: Dict[str, Dict[str, Any]] = {}
+                                for s_list in (existing.get("sessions") or [], im.get("sessions") or []):
+                                    for s in s_list:
+                                        if isinstance(s, dict) and s.get("id"):
+                                            prev = sess_map.get(s["id"])
+                                            if prev is None:
+                                                sess_map[s["id"]] = dict(s)
+                                            else:
+                                                prev["count"] = max(int(prev.get("count", 0) or 0), int(s.get("count", 0) or 0))
+                                if sess_map:
+                                    merged_m["sessions"] = list(sess_map.values())
+                                for opt_k in ("customTapChimePath", "customMalaChimePath", "customKey", "deityImage", "updatedAt"):
+                                    if not merged_m.get(opt_k) and existing.get(opt_k):
+                                        merged_m[opt_k] = existing[opt_k]
+                                cur_by_id[mid] = merged_m
                             cur_mj["mantras"] = list(cur_by_id.values())
                             merged_mantra_json = json.dumps(cur_mj, ensure_ascii=False)
                         except Exception:
                             merged_mantra_json = None
 
+                    inc_settings = src_tables.get("app_settings", [])
+                    has_inc_notes = any(r.get("key") == "textwriter_notes_json" for r in inc_settings if isinstance(r, dict))
+                    inc_draft_val = next(
+                        (r.get("value") for r in inc_settings if isinstance(r, dict) and r.get("key") == "textwriter_draft"),
+                        None,
+                    )
+                    if not has_inc_notes and inc_draft_val:
+                        cur_notes_row = conn.execute("SELECT value FROM app_settings WHERE key = 'textwriter_notes_json';").fetchone()
+                        if cur_notes_row and cur_notes_row["value"]:
+                            try:
+                                cur_tabs = json.loads(cur_notes_row["value"])
+                                if isinstance(cur_tabs, list):
+                                    if not any(isinstance(t, dict) and t.get("content") == inc_draft_val for t in cur_tabs):
+                                        cur_tabs.append({
+                                            "id": f"imported_{uuid.uuid4().hex[:8]}",
+                                            "title": "Imported Draft",
+                                            "content": str(inc_draft_val),
+                                        })
+                                    merged_notes_json = json.dumps(cur_tabs, ensure_ascii=False)
+                            except Exception:
+                                merged_notes_json = None
+
                 # Copy rows column-intersection-safely (supports older schema versions cleanly)
-                for tbl in ("jobs", "rounds", "hardware_metrics", "app_settings", "spreadsheets"):
+                for tbl in GLOBAL_BACKUP_TABLES:
                     rows = src_tables.get(tbl, [])
                     if not rows:
                         continue
@@ -622,5 +760,11 @@ class JobDatabase:
                             imported_counts[tbl] += 1
                         except sqlite3.IntegrityError:
                             pass
+
+                if merged_notes_json is not None:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('textwriter_notes_json', ?);",
+                        (merged_notes_json,),
+                    )
 
             return {"format": info["format"], "mode": mode, "counts": imported_counts, "safety_backup": safety_path}

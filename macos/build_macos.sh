@@ -8,7 +8,7 @@
 set -euo pipefail
 
 APP_NAME="Hyper Set Tools"
-VERSION="2.3.0"
+VERSION="2.4.0"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -112,7 +112,7 @@ cp "${ROOT_DIR}/install_macos.command" "${DMG_STAGE}/Install Dependencies & App 
 chmod +x "${DMG_STAGE}/Install Dependencies & App (Terminal).command"
 
 cat > "${DMG_STAGE}/README.txt" <<'EOF'
-Hyper Set Tools v2.3.0 - macOS Edition (By Chotu TPP)
+Hyper Set Tools v2.4.0 - macOS Edition (By Chotu TPP)
 =====================================================
 
 1. Drag "Hyper Set Tools.app" into the "Applications" folder shortcut.
