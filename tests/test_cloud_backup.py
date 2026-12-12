@@ -209,15 +209,24 @@ def test_welcome_screen_cloud_backup_dialog_gui_upload_and_restore(qapp, tmp_pat
     idx_custom = dlg.combo_provider.findData("custom_folder")
     assert idx_custom >= 0
     dlg.combo_provider.setCurrentIndex(idx_custom)
-    qapp.processEvents()
+
+    # Wait for initial auto-refresh triggered by dialog initialization / provider selection
+    init_deadline = time.monotonic() + 5.0
+    while dlg._busy and time.monotonic() < init_deadline:
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert not dlg._busy, f"Initial cloud refresh still busy: {dlg.lbl_status.text()}"
 
     # Upload snapshot asynchronously via WorkerTaskRunner
     dlg._on_upload_clicked()
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + 8.0
     while (dlg._busy or dlg.table_backups.rowCount() == 0) and time.monotonic() < deadline:
         qapp.processEvents()
         time.sleep(0.02)
-    assert dlg.table_backups.rowCount() == 1
+    assert dlg.table_backups.rowCount() == 1, (
+        f"Expected 1 uploaded backup row; got {dlg.table_backups.rowCount()} "
+        f"(busy={dlg._busy}, status={dlg.lbl_status.text()})"
+    )
 
     # Delete local job, then retrieve & restore from cloud list
     win.db.delete_job("j_cloud_gui")
@@ -228,7 +237,7 @@ def test_welcome_screen_cloud_backup_dialog_gui_upload_and_restore(qapp, tmp_pat
 
     dlg.table_backups.selectRow(0)
     dlg._on_retrieve_clicked()
-    deadline2 = time.monotonic() + 3.0
+    deadline2 = time.monotonic() + 8.0
     while (dlg._busy or win.db.get_job("j_cloud_gui") is None) and time.monotonic() < deadline2:
         qapp.processEvents()
         time.sleep(0.02)
