@@ -1,4 +1,8 @@
-"""Shared WebEngine guard and standard workspace navigation-rail builder for v3.0 workspaces."""
+"""Shared WebEngine guard and standard workspace navigation-rail builder for v3.0 workspaces.
+
+HostedWebViewport initializes lazily (deferred QWebEngineView creation) so zero
+Chromium subprocesses or small temporary helper windows spawn at app startup.
+"""
 
 from __future__ import annotations
 
@@ -33,11 +37,11 @@ def is_webengine_supported() -> bool:
 
 
 class WebEngineFallbackView(QFrame):
-    """Lightweight placeholder shown when running under offscreen CI or missing WebEngine."""
+    """Lightweight placeholder shown before first media load or under offscreen CI."""
 
     def __init__(self, label: str = "WebEngine Viewport Ready", parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setObjectName("FluentCard")
+        self.setObjectName("Card")
         self.last_url: str = ""
         self.last_js_calls: list[str] = []
         layout = QVBoxLayout(self)
@@ -58,40 +62,49 @@ class WebEngineFallbackView(QFrame):
 
 
 class HostedWebViewport(QWidget):
-    """Unified wrapper around QWebEngineView with safe JS bridge & offscreen fallback."""
+    """Lazy wrapper around QWebEngineView avoiding startup Chromium HWND flicker."""
 
     def __init__(self, fallback_label: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self._fallback_label = fallback_label
         self.layout_box = QVBoxLayout(self)
         self.layout_box.setContentsMargins(0, 0, 0, 0)
         self.layout_box.setSpacing(0)
         self.web_view = None
-        self.fallback = None
+        self.fallback: Optional[WebEngineFallbackView] = WebEngineFallbackView(fallback_label, parent=self)
+        self.layout_box.addWidget(self.fallback)
 
-        if is_webengine_supported():
-            try:
-                from PySide6.QtWebEngineCore import QWebEngineSettings
-                from PySide6.QtWebEngineWidgets import QWebEngineView
+    def _ensure_web_view(self) -> bool:
+        """Instantiate QWebEngineView on first real media load only."""
+        if self.web_view is not None:
+            return True
+        if not is_webengine_supported():
+            return False
+        try:
+            from PySide6.QtWebEngineCore import QWebEngineSettings
+            from PySide6.QtWebEngineWidgets import QWebEngineView
 
-                view = QWebEngineView(self)
-                settings = view.settings()
-                settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
-                settings.setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
-                settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
-                self.web_view = view
-                self.layout_box.addWidget(view)
-            except Exception:
-                self.web_view = None
-
-        if self.web_view is None:
-            fb = WebEngineFallbackView(fallback_label, parent=self)
-            self.fallback = fb
-            self.layout_box.addWidget(fb)
+            view = QWebEngineView(self)
+            settings = view.settings()
+            settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+            settings.setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
+            settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
+            if self.fallback is not None:
+                self.fallback.hide()
+                self.layout_box.removeWidget(self.fallback)
+                self.fallback.deleteLater()
+                self.fallback = None
+            self.web_view = view
+            self.layout_box.addWidget(view)
+            return True
+        except Exception:
+            self.web_view = None
+            return False
 
     def load_url(self, url_str: str) -> None:
         from PySide6.QtCore import QUrl
 
-        if self.web_view is not None:
+        if self._ensure_web_view() and self.web_view is not None:
             self.web_view.setUrl(QUrl(url_str))
         elif self.fallback is not None:
             self.fallback.setUrl(url_str)
@@ -110,7 +123,7 @@ class HostedWebViewport(QWidget):
         if self.web_view is not None:
             safe_msg = message.replace("<", "&lt;").replace(">", "&gt;")
             self.web_view.setHtml(
-                f"<html><body style='background:#0f1420;color:#94a3b8;font-family:Segoe UI,sans-serif;"
+                f"<html><body style='background:#0E131F;color:#94a3b8;font-family:Segoe UI,sans-serif;"
                 f"display:flex;align-items:center;justify-content:center;height:95vh;margin:0;'>"
                 f"<div>{safe_msg}</div></body></html>"
             )
@@ -175,7 +188,7 @@ def build_workspace_nav_rail(
 
     lbl_note = QLabel(extra_sidebar_note)
     lbl_note.setWordWrap(True)
-    lbl_note.setStyleSheet("color: #60CDFF; font-size: 11px; padding: 4px 12px; font-weight: 600;")
+    lbl_note.setStyleSheet("color: #38BDF8; font-size: 11px; padding: 4px 12px; font-weight: 600;")
     lbl_note.setVisible(bool(extra_sidebar_note))
     s_layout.addWidget(lbl_note)
 
@@ -195,7 +208,7 @@ def build_workspace_nav_rail(
     s_layout.addWidget(btn_theme_toggle)
 
     lbl_ver = QLabel("v3.0 • Hyper Set Tools • By Chotu TPP")
-    lbl_ver.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-top: 6px;")
+    lbl_ver.setStyleSheet("color: #64748B; font-size: 10px; padding-left: 12px; padding-top: 6px;")
     s_layout.addWidget(lbl_ver)
 
     rail.auto_register_widgets()

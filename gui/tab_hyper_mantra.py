@@ -49,6 +49,7 @@ from core.hyper_mantra_engine import (
     HyperMantraEngine,
 )
 from gui.components import FluentCard, get_current_theme, sync_theme_selector
+from gui.theme import is_dark_theme
 from gui.web_host import build_workspace_nav_rail
 
 SETTINGS_KEY = "mc6_counter_state"
@@ -523,13 +524,13 @@ class HyperMantraWorkspace(QWidget):
     # Lifecycle, DB Persistence & Theme
     # ------------------------------------------------------------------
     def toggle_nav_rail(self) -> None:
-        self.nav_rail.toggle()
+        self.nav_rail.toggle_collapsed()
 
     def set_theme(self, theme_name: str) -> None:
         sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
         btn_t = self._rail_refs.get("btn_theme_toggle")
         if isinstance(btn_t, QPushButton):
-            btn_t.setText("🌙 Dark Mode" if theme_name == "light" else "☀️ Light Mode")
+            self.nav_rail.sync_theme_button(btn_t, not is_dark_theme(theme_name))
         self._apply_local_mood()
 
     def _apply_local_mood(self) -> None:

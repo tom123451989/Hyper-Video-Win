@@ -2193,7 +2193,7 @@ def get_theme_stylesheet(theme_name: str) -> str:
 def _apply_windows_dwm_frame(root: QWidget, theme_name: str) -> None:
     """Apply matching Windows 11 DWM titlebar caption, border & rounded corner attributes."""
     import sys
-    if sys.platform != "win32" or not root.isWindow():
+    if sys.platform != "win32" or not root.isWindow() or not root.isVisible():
         return
     try:
         import ctypes

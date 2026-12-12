@@ -252,14 +252,14 @@ class PdfViewerWorkspace(QWidget):
         root.addWidget(main, 1)
 
     def toggle_nav_rail(self) -> None:
-        self.nav_rail.toggle()
+        self.nav_rail.toggle_collapsed()
 
     def set_theme(self, theme_name: str) -> None:
         self._dark = is_dark_theme(theme_name)
         sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
         btn_t = self._rail_refs.get("btn_theme_toggle")
         if isinstance(btn_t, QPushButton):
-            btn_t.setText("🌙 Dark Mode" if theme_name == "light" else "☀️ Light Mode")
+            self.nav_rail.sync_theme_button(btn_t, not self._dark)
 
     def flush_to_db(self) -> None:
         self.db.set_setting(SETTINGS_KEY, json.dumps(self.engine.to_dict(), ensure_ascii=False))

@@ -71,7 +71,7 @@ class Loop100Workspace(QWidget):
         self._activated = False
         self._dirty_audio = False
         self._transcoding = False
-        self._runner: Optional[WorkerTaskRunner] = None
+        self._runner = WorkerTaskRunner(self)
 
         self._build_ui()
         self.reload_from_db()
@@ -206,14 +206,14 @@ class Loop100Workspace(QWidget):
         root.addWidget(main, 1)
 
     def toggle_nav_rail(self) -> None:
-        self.nav_rail.toggle()
+        self.nav_rail.toggle_collapsed()
 
     def set_theme(self, theme_name: str) -> None:
         self._dark = is_dark_theme(theme_name)
         sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
         btn_t = self._rail_refs.get("btn_theme_toggle")
         if isinstance(btn_t, QPushButton):
-            btn_t.setText("🌙 Dark Mode" if theme_name == "light" else "☀️ Light Mode")
+            self.nav_rail.sync_theme_button(btn_t, not self._dark)
         if self._activated and self.engine.last_audio_path:
             self._load_audio(allow_transcode=False, autoplay=False)
 
@@ -331,11 +331,13 @@ class Loop100Workspace(QWidget):
             return
         self._transcoding = True
         self.lbl_status.setText(f"Preparing Ogg/WebEngine cache for {os.path.basename(src)}...")
-        runner = WorkerTaskRunner(lambda: ensure_webengine_playable_file(src, "audio"))
-        self._runner = runner
-        runner.finished_result.connect(lambda res, orig=src, ap=autoplay: self._on_audio_ready(res, orig, ap))
-        runner.failed.connect(lambda _e, orig=src, ap=autoplay: self._on_audio_fallback(orig, ap))
-        runner.start()
+        self._runner.submit(
+            ensure_webengine_playable_file,
+            src,
+            "audio",
+            on_result=lambda res, orig=src, ap=autoplay: self._on_audio_ready(res, orig, ap),
+            on_error=lambda _e, orig=src, ap=autoplay: self._on_audio_fallback(orig, ap),
+        )
 
     def _on_audio_ready(self, res, orig: str, autoplay: bool) -> None:
         self._transcoding = False

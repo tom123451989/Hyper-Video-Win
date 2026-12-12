@@ -61,7 +61,7 @@ class Vl1GridWorkspace(QWidget):
         self._activated = False
         self._dirty_grid = False
         self._transcoding = False
-        self._transcode_runner: Optional[WorkerTaskRunner] = None
+        self._transcode_runner = WorkerTaskRunner(self)
         self._last_missing_cache_banner = False
 
         self._build_ui()
@@ -190,14 +190,14 @@ class Vl1GridWorkspace(QWidget):
         root.addWidget(main, 1)
 
     def toggle_nav_rail(self) -> None:
-        self.nav_rail.toggle()
+        self.nav_rail.toggle_collapsed()
 
     def set_theme(self, theme_name: str) -> None:
         self._dark = is_dark_theme(theme_name)
         sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
         btn_t = self._rail_refs.get("btn_theme_toggle")
         if isinstance(btn_t, QPushButton):
-            btn_t.setText("🌙 Dark Mode" if theme_name == "light" else "☀️ Light Mode")
+            self.nav_rail.sync_theme_button(btn_t, not self._dark)
         if self._activated and self.engine.source_type != "none":
             self._load_current_source(allow_transcode=False)
 
@@ -386,11 +386,13 @@ class Vl1GridWorkspace(QWidget):
                 return
             self._transcoding = True
             self.lbl_status.setText(f"Preparing {os.path.basename(src_path)} for grid playback...")
-            runner = WorkerTaskRunner(lambda: ensure_webengine_playable_file(src_path, "video"))
-            self._transcode_runner = runner
-            runner.finished_result.connect(lambda res, orig=src_path: self._on_transcode_done(res, orig))
-            runner.failed.connect(lambda err, orig=src_path: self._on_transcode_failed(err, orig))
-            runner.start()
+            self._transcode_runner.submit(
+                ensure_webengine_playable_file,
+                src_path,
+                "video",
+                on_result=lambda res, orig=src_path: self._on_transcode_done(res, orig),
+                on_error=lambda err, orig=src_path: self._on_transcode_failed(err, orig),
+            )
 
     def _on_transcode_done(self, result, orig_path: str) -> None:
         self._transcoding = False

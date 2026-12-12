@@ -271,10 +271,10 @@ class MainWindow(QMainWindow):
         # Connect scheduler callbacks to Qt thread-safe triggers
         self._wire_scheduler_callbacks()
 
-        # Async background telemetry polling timer (never blocks GUI thread)
+        # Async background telemetry polling timer (silent: does not flash Ready pill)
         self._telemetry_busy = False
         self.telemetry_timer = QTimer(self)
-        self.telemetry_timer.setInterval(1500)
+        self.telemetry_timer.setInterval(2000)
         self.telemetry_timer.timeout.connect(self._poll_telemetry_async)
         self.telemetry_timer.start()
 
@@ -795,7 +795,7 @@ class MainWindow(QMainWindow):
             11: ("100x Audio Looper", "100 looping audio players with 10x batch range controls", True),
         }
         title, sub, has_rail = ctx_map.get(idx, ("Hyper Set Tools", "", True))
-        self.header_bar.set_context(title, sub, rail_enabled=has_rail)
+        self.header_bar.set_context(title, sub, rail_enabled=has_rail, show_docs=(idx != 0))
 
     def switch_app(self, app_key: str) -> None:
         prev_widget = self.app_stack.currentWidget() if hasattr(self, "app_stack") else None
@@ -983,6 +983,7 @@ class MainWindow(QMainWindow):
             self.hardware_mgr.get_hardware_telemetry,
             on_result=_done,
             on_error=_err,
+            track_activity=False,
         )
 
     def _poll_telemetry(self) -> None:
@@ -1046,6 +1047,13 @@ class MainWindow(QMainWindow):
         self.scheduler.resume_job(job_id)
         self._navigate_to(1)
         self.tab_active.set_active_job(job_id)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        try:
+            apply_theme_effects(self, self.current_theme)
+        except Exception:
+            pass
 
     def closeEvent(self, event) -> None:
         try:

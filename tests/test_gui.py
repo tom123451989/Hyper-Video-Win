@@ -647,4 +647,25 @@ def test_fluent_shell_rail_collapse_header_and_worker_runner(qapp, tmp_path):
     assert results[0] != ui_tid
     qapp.processEvents()
     assert win.header_bar.lbl_worker_status.text() == "Ready"
+
+    # 5. Deep debug invariants: no duplicate Docs pill on Welcome, silent telemetry Ready pill, lazy WebEngine
+    win.switch_app("welcome")
+    qapp.processEvents()
+    assert win.header_bar.btn_about.isVisible() is False
+    assert win.welcome_screen.btn_about.isVisible() is True
+    assert win.vl1_workspace.viewport.web_view is None
+    assert win.loop100_workspace.viewport.web_view is None
+
+    win._poll_telemetry_async()
+    qapp.processEvents()
+    assert win.worker_runner.active_count == 0
+    assert win.header_bar.lbl_worker_status.text() == "Ready"
+
+    for k in ("mc6", "vl1", "pdfviewer4", "500i", "loop100"):
+        win.switch_app(k)
+        qapp.processEvents()
+        assert win.header_bar.btn_about.isVisible() is True
+        win.toggle_nav_rail(animate=False)
+        qapp.processEvents()
+        win.toggle_nav_rail(animate=False)
     win.close()

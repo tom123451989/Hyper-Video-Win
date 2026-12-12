@@ -140,6 +140,7 @@ class WorkerTaskRunner(QObject):
         *args: Any,
         on_result: Optional[Callable[[Any], None]] = None,
         on_error: Optional[Callable[[str], None]] = None,
+        track_activity: bool = True,
         **kwargs: Any,
     ) -> _CallableWorker:
         """Schedule `fn(*args, **kwargs)` in the thread pool and marshal callbacks to the GUI thread."""
@@ -153,12 +154,14 @@ class WorkerTaskRunner(QObject):
         def _on_done() -> None:
             if worker in self._live_workers:
                 self._live_workers.remove(worker)
-            self._active_count = max(0, self._active_count - 1)
-            self.active_count_changed.emit(self._active_count)
+            if track_activity:
+                self._active_count = max(0, self._active_count - 1)
+                self.active_count_changed.emit(self._active_count)
 
         worker.signals.completed_cleanup.connect(_on_done)
-        self._active_count += 1
-        self.active_count_changed.emit(self._active_count)
+        if track_activity:
+            self._active_count += 1
+            self.active_count_changed.emit(self._active_count)
         self._pool.start(worker)
         return worker
 
@@ -238,11 +241,18 @@ class TopHeaderBar(QFrame):
         self.btn_about.clicked.connect(self.about_requested.emit)
         lay.addWidget(self.btn_about)
 
-    def set_context(self, title: str, subtitle: str = "", rail_enabled: bool = True) -> None:
+    def set_context(
+        self,
+        title: str,
+        subtitle: str = "",
+        rail_enabled: bool = True,
+        show_docs: bool = True,
+    ) -> None:
         self.lbl_title.setText(title)
         if subtitle:
             self.lbl_subtitle.setText(subtitle)
         self.btn_rail_toggle.setVisible(rail_enabled)
+        self.btn_about.setVisible(show_docs)
 
     def set_worker_count(self, count: int) -> None:
         busy = count > 0
