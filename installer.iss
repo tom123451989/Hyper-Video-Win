@@ -2,9 +2,10 @@
 ; Cross-app Fluent UI Suite (HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap, HyperSheets Grid)
 
 #define MyAppName "Hyper Set Tools"
-#define MyAppVersion "2.4.0"
+#define MyAppVersion "3.0.0"
 #define MyAppPublisher "Chotu TPP"
 #define MyAppExeName "HyperVideoWin.exe"
+#define MyAppUserModelId "HyperVideoWin.Production.Windows11.App"
 #define MyAppAssocName MyAppName + " Video Project"
 #define MyAppAssocExt ".hvproj"
 #define MyAppAssocKey StringChange(MyAppAssocName, " ", "") + MyAppAssocExt
@@ -16,14 +17,14 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} v{#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\{#MyAppName}
+DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
-OutputDir=installer
-OutputBaseFilename=HyperSetTools_Setup_v{#MyAppVersion}
+OutputDir=build
+OutputBaseFilename=HyperSetTools_InnoPayload
 SetupIconFile=resources\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
-Compression=lzma2/ultra64
+Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
@@ -47,7 +48,7 @@ Name: "addtopath"; Description: "Add Hyper Set Tools & bundled FFmpeg to User PA
 Name: "installdev"; Description: "Also install standalone Python 3.13, PySide6, pytest, and psutil (Optional: for source development)"; GroupDescription: "System Integration:"; Flags: unchecked
 
 [Files]
-Source: "HyperVideoWin.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\HyperVideoWin\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "vendor\ffmpeg\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "vendor\ffmpeg\ffprobe.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "resources\icon.ico"; DestDir: "{app}\resources"; Flags: ignoreversion
@@ -58,17 +59,20 @@ Source: "setup_environment.bat"; DestDir: "{app}"; Flags: ignoreversion
 ; Bundled Developer Source Code ({app}\source)
 Source: "main.py"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "HyperVideoWin.spec"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "build_release.py"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "installer.iss"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "create_icon.py"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "run_app.bat"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "setup_environment.bat"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "DESIGN.md"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "requirements.txt"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "install_linux.sh"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "install_macos.command"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "Multi_Round_Video_Speed_Up_+_Join.ipynb"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "core\*.py"; DestDir: "{app}\source\core"; Flags: ignoreversion
 Source: "gui\*.py"; DestDir: "{app}\source\gui"; Flags: ignoreversion
+Source: "installer_app\*.py"; DestDir: "{app}\source\installer_app"; Flags: ignoreversion
 Source: "tests\*.py"; DestDir: "{app}\source\tests"; Flags: ignoreversion
 Source: "linux\*"; DestDir: "{app}\source\linux"; Flags: ignoreversion
 Source: "macos\*"; DestDir: "{app}\source\macos"; Flags: ignoreversion
@@ -76,11 +80,11 @@ Source: "docs\*"; DestDir: "{app}\source\docs"; Flags: ignoreversion
 Source: "resources\*"; DestDir: "{app}\source\resources"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startmenuicon; IconFilename: "{app}\resources\icon.ico"
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startmenuicon; IconFilename: "{app}\resources\icon.ico"; AppUserModelID: "{#MyAppUserModelId}"
 Name: "{autoprograms}\{#MyAppName} User Guide"; Filename: "{app}\docs\USER_GUIDE.html"; Tasks: startmenuicon
 Name: "{autoprograms}\{#MyAppName} Source Code"; Filename: "{app}\source"; Tasks: startmenuicon
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; IconFilename: "{app}\resources\icon.ico"
-Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: taskbaricon; IconFilename: "{app}\resources\icon.ico"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; IconFilename: "{app}\resources\icon.ico"; AppUserModelID: "{#MyAppUserModelId}"
+Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: taskbaricon; IconFilename: "{app}\resources\icon.ico"; AppUserModelID: "{#MyAppUserModelId}"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
@@ -94,13 +98,10 @@ procedure InitializeWizard;
 begin
   DataChoicePage := CreateInputOptionPage(
     wpSelectDir,
-    'User Data & Database Configuration (All 6 Apps)',
-    'Choose whether to keep or reset saved user data across all 6 apps.',
-    'Hyper Set Tools stores all user data across HyperVideo Win, MP4Auto Processor,' + #13#10 +
-    'HyperBatch Renamer, Text Writer, Mantra Jaap, and HyperSheets Grid (job queues,' + #13#10 +
-    'encoding profiles, MP4Auto limits, Renamer presets & undo, Text Writer tabs,' + #13#10 +
-    'Mantra Jaap counts/streaks/images, spreadsheets & themes) in hyper_video.db.' + #13#10#13#10 +
-    'Note: Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, and source code are bundled offline.' + #13#10#13#10 +
+    'User Data & Database Configuration (All 11 Apps)',
+    'Choose whether to keep or reset saved user data across all 11 apps.',
+    'Hyper Set Tools stores all user data across all 11 integrated apps in hyper_video.db.' + #13#10#13#10 +
+    'Note: Python, PySide6, Qt6, WebEngine, FFmpeg, FFprobe, and source code are bundled offline.' + #13#10#13#10 +
     'Please choose your preferred installation mode:',
     True, False
   );
@@ -125,6 +126,8 @@ begin
   begin
     if DirExists(AppDir + '\source') then
       DelTree(AppDir + '\source', True, True, True);
+    if DirExists(AppDir + '\_internal') then
+      DelTree(AppDir + '\_internal', True, True, True);
     if FindFirst(AppDir + '\*.*', FindRec) then
     begin
       try
@@ -206,8 +209,8 @@ begin
     // Clean old binary files from previous installation
     CleanPreviousAppFiles;
 
-    // If user chose "Fresh start", delete the database before installing
-    if DataChoicePage.SelectedValueIndex = 1 then
+    // If user chose "Fresh start" or /freshdata=1 passed silently
+    if (ExpandConstant('{param:freshdata|0}') = '1') or (DataChoicePage.SelectedValueIndex = 1) then
     begin
       DeleteUserDatabase;
     end;
@@ -239,7 +242,7 @@ begin
     DbFile := DbDir + '\hyper_video.db';
     if (not UninstallSilent()) and FileExists(DbFile) then
     begin
-      if MsgBox('Do you also want to delete all saved user data across all 6 apps in hyper_video.db?' + #13#10 +
+      if MsgBox('Do you also want to delete all saved user data across all 11 apps in hyper_video.db?' + #13#10 +
                 'Select "Yes" to remove all user data across all apps, or "No" to keep it for future reinstalls.',
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       begin

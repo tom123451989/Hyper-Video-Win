@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, Signal
 
 from core.hardware import HardwareManager, HardwareTelemetry, GPUDevice
 from core.database import JobDatabase
-from gui.components import FluentCard, MetricGauge, StatusBadge
+from gui.components import FluentCard, MetricGauge, StatusBadge, WorkerTaskRunner, SPACING
 
 class TabHardware(QWidget):
     refresh_requested = Signal()
@@ -24,10 +24,11 @@ class TabHardware(QWidget):
         super().__init__(parent)
         self.hardware_mgr = hardware_mgr
         self.db = db
+        self._worker_runner: Optional[WorkerTaskRunner] = None
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(16)
+        layout.setContentsMargins(SPACING["md"], SPACING["md"], SPACING["md"], SPACING["md"])
+        layout.setSpacing(SPACING["md"])
 
         # 1. Telemetry Gauges Card
         card_gauges = FluentCard("🎛️ Real-Time Hardware Telemetry", "Encoder load, VRAM allocation, CPU and system memory consumption")
@@ -56,9 +57,9 @@ class TabHardware(QWidget):
         top_act_row = QHBoxLayout()
         top_act_row.addStretch()
 
-        btn_rescan = QPushButton("🔄 Re-Scan Hardware & Test Encoders")
-        btn_rescan.clicked.connect(self._on_rescan_clicked)
-        top_act_row.addWidget(btn_rescan)
+        self.btn_rescan = QPushButton("🔄 Re-Scan Hardware & Test Encoders")
+        self.btn_rescan.clicked.connect(self._on_rescan_clicked)
+        top_act_row.addWidget(self.btn_rescan)
         card_devices.add_layout(top_act_row)
 
         self.table_devs = QTableWidget()
@@ -118,7 +119,26 @@ class TabHardware(QWidget):
             self.table_devs.setItem(row, 4, QTableWidgetItem(d.preferred_codec))
             self.table_devs.setItem(row, 5, QTableWidgetItem(str(d.active_jobs)))
 
+    def set_worker_runner(self, runner: WorkerTaskRunner) -> None:
+        self._worker_runner = runner
+
     def _on_rescan_clicked(self) -> None:
-        self.hardware_mgr.refresh_devices()
-        self.refresh_devices_table()
-        self.refresh_requested.emit()
+        if self._worker_runner is None:
+            self.hardware_mgr.refresh_devices()
+            self.refresh_devices_table()
+            self.refresh_requested.emit()
+            return
+        self.btn_rescan.setEnabled(False)
+        self.btn_rescan.setText("Scanning devices...")
+
+        def _done(_res) -> None:
+            self.btn_rescan.setEnabled(True)
+            self.btn_rescan.setText("🔄 Re-Scan Hardware & Test Encoders")
+            self.refresh_devices_table()
+            self.refresh_requested.emit()
+
+        def _err(_msg: str) -> None:
+            self.btn_rescan.setEnabled(True)
+            self.btn_rescan.setText("🔄 Re-Scan Hardware & Test Encoders")
+
+        self._worker_runner.submit(self.hardware_mgr.refresh_devices, on_result=_done, on_error=_err)

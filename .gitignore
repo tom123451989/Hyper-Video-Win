@@ -3,10 +3,13 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# PyInstaller / Build outputs (intermediate cache)
+# PyInstaller / Build outputs (intermediate cache & local installers)
 build/
 dist/
 installer/
+release/
+HyperSetTools_Setup.exe
+HyperVideoWin.exe
 *.manifest
 *.spec.bak
 

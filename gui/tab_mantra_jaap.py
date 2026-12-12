@@ -75,6 +75,8 @@ from core.mantra_jaap_engine import (
 )
 from gui.components import (
     FluentCard,
+    CollapsibleNavRail,
+    SPACING,
     create_theme_selector,
     get_current_theme,
     sync_theme_selector,
@@ -481,13 +483,16 @@ class MantraJaapWorkspace(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # 1. Left Sidebar (unified across Hyper Set Tools)
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(240)
+        # 1. Collapsible Left Navigation Rail
+        self.nav_rail = CollapsibleNavRail(
+            expanded_width=SPACING["rail_expanded"],
+            collapsed_width=SPACING["rail_collapsed"],
+            parent=self,
+        )
+        sidebar = self.nav_rail
         s_layout = QVBoxLayout(sidebar)
-        s_layout.setContentsMargins(8, 14, 8, 14)
-        s_layout.setSpacing(6)
+        s_layout.setContentsMargins(SPACING["sm"], SPACING["md"], SPACING["sm"], SPACING["md"])
+        s_layout.setSpacing(SPACING["xs"])
 
         self.btn_home = QPushButton("🏠  Switch App / Home")
         self.btn_home.setObjectName("HomeSwitchBtn")
@@ -564,6 +569,7 @@ class MantraJaapWorkspace(QWidget):
         lbl_ver.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-top: 6px;")
         s_layout.addWidget(lbl_ver)
 
+        self.nav_rail.auto_register_widgets()
         root.addWidget(sidebar)
 
         # 2. Main Scrollable Workspace Area
@@ -1508,7 +1514,9 @@ class MantraJaapWorkspace(QWidget):
 
         if hasattr(self, "combo_theme"):
             sync_theme_selector(self.combo_theme, key)
-        if not dark:
+        if hasattr(self, "nav_rail"):
+            self.nav_rail.sync_theme_button(self.btn_theme_toggle, not dark)
+        elif not dark:
             self.btn_theme_toggle.setText("🌙 Dark Mode")
         else:
             self.btn_theme_toggle.setText("☀️ Light Mode")

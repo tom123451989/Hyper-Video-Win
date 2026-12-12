@@ -1,0 +1,419 @@
+"""MP4 Grid Player Workspace View (vl1 desktop port, 1..10,000 Players).
+
+Combines native Windows 11 Fluent controls with HostedWebViewport + LocalMediaServer
+(cached FFmpeg WebM transcode for H.264/AAC local files, smart 48-tile active pool
+above 48 players, YouTube/Shorts/Direct URL + timestamp parsing, and lazy activation
+with automatic pause-on-leave).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from typing import Optional
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.database import JobDatabase
+from core.local_media_server import LocalMediaServer, ensure_webengine_playable_file, needs_webengine_transcode
+from core.vl1_engine import MAX_PLAYER_COUNT, Vl1Engine, build_vl1_grid_html, classify_video_url
+from gui.components import FluentCard, WorkerTaskRunner, sync_theme_selector
+from gui.theme import is_dark_theme
+from gui.web_host import HostedWebViewport, build_workspace_nav_rail
+
+SETTINGS_KEY = "vl1_grid_state"
+
+
+class Vl1GridWorkspace(QWidget):
+    """App #8: MP4 Grid Player (1-10K) (vl1)."""
+
+    switch_app_requested = Signal(str)
+    theme_toggle_requested = Signal()
+    theme_selected = Signal(str)
+    about_requested = Signal()
+    global_db_requested = Signal()
+
+    def __init__(
+        self,
+        db: JobDatabase,
+        media_server: LocalMediaServer,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.db = db
+        self.media_server = media_server
+        self.engine = Vl1Engine()
+        self._dark = True
+        self._activated = False
+        self._dirty_grid = False
+        self._transcoding = False
+        self._transcode_runner: Optional[WorkerTaskRunner] = None
+        self._last_missing_cache_banner = False
+
+        self._build_ui()
+        self.reload_from_db()
+
+    def _build_ui(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self.nav_rail, self._rail_refs = build_workspace_nav_rail(
+            parent=self,
+            title="MP4 Grid Player",
+            subtitle="1 – 10,000 Virtualized Grid",
+            active_pill_label="📺  MP4 Grid Player",
+            on_home=lambda: self.switch_app_requested.emit("welcome"),
+            on_about=self.about_requested.emit,
+            on_theme_selected=self.theme_selected.emit,
+            on_theme_toggle=self.theme_toggle_requested.emit,
+            extra_sidebar_note="Local MP4/WebM + YouTube URLs • Pool cap 48 live",
+        )
+        root.addWidget(self.nav_rail)
+
+        main = QWidget()
+        lay = QVBoxLayout(main)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        hdr_eye = QLabel("VL1 MULTI-STREAM GRID  •  SQLITE PERSISTENT")
+        hdr_eye.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 1.4px; color: #60CDFF;")
+        hdr_title = QLabel("MP4 Grid Player (1–10,000 Players)")
+        hdr_title.setStyleSheet("font-size: 24px; font-weight: 800;")
+        lay.addWidget(hdr_eye)
+        lay.addWidget(hdr_title)
+
+        # Controls Card
+        ctrl = FluentCard()
+        cl = ctrl._layout
+
+        row1 = QHBoxLayout()
+        btn_local = QPushButton("Browse Video File...")
+        btn_local.setObjectName("PrimaryBtn")
+        btn_local.clicked.connect(self._on_browse_video)
+        row1.addWidget(btn_local)
+
+        self.edit_url = QLineEdit()
+        self.edit_url.setPlaceholderText("YouTube / Shorts / Embed / Live / Direct Video URL (e.g. youtu.be/..?t=30)")
+        self.edit_url.returnPressed.connect(self._on_load_url)
+        row1.addWidget(self.edit_url, 1)
+
+        btn_url = QPushButton("Load URL")
+        btn_url.clicked.connect(self._on_load_url)
+        row1.addWidget(btn_url)
+
+        self.combo_recent = QComboBox()
+        self.combo_recent.setMinimumWidth(160)
+        self.combo_recent.currentIndexChanged.connect(self._on_pick_recent)
+        row1.addWidget(self.combo_recent)
+        cl.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("Players (1–10,000):"))
+        self.spin_count = QSpinBox()
+        self.spin_count.setRange(1, MAX_PLAYER_COUNT)
+        self.spin_count.setValue(4)
+        self.spin_count.valueChanged.connect(self._on_count_changed)
+        row2.addWidget(self.spin_count)
+
+        for preset in (1, 4, 9, 25, 100, 1000):
+            b = QPushButton(f"{preset}")
+            b.setMaximumWidth(54)
+            b.clicked.connect(lambda _=False, n=preset: self._apply_count_preset(n))
+            row2.addWidget(b)
+
+        btn_gen = QPushButton("Generate Grid")
+        btn_gen.setObjectName("PrimaryBtn")
+        btn_gen.clicked.connect(lambda: self._load_current_source(allow_transcode=True))
+        row2.addWidget(btn_gen)
+
+        row2.addStretch()
+
+        self.btn_play_all = QPushButton("▶ Play All")
+        self.btn_play_all.clicked.connect(lambda: self.viewport.run_js("window.vl1PlayAll && window.vl1PlayAll();"))
+        row2.addWidget(self.btn_play_all)
+
+        self.btn_pause_all = QPushButton("⏸ Pause All")
+        self.btn_pause_all.clicked.connect(lambda: self.viewport.run_js("window.vl1PauseAll && window.vl1PauseAll();"))
+        row2.addWidget(self.btn_pause_all)
+
+        self.btn_repeat = QPushButton("🔁 Repeat All: OFF")
+        self.btn_repeat.setCheckable(True)
+        self.btn_repeat.toggled.connect(self._on_repeat_toggled)
+        row2.addWidget(self.btn_repeat)
+
+        self.btn_mute = QPushButton("🔊 Muted: OFF")
+        self.btn_mute.setCheckable(True)
+        self.btn_mute.toggled.connect(self._on_mute_toggled)
+        row2.addWidget(self.btn_mute)
+
+        btn_clear = QPushButton("Clear")
+        btn_clear.setObjectName("DangerBtn")
+        btn_clear.clicked.connect(self._on_clear)
+        row2.addWidget(btn_clear)
+        cl.addLayout(row2)
+
+        self.banner_row = QHBoxLayout()
+        self.lbl_status = QLabel("Pick a local video file or paste a YouTube/video URL to build a grid.")
+        self.lbl_status.setStyleSheet("font-size: 12px; color: #94a3b8;")
+        self.banner_row.addWidget(self.lbl_status, 1)
+        self.btn_reload_media = QPushButton("Reload & Cache Media")
+        self.btn_reload_media.setVisible(False)
+        self.btn_reload_media.clicked.connect(lambda: self._load_current_source(allow_transcode=True))
+        self.banner_row.addWidget(self.btn_reload_media)
+        cl.addLayout(self.banner_row)
+
+        lay.addWidget(ctrl)
+
+        grid_card = FluentCard()
+        gl = grid_card._layout
+        gl.setContentsMargins(6, 6, 6, 6)
+        self.viewport = HostedWebViewport("VL1 Video Grid Ready (Pick video or URL to load tiles)")
+        self.viewport.setMinimumHeight(420)
+        gl.addWidget(self.viewport)
+        lay.addWidget(grid_card, 1)
+
+        root.addWidget(main, 1)
+
+    def toggle_nav_rail(self) -> None:
+        self.nav_rail.toggle()
+
+    def set_theme(self, theme_name: str) -> None:
+        self._dark = is_dark_theme(theme_name)
+        sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
+        btn_t = self._rail_refs.get("btn_theme_toggle")
+        if isinstance(btn_t, QPushButton):
+            btn_t.setText("🌙 Dark Mode" if theme_name == "light" else "☀️ Light Mode")
+        if self._activated and self.engine.source_type != "none":
+            self._load_current_source(allow_transcode=False)
+
+    def flush_to_db(self) -> None:
+        self.db.set_setting(SETTINGS_KEY, json.dumps(self.engine.to_dict(), ensure_ascii=False))
+
+    def reload_from_db(self) -> None:
+        raw = self.db.get_setting(SETTINGS_KEY)
+        if isinstance(raw, dict):
+            self.engine.load_dict(raw)
+        elif isinstance(raw, str) and raw.strip():
+            try:
+                self.engine.load_dict(json.loads(raw))
+            except Exception:
+                pass
+        self.spin_count.blockSignals(True)
+        self.spin_count.setValue(self.engine.player_count)
+        self.spin_count.blockSignals(False)
+        self.btn_repeat.blockSignals(True)
+        self.btn_repeat.setChecked(self.engine.repeat_all)
+        self.btn_repeat.setText("🔁 Repeat All: ON" if self.engine.repeat_all else "🔁 Repeat All: OFF")
+        self.btn_repeat.blockSignals(False)
+        self.btn_mute.blockSignals(True)
+        self.btn_mute.setChecked(self.engine.muted_all)
+        self.btn_mute.setText("🔇 Muted: ON" if self.engine.muted_all else "🔊 Muted: OFF")
+        self.btn_mute.blockSignals(False)
+        self.edit_url.setText(self.engine.source_value if self.engine.source_type == "url" else "")
+        self._refresh_recent()
+        self._dirty_grid = self.engine.source_type != "none"
+        self.btn_reload_media.setVisible(False)
+        if self.engine.source_type != "none":
+            self.lbl_status.setText(f"Restored source: {self.engine.source_value} ({self.engine.player_count} tiles).")
+            if self._activated:
+                self._load_current_source(allow_transcode=False)
+        else:
+            self.viewport.clear_blank("Select a local video file or enter a URL above.")
+
+    def on_workspace_activated(self) -> None:
+        self._activated = True
+        if self._dirty_grid and self.engine.source_type != "none":
+            self._dirty_grid = False
+            self._load_current_source(allow_transcode=False)
+
+    def on_workspace_deactivated(self) -> None:
+        self.viewport.run_js("window.vl1PauseAll && window.vl1PauseAll();")
+        self.flush_to_db()
+
+    def _refresh_recent(self) -> None:
+        self.combo_recent.blockSignals(True)
+        self.combo_recent.clear()
+        self.combo_recent.addItem("-- Recent Sources --", "")
+        for item in self.engine.recent_sources:
+            val = item.get("value", "")
+            lbl = os.path.basename(val) if item.get("type") == "local" else val[:48]
+            self.combo_recent.addItem(lbl, item)
+        self.combo_recent.blockSignals(False)
+
+    def _apply_count_preset(self, n: int) -> None:
+        self.spin_count.setValue(n)
+
+    def _on_count_changed(self, n: int) -> None:
+        prev = self.engine.player_count
+        self.engine.player_count = int(n)
+        if prev <= 4 < n and not self.btn_mute.isChecked():
+            self.btn_mute.setChecked(True)
+        elif n <= 4 < prev and self.btn_mute.isChecked():
+            self.btn_mute.setChecked(False)
+        self.flush_to_db()
+
+    def _on_repeat_toggled(self, on: bool) -> None:
+        self.engine.repeat_all = bool(on)
+        self.btn_repeat.setText("🔁 Repeat All: ON" if on else "🔁 Repeat All: OFF")
+        self.viewport.run_js(f"window.vl1SetRepeatAll && window.vl1SetRepeatAll({str(bool(on)).lower()});")
+        self.flush_to_db()
+
+    def _on_mute_toggled(self, on: bool) -> None:
+        self.engine.muted_all = bool(on)
+        self.btn_mute.setText("🔇 Muted: ON" if on else "🔊 Muted: OFF")
+        self.viewport.run_js(f"window.vl1SetMutedAll && window.vl1SetMutedAll({str(bool(on)).lower()});")
+        self.flush_to_db()
+
+    def _on_browse_video(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Video File",
+            "",
+            "Videos (*.mp4 *.webm *.mkv *.mov *.m4v *.avi);;All Files (*)",
+        )
+        if not path:
+            return
+        self.engine.record_source("local", path)
+        self._refresh_recent()
+        self.flush_to_db()
+        self._load_current_source(allow_transcode=True)
+
+    def _on_load_url(self) -> None:
+        raw = self.edit_url.text().strip()
+        info = classify_video_url(raw)
+        if not info:
+            QMessageBox.warning(self, "Invalid URL", "Please enter a valid YouTube link or direct http(s) video URL.")
+            return
+        self.engine.record_source("url", raw)
+        self._refresh_recent()
+        self.flush_to_db()
+        self._load_current_source(allow_transcode=False)
+
+    def _on_pick_recent(self) -> None:
+        data = self.combo_recent.currentData()
+        if not isinstance(data, dict) or not data.get("value"):
+            return
+        stype = data.get("type", "local")
+        sval = data["value"]
+        self.engine.record_source(stype, sval)
+        if stype == "url":
+            self.edit_url.setText(sval)
+        self.flush_to_db()
+        self._load_current_source(allow_transcode=True)
+
+    def _on_clear(self) -> None:
+        self.engine.source_type = "none"
+        self.engine.source_value = ""
+        self.edit_url.clear()
+        self.btn_reload_media.setVisible(False)
+        self.lbl_status.setText("Grid cleared.")
+        self.viewport.clear_blank("Grid cleared — select a video or paste a URL above.")
+        self.flush_to_db()
+
+    def _load_current_source(self, allow_transcode: bool) -> None:
+        self.btn_reload_media.setVisible(False)
+        if self.engine.source_type == "url":
+            info = classify_video_url(self.engine.source_value)
+            if not info:
+                return
+            if info["kind"] == "youtube":
+                page_html = build_vl1_grid_html(
+                    source_kind="youtube",
+                    media_url="",
+                    player_count=self.engine.player_count,
+                    repeat_all=self.engine.repeat_all,
+                    muted_all=self.engine.muted_all,
+                    youtube_id=info["id"],
+                    start_seconds=info["start_seconds"],
+                    dark_mode=self._dark,
+                )
+            else:
+                page_html = build_vl1_grid_html(
+                    source_kind="direct",
+                    media_url=info["url"],
+                    player_count=self.engine.player_count,
+                    repeat_all=self.engine.repeat_all,
+                    muted_all=self.engine.muted_all,
+                    dark_mode=self._dark,
+                )
+            url = self.media_server.register_html("vl1_grid.html", page_html)
+            self.viewport.load_url(url)
+            self.lbl_status.setText(f"Active Grid: {self.engine.player_count} tiles ({info['kind'].upper()})")
+            return
+
+        if self.engine.source_type == "local":
+            src_path = self.engine.source_value
+            if not os.path.isfile(src_path):
+                self.lbl_status.setText(f"Saved local video not found: {src_path}")
+                self.viewport.clear_blank(f"File not found on disk: {src_path}")
+                return
+
+            if needs_webengine_transcode(src_path, "video") and not allow_transcode:
+                # Check if cached WebM already exists from earlier session
+                from core.local_media_server import get_cached_transcode_path, probe_video_already_open_codec
+
+                cached = get_cached_transcode_path(src_path, "video")
+                if os.path.isfile(cached) and os.path.getsize(cached) > 1024:
+                    self._render_local_media(cached, src_path)
+                    return
+                if probe_video_already_open_codec(src_path):
+                    self._render_local_media(src_path, src_path)
+                    return
+                # Do not block/spin background FFmpeg automatically on tab restore
+                self.lbl_status.setText(
+                    f"Ready to reload {os.path.basename(src_path)} ({self.engine.player_count} tiles). Click 'Reload & Cache Media'."
+                )
+                self.btn_reload_media.setVisible(True)
+                self.viewport.clear_blank("Click 'Reload & Cache Media' above to prepare H.264/MP4 for Chromium grid.")
+                return
+
+            if self._transcoding:
+                return
+            self._transcoding = True
+            self.lbl_status.setText(f"Preparing {os.path.basename(src_path)} for grid playback...")
+            runner = WorkerTaskRunner(lambda: ensure_webengine_playable_file(src_path, "video"))
+            self._transcode_runner = runner
+            runner.finished_result.connect(lambda res, orig=src_path: self._on_transcode_done(res, orig))
+            runner.failed.connect(lambda err, orig=src_path: self._on_transcode_failed(err, orig))
+            runner.start()
+
+    def _on_transcode_done(self, result, orig_path: str) -> None:
+        self._transcoding = False
+        playable_path, _ = result
+        self._render_local_media(playable_path, orig_path)
+
+    def _on_transcode_failed(self, err: str, orig_path: str) -> None:
+        self._transcoding = False
+        self.lbl_status.setText(f"Cache warning ({err}); attempting direct stream...")
+        self._render_local_media(orig_path, orig_path)
+
+    def _render_local_media(self, playable_path: str, orig_path: str) -> None:
+        media_url = self.media_server.register_media(playable_path)
+        page_html = build_vl1_grid_html(
+            source_kind="local",
+            media_url=media_url,
+            player_count=self.engine.player_count,
+            repeat_all=self.engine.repeat_all,
+            muted_all=self.engine.muted_all,
+            dark_mode=self._dark,
+        )
+        page_url = self.media_server.register_html("vl1_grid.html", page_html)
+        self.viewport.load_url(page_url)
+        self.lbl_status.setText(
+            f"Loaded {os.path.basename(orig_path)} • {self.engine.player_count} tiles (Paused — click Play All)"
+        )

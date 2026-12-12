@@ -173,6 +173,7 @@ class WelcomeScreen(QWidget):
     global_db_export_db_requested = Signal()
     global_db_export_json_requested = Signal()
     global_db_open_dir_requested = Signal()
+    cloud_backup_requested = Signal()
 
     def __init__(self, hardware_mgr: HardwareManager, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -181,53 +182,44 @@ class WelcomeScreen(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 16, 28, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(24, 16, 24, 16)
+        root.setSpacing(12)
 
-        # Top header bar: branding + hardware summary + theme switcher
+        # Portal utility toolbar (TopHeaderBar handles suite branding cleanly above)
         top_bar = QHBoxLayout()
-        top_bar.setSpacing(12)
-
-        icon_path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "resources",
-            "icon.png",
-        )
-        if hasattr(sys, "_MEIPASS"):
-            icon_path = os.path.join(sys._MEIPASS, "resources", "icon.png")
-
-        if os.path.exists(icon_path):
-            lbl_icon = QLabel()
-            pix = QPixmap(icon_path).scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            lbl_icon.setPixmap(pix)
-            top_bar.addWidget(lbl_icon)
-
-        lbl_suite = QLabel("Hyper Set Tools • v2.4")
-        lbl_suite.setStyleSheet("font-size: 14px; font-weight: 700;")
-        top_bar.addWidget(lbl_suite)
-
-        top_bar.addStretch()
+        top_bar.setSpacing(8)
 
         best = self.hardware_mgr.select_best_device()
         hw_text = f"⚡ {best.vendor}: {best.name}" if best.vendor != "CPU" else f"💻 {best.name}"
         self.lbl_hw = QLabel(hw_text)
-        self.lbl_hw.setStyleSheet("font-size: 12px; font-weight: 600; color: #0078D4; padding: 0 8px;")
+        self.lbl_hw.setStyleSheet("font-size: 12px; font-weight: 600; color: #0078D4; padding: 0 4px;")
         top_bar.addWidget(self.lbl_hw)
+
+        top_bar.addStretch()
 
         self.btn_global_db = QToolButton()
         self.btn_global_db.setText("🗄️ Global DB ▾")
         self.btn_global_db.setObjectName("ThemeToggleBtn")
         self.btn_global_db.setCursor(Qt.PointingHandCursor)
         self.btn_global_db.setPopupMode(QToolButton.InstantPopup)
-        self.btn_global_db.setToolTip("Import or export the unified database for all 6 apps")
+        self.btn_global_db.setToolTip("Import or export the unified database for all 11 apps")
         db_menu = QMenu(self)
         db_menu.addAction("📥 Import Global Database (.db / .json)...", self.global_db_import_requested.emit)
         db_menu.addAction("📤 Export Global Database (.db)...", self.global_db_export_db_requested.emit)
         db_menu.addAction("📄 Export Global Backup (.json)...", self.global_db_export_json_requested.emit)
         db_menu.addSeparator()
+        db_menu.addAction("☁️ Cloud Backup & Retrieve (Drive / Dropbox)...", self.cloud_backup_requested.emit)
+        db_menu.addSeparator()
         db_menu.addAction("📂 Open Database Folder", self.global_db_open_dir_requested.emit)
         self.btn_global_db.setMenu(db_menu)
         top_bar.addWidget(self.btn_global_db)
+
+        self.btn_cloud_backup = QPushButton("☁️ Cloud Backup")
+        self.btn_cloud_backup.setObjectName("ThemeToggleBtn")
+        self.btn_cloud_backup.setCursor(Qt.PointingHandCursor)
+        self.btn_cloud_backup.setToolTip("Upload or retrieve backups from Google Drive, Dropbox, OneDrive, iCloud, or WebDAV")
+        self.btn_cloud_backup.clicked.connect(self.cloud_backup_requested.emit)
+        top_bar.addWidget(self.btn_cloud_backup)
 
         self.btn_source_code = QPushButton("💻 Source Code")
         self.btn_source_code.setObjectName("ThemeToggleBtn")
@@ -253,9 +245,25 @@ class WelcomeScreen(QWidget):
 
         root.addLayout(top_bar)
 
-        # Hero Section
+        # Hero Section (aligned with custom Windows 11 Installer Welcome aesthetics)
         hero_box = QVBoxLayout()
-        hero_box.setSpacing(3)
+        hero_box.setSpacing(4)
+
+        badge_row = QHBoxLayout()
+        badge_row.addStretch()
+        icon_p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resources", "icon.png")
+        if hasattr(sys, "_MEIPASS"):
+            icon_p = os.path.join(sys._MEIPASS, "resources", "icon.png")
+        if os.path.exists(icon_p):
+            lbl_hero_ico = QLabel()
+            lbl_hero_ico.setPixmap(QPixmap(icon_p).scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            lbl_hero_ico.setStyleSheet("background: transparent; border: none;")
+            badge_row.addWidget(lbl_hero_ico)
+        lbl_badge = QLabel("v3.0.0  •  11-App Windows 11 Edition")
+        lbl_badge.setObjectName("WelcomeVersionBadge")
+        badge_row.addWidget(lbl_badge)
+        badge_row.addStretch()
+        hero_box.addLayout(badge_row)
 
         lbl_hero = QLabel("Choose Your Application Workspace")
         lbl_hero.setObjectName("WelcomeHeroTitle")
@@ -365,6 +373,66 @@ class WelcomeScreen(QWidget):
         )
         cards_grid.addWidget(self.card_spreadsheet, 1, 2)
 
+        self.card_mc6, self.btn_open_mc6 = self._make_app_card(
+            tag="⚡  HYPER-OPS, GOOGOL & TURBO",
+            title="Hyper Mantra Counter",
+            desc=(
+                "Arbitrary-exponent scientific counter, Knuth hyper-ops 1–10 (Decation), Googolplex "
+                "Turbo + Boost, right-click lock, custom key, deity image & daily analytics."
+            ),
+            btn_text="Open Hyper Mantra Counter  →",
+            app_key="mc6",
+        )
+        cards_grid.addWidget(self.card_mc6, 2, 0)
+
+        self.card_vl1, self.btn_open_vl1 = self._make_app_card(
+            tag="📺  1 – 10,000 VIDEO GRID PLAYER",
+            title="MP4 Grid Player (1–10K)",
+            desc=(
+                "Play local videos or YouTube/Shorts/Direct URLs across 1–10,000 grid tiles with "
+                "Play/Pause/Repeat/Mute All, timestamps & smart viewport decoder pool."
+            ),
+            btn_text="Open MP4 Grid Player  →",
+            app_key="vl1",
+        )
+        cards_grid.addWidget(self.card_vl1, 2, 1)
+
+        self.card_pdfviewer4, self.btn_open_pdfviewer4 = self._make_app_card(
+            tag="📄  OFFLINE PDF THUMBNAIL GRID",
+            title="PDF Thumbnail Viewer",
+            desc=(
+                "100% offline PDF thumbnail renderer with eager first-5 batch + lazy viewport scroll, "
+                "60px–280px presets & high-res click-to-zoom inspector."
+            ),
+            btn_text="Open PDF Thumbnail Viewer  →",
+            app_key="pdfviewer4",
+        )
+        cards_grid.addWidget(self.card_pdfviewer4, 2, 2)
+
+        self.card_500i, self.btn_open_500i = self._make_app_card(
+            tag="🖼️  HIGH-SPEED DUPLICATED TILES",
+            title="500x Image Grid",
+            desc=(
+                "Instant 60 FPS GPU-cached canvas rendering 500 (up to 2,000) bordered square copies "
+                "of any uploaded image with customizable tile size & DB history."
+            ),
+            btn_text="Open 500x Image Grid  →",
+            app_key="500i",
+        )
+        cards_grid.addWidget(self.card_500i, 3, 0)
+
+        self.card_loop100, self.btn_open_loop100 = self._make_app_card(
+            tag="🎵  100x AUDIO LOOP PLAYER",
+            title="100x Audio Looper",
+            desc=(
+                "Spawn 100 synchronized looping audio players with Master Volume, Loop, Play/Pause All "
+                "& 10 batch-of-10 range controls (1–10 through 91–100)."
+            ),
+            btn_text="Open 100x Audio Looper  →",
+            app_key="loop100",
+        )
+        cards_grid.addWidget(self.card_loop100, 3, 1)
+
         for col in range(3):
             cards_grid.setColumnStretch(col, 1)
 
@@ -373,7 +441,7 @@ class WelcomeScreen(QWidget):
 
         # Subtle footer note
         lbl_footer = QLabel(
-            "Hyper Set Tools v2.4 • Developed by Chotu TPP • Press Ctrl+K anytime for Command Palette • All 6 workspaces share unified DB retention & 4 themes."
+            "Hyper Set Tools v3.0 • Developed by Chotu TPP • Press Ctrl+K anytime for Command Palette • All 11 workspaces share unified DB retention & 4 themes."
         )
         lbl_footer.setObjectName("WelcomeHeroSub")
         lbl_footer.setAlignment(Qt.AlignCenter)

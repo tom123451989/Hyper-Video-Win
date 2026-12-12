@@ -1,0 +1,156 @@
+"""Tests for VL1, PDFViewer4, 500i, Loop100 engines, LocalMediaServer & 11-app MainWindow."""
+
+from __future__ import annotations
+
+import os
+import urllib.error
+import urllib.request
+
+from PIL import Image
+from PySide6.QtWidgets import QApplication
+
+from core.database import JobDatabase
+from core.image_grid_engine import DEFAULT_COPY_COUNT, DEFAULT_TILE_SIZE, compute_cover_crop_rect, compute_grid_geometry
+from core.local_media_server import LocalMediaServer
+from core.loop100_engine import BATCH_RANGES, Loop100Engine, build_loop100_html
+from core.pdf_thumbs_engine import ThumbnailLruCache, compute_thumb_size, plan_thumbnail_render_order
+from core.vl1_engine import Vl1Engine, build_vl1_grid_html, classify_video_url, extract_youtube_info
+from gui.main_window import MainWindow
+from gui.tab_settings import STARTUP_CHOICES
+
+
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def test_vl1_url_parser_and_virtualized_html():
+    assert extract_youtube_info("https://youtu.be/dQw4w9WgXcQ?t=1m30s") == {
+        "id": "dQw4w9WgXcQ",
+        "start_seconds": 90,
+    }
+    assert extract_youtube_info("https://www.youtube.com/shorts/abcDEF12345?start=15") == {
+        "id": "abcDEF12345",
+        "start_seconds": 15,
+    }
+    assert classify_video_url("https://example.com/clip.webm")["kind"] == "direct"
+    assert classify_video_url("not-a-url") is None
+
+    html_small = build_vl1_grid_html("local", "/media/x", player_count=4)
+    assert '"mutedAll": false' in html_small
+    html_big = build_vl1_grid_html("local", "/media/x", player_count=10000)
+    assert '"count": 10000' in html_big
+    assert '"mutedAll": true' in html_big
+    assert '"poolCap": 48' in html_big
+
+
+def test_local_media_server_range_and_token_isolation(tmp_path):
+    sample = tmp_path / "sample.mp3"
+    sample.write_bytes(b"0123456789ABCDEF")
+    srv = LocalMediaServer()
+    try:
+        m_url = srv.register_media(str(sample))
+        p_url = srv.register_html("test_page.html", "<h1>OK</h1>")
+
+        with urllib.request.urlopen(p_url, timeout=5) as resp:
+            assert resp.status == 200
+            assert resp.read().decode("utf-8") == "<h1>OK</h1>"
+
+        req = urllib.request.Request(m_url, headers={"Range": "bytes=4-9"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 206
+            assert resp.headers["Content-Range"] == "bytes 4-9/16"
+            assert resp.read() == b"456789"
+
+        # Unknown token blocked
+        bad_url = f"{srv.base_url}/media/does_not_exist"
+        try:
+            urllib.request.urlopen(bad_url, timeout=5)
+            assert False, "Expected 403"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 403
+    finally:
+        srv.shutdown()
+
+
+def test_pdf_and_500i_and_loop100_engines():
+    # PDF planner + LRU
+    assert compute_thumb_size(612, 792, 110)[0] == 110
+    order = plan_thumbnail_render_order(page_count=50, visible_indices=[10, 11, 12], already_cached={0, 10})
+    assert order == [11, 12, 1, 2, 3, 4]
+    lru = ThumbnailLruCache(max_items=16)
+    for i in range(25):
+        lru.put(i, f"pm_{i}")
+    assert len(lru) == 16
+    assert lru.get(0) is None
+    assert lru.get(24) == "pm_24"
+
+    # 500i crop & grid geometry
+    assert compute_cover_crop_rect(800, 600) == (100, 0, 600, 600)
+    cols, rows, h = compute_grid_geometry(720, DEFAULT_COPY_COUNT, DEFAULT_TILE_SIZE)
+    assert cols >= 15 and rows * cols >= 500 and h > 300
+
+    # loop100 batch ranges & HTML
+    assert len(BATCH_RANGES) == 10
+    assert BATCH_RANGES[0] == (0, 10) and BATCH_RANGES[9] == (90, 100)
+    html_loop = build_loop100_html("/media/audio1", player_count=100, autoplay_on_load=False)
+    assert '"count": 100' in html_loop
+    assert '"autoplay": false' in html_loop
+    assert "loop100PlayRange" in html_loop and "loop100PauseRange" in html_loop
+
+
+def test_mainwindow_11_app_integration_and_persistence(tmp_path):
+    _app()
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    db_file = str(tmp_path / "suite_v3.db")
+    img_file = tmp_path / "tile.png"
+    Image.new("RGBA", (64, 64), (30, 144, 255, 255)).save(img_file)
+
+    win = MainWindow(db_path=db_file)
+    try:
+        # Stack holds Welcome (0) + 11 apps (1..11)
+        assert win.app_stack.count() == 12
+        startup_keys = {k for _, k in STARTUP_CHOICES}
+        for req_key in ("mc6", "vl1", "pdfviewer4", "500i", "loop100"):
+            assert req_key in startup_keys
+
+        # Switch across all 5 new workspaces cleanly
+        for k, expected_idx in (("mc6", 7), ("vl1", 8), ("pdfviewer4", 9), ("500i", 10), ("loop100", 11)):
+            win.switch_app(k)
+            assert win.app_stack.currentIndex() == expected_idx
+
+        # Load image inside 500i and persist
+        win.image_grid_workspace._load_image_file(str(img_file), persist=True)
+        assert win.image_grid_workspace.engine.copy_count == 500
+
+        # Command palette contains all 11 apps
+        pal = win.build_command_palette()
+        labels = "\n".join(lbl for lbl, _, _ in pal._all_actions)
+        for token in ("MC6", "VL1", "PDF Thumbnail", "500x Image", "100x Audio"):
+            assert token in labels
+
+        # Global DB export + reload across all 11 workspaces
+        export_path = str(tmp_path / "backup_v3.db")
+        counts = win.export_global_database_file(export_path)
+        assert counts["app_settings"] >= 1
+        win.import_global_database_file(export_path, merge_mode="replace")
+        assert win.image_grid_workspace.engine.last_image_path == str(img_file)
+    finally:
+        win.close()
+
+
+def test_custom_installer_ui_steps():
+    _app()
+    from installer_app.setup_ui import CustomSetupWindow
+
+    setup = CustomSetupWindow()
+    assert setup.stack.count() == 3
+    assert setup.stack.currentIndex() == 0
+    assert setup.drawer.isHidden()
+    setup._toggle_customize()
+    assert not setup.drawer.isHidden()
+    setup.prog_bar.setValue(65)
+    setup.stack.setCurrentIndex(1)
+    setup._on_backend_done(0, "")
+    assert setup.stack.currentIndex() == 2
+    assert setup.prog_bar.value() == 100
+    setup.close()

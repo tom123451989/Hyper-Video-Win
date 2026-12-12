@@ -4,15 +4,32 @@ for Hyper Video Win.
 
 from __future__ import annotations
 import math
-from typing import Optional, Callable, Any
+import os
+import sys
+from typing import Optional, Callable, Any, List, Tuple
 from PySide6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QWidget, QProgressBar, QSizePolicy, QComboBox
 )
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont, QColor
+from PySide6.QtCore import (
+    Qt, Signal, QObject, QRunnable, QThreadPool,
+    QPropertyAnimation, QEasingCurve,
+)
+from PySide6.QtGui import QFont, QColor, QPixmap
 
 from gui.theme import is_dark_theme, THEME_CHOICES
+
+# Strict 8px spacing & sizing tokens (synced with DESIGN.md)
+SPACING = {
+    "xs": 4,
+    "sm": 8,
+    "md": 16,
+    "lg": 24,
+    "xl": 32,
+    "header_height": 56,
+    "rail_expanded": 240,
+    "rail_collapsed": 64,
+}
 
 _ACTIVE_THEME = "dark"
 
@@ -47,13 +64,13 @@ def sync_theme_selector(combo: QComboBox, theme_name: str) -> None:
     combo.blockSignals(False)
 
 class FluentCard(QFrame):
-    """Modern Windows 11 elevated card panel."""
+    """Modern Windows 11 elevated card panel on an 8px spacing grid."""
     def __init__(self, title: str = "", subtitle: str = "", parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("Card")
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(16, 14, 16, 16)
-        self._layout.setSpacing(10)
+        self._layout.setContentsMargins(SPACING["md"], SPACING["md"], SPACING["md"], SPACING["md"])
+        self._layout.setSpacing(SPACING["sm"])
 
         if title:
             self.title_label = QLabel(title)
@@ -72,6 +89,290 @@ class FluentCard(QFrame):
 
     def add_layout(self, layout) -> None:
         self._layout.addLayout(layout)
+
+
+class _WorkerTaskSignals(QObject):
+    """Typed Qt signals emitted safely from QRunnable worker threads onto the GUI thread."""
+    finished = Signal(object)
+    failed = Signal(str)
+    completed_cleanup = Signal()
+
+
+class _CallableWorker(QRunnable):
+    """QRunnable executing a blocking callable off the GUI thread."""
+    def __init__(self, fn: Callable[..., Any], *args: Any, **kwargs: Any):
+        super().__init__()
+        self.setAutoDelete(True)
+        self._fn = fn
+        self._args = args
+        self._kwargs = kwargs
+        self.signals = _WorkerTaskSignals()
+
+    def run(self) -> None:
+        try:
+            res = self._fn(*self._args, **self._kwargs)
+            self.signals.finished.emit(res)
+        except Exception as exc:
+            self.signals.failed.emit(str(exc))
+        finally:
+            self.signals.completed_cleanup.emit()
+
+
+class WorkerTaskRunner(QObject):
+    """Manages non-blocking background workers on QThreadPool and reports busy state to the UI."""
+    active_count_changed = Signal(int)
+
+    def __init__(self, parent: Optional[QObject] = None, max_threads: Optional[int] = None):
+        super().__init__(parent)
+        self._pool = QThreadPool.globalInstance()
+        if max_threads is not None and max_threads > 0:
+            self._pool.setMaxThreadCount(max_threads)
+        self._active_count = 0
+        self._live_workers: List[_CallableWorker] = []
+
+    @property
+    def active_count(self) -> int:
+        return self._active_count
+
+    def submit(
+        self,
+        fn: Callable[..., Any],
+        *args: Any,
+        on_result: Optional[Callable[[Any], None]] = None,
+        on_error: Optional[Callable[[str], None]] = None,
+        **kwargs: Any,
+    ) -> _CallableWorker:
+        """Schedule `fn(*args, **kwargs)` in the thread pool and marshal callbacks to the GUI thread."""
+        worker = _CallableWorker(fn, *args, **kwargs)
+        self._live_workers.append(worker)
+        if on_result is not None:
+            worker.signals.finished.connect(on_result)
+        if on_error is not None:
+            worker.signals.failed.connect(on_error)
+
+        def _on_done() -> None:
+            if worker in self._live_workers:
+                self._live_workers.remove(worker)
+            self._active_count = max(0, self._active_count - 1)
+            self.active_count_changed.emit(self._active_count)
+
+        worker.signals.completed_cleanup.connect(_on_done)
+        self._active_count += 1
+        self.active_count_changed.emit(self._active_count)
+        self._pool.start(worker)
+        return worker
+
+
+class TopHeaderBar(QFrame):
+    """Unified Windows 11 56px Top Header Bar with rail toggle, workspace title, worker status, and actions."""
+    rail_toggle_requested = Signal()
+    command_palette_requested = Signal()
+    theme_toggle_requested = Signal()
+    about_requested = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setObjectName("TopHeaderBar")
+        self.setFixedHeight(SPACING["header_height"])
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(SPACING["md"], SPACING["sm"], SPACING["md"], SPACING["sm"])
+        lay.setSpacing(SPACING["sm"])
+
+        self.btn_rail_toggle = QPushButton("☰")
+        self.btn_rail_toggle.setObjectName("RailToggleBtn")
+        self.btn_rail_toggle.setFixedSize(36, 36)
+        self.btn_rail_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_rail_toggle.setToolTip("Collapse or expand navigation rail (Ctrl+B)")
+        self.btn_rail_toggle.clicked.connect(self.rail_toggle_requested.emit)
+        lay.addWidget(self.btn_rail_toggle)
+
+        icon_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "resources",
+            "icon.png",
+        )
+        if hasattr(sys, "_MEIPASS"):
+            icon_path = os.path.join(sys._MEIPASS, "resources", "icon.png")
+        if os.path.exists(icon_path):
+            lbl_icon = QLabel()
+            lbl_icon.setPixmap(QPixmap(icon_path).scaled(24, 24, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            lbl_icon.setStyleSheet("background: transparent; border: none;")
+            lay.addWidget(lbl_icon)
+
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(SPACING["xs"], 0, 0, 0)
+        title_col.setSpacing(0)
+        self.lbl_title = QLabel("Hyper Set Tools")
+        self.lbl_title.setObjectName("HeaderAppTitle")
+        self.lbl_subtitle = QLabel("All 11 desktop suites on SQLite WAL storage")
+        self.lbl_subtitle.setObjectName("HeaderSubtitle")
+        title_col.addWidget(self.lbl_title)
+        title_col.addWidget(self.lbl_subtitle)
+        lay.addLayout(title_col, 1)
+
+        self.lbl_worker_status = QLabel("Ready")
+        self.lbl_worker_status.setObjectName("WorkerStatusPill")
+        self.lbl_worker_status.setProperty("busy", False)
+        self.lbl_worker_status.setToolTip("Background worker thread activity monitor")
+        lay.addWidget(self.lbl_worker_status)
+
+        self.btn_command_palette = QPushButton("⌘ Quick Jump (Ctrl+K)")
+        self.btn_command_palette.setObjectName("HeaderPillBtn")
+        self.btn_command_palette.setCursor(Qt.PointingHandCursor)
+        self.btn_command_palette.setToolTip("Open Command Palette (Ctrl+K)")
+        self.btn_command_palette.clicked.connect(self.command_palette_requested.emit)
+        lay.addWidget(self.btn_command_palette)
+
+        self.btn_theme_quick = QPushButton("☀️ Light")
+        self.btn_theme_quick.setObjectName("HeaderPillBtn")
+        self.btn_theme_quick.setCursor(Qt.PointingHandCursor)
+        self.btn_theme_quick.setToolTip("Toggle between Dark Fluent and Light Fluent")
+        self.btn_theme_quick.clicked.connect(self.theme_toggle_requested.emit)
+        lay.addWidget(self.btn_theme_quick)
+
+        self.btn_about = QPushButton("ℹ️ Docs")
+        self.btn_about.setObjectName("HeaderPillBtn")
+        self.btn_about.setCursor(Qt.PointingHandCursor)
+        self.btn_about.setToolTip("Documentation, shortcuts, and release check")
+        self.btn_about.clicked.connect(self.about_requested.emit)
+        lay.addWidget(self.btn_about)
+
+    def set_context(self, title: str, subtitle: str = "", rail_enabled: bool = True) -> None:
+        self.lbl_title.setText(title)
+        if subtitle:
+            self.lbl_subtitle.setText(subtitle)
+        self.btn_rail_toggle.setVisible(rail_enabled)
+
+    def set_worker_count(self, count: int) -> None:
+        busy = count > 0
+        self.lbl_worker_status.setProperty("busy", busy)
+        self.lbl_worker_status.setText(
+            f"⚡ Workers: {count}" if busy else "Ready"
+        )
+        self.lbl_worker_status.style().unpolish(self.lbl_worker_status)
+        self.lbl_worker_status.style().polish(self.lbl_worker_status)
+
+    def update_theme_ui(self, theme_name: str) -> None:
+        dark = is_dark_theme(theme_name)
+        self.btn_theme_quick.setText("☀️ Light" if dark else "🌙 Dark")
+
+
+class CollapsibleNavRail(QFrame):
+    """Collapsible Left Navigation Rail (240px <-> 64px) on the 8px spacing grid."""
+    collapsed_changed = Signal(bool)
+
+    def __init__(
+        self,
+        expanded_width: int = SPACING["rail_expanded"],
+        collapsed_width: int = SPACING["rail_collapsed"],
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("Sidebar")
+        self.expanded_width = expanded_width
+        self.collapsed_width = collapsed_width
+        self._is_collapsed = False
+        self._tracked_buttons: List[Tuple[QPushButton, str, str]] = []
+        self._hide_on_collapse: List[QWidget] = []
+
+        self.setMinimumWidth(expanded_width)
+        self.setMaximumWidth(expanded_width)
+        self.setProperty("collapsed", False)
+
+        self._anim_min = QPropertyAnimation(self, b"minimumWidth", self)
+        self._anim_max = QPropertyAnimation(self, b"maximumWidth", self)
+        for anim in (self._anim_min, self._anim_max):
+            anim.setDuration(160)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+
+    @property
+    def is_collapsed(self) -> bool:
+        return self._is_collapsed
+
+    def register_button(self, btn: QPushButton, icon_label: str, full_label: str) -> None:
+        """Register a sidebar button so it swaps cleanly between full text and centered icon."""
+        self._tracked_buttons.append((btn, icon_label, full_label))
+        if not btn.toolTip():
+            btn.setToolTip(full_label.strip())
+
+    def register_hide_on_collapse(self, *widgets: QWidget) -> None:
+        for w in widgets:
+            if w is not None and w not in self._hide_on_collapse:
+                self._hide_on_collapse.append(w)
+
+    def auto_register_widgets(self) -> None:
+        """Automatically classify sidebar buttons vs collapsible secondary widgets."""
+        nav_obj_names = {"NavBtn", "HomeSwitchBtn", "ThemeToggleBtn"}
+        tracked_set = {b for b, _, _ in self._tracked_buttons}
+        for w in self.findChildren(QWidget):
+            if w is self:
+                continue
+            if isinstance(w, QPushButton):
+                if w.objectName() in nav_obj_names:
+                    if w not in tracked_set:
+                        full_txt = w.text()
+                        icon_tok = full_txt.split(None, 1)[0] if full_txt.strip() else "•"
+                        self.register_button(w, icon_tok, full_txt)
+                        tracked_set.add(w)
+                else:
+                    self.register_hide_on_collapse(w)
+            elif isinstance(w, (QComboBox, QFrame)):
+                self.register_hide_on_collapse(w)
+            elif isinstance(w, QLabel):
+                pix = w.pixmap()
+                if pix is None or pix.isNull():
+                    self.register_hide_on_collapse(w)
+
+    def sync_theme_button(self, btn: QPushButton, is_light: bool) -> None:
+        """Keep a sidebar theme toggle button accurate whether rail is expanded or collapsed."""
+        full_txt = "🌙 Dark Mode" if is_light else "☀️ Light Mode"
+        icon_txt = "🌙" if is_light else "☀️"
+        btn._dynamic_full = full_txt  # type: ignore[attr-defined]
+        btn.setToolTip(full_txt)
+        for idx, (b, _ic, _fl) in enumerate(self._tracked_buttons):
+            if b is btn:
+                self._tracked_buttons[idx] = (b, icon_txt, full_txt)
+                break
+        btn.setText(icon_txt if self._is_collapsed else full_txt)
+
+    def set_collapsed(self, collapsed: bool, animate: bool = True) -> None:
+        collapsed = bool(collapsed)
+        if collapsed == self._is_collapsed:
+            return
+        self._is_collapsed = collapsed
+        self.setProperty("collapsed", collapsed)
+
+        for w in self._hide_on_collapse:
+            w.setVisible(not collapsed)
+
+        for btn, icon_txt, full_txt in self._tracked_buttons:
+            if collapsed:
+                btn.setText(icon_txt)
+            else:
+                # Re-sync theme toggle text cleanly if caller updated dynamic label
+                btn.setText(full_txt if btn.objectName() != "ThemeToggleBtn" or not hasattr(btn, "_dynamic_full") else btn._dynamic_full)
+
+        target_w = self.collapsed_width if collapsed else self.expanded_width
+        self._anim_min.stop()
+        self._anim_max.stop()
+        if animate:
+            start_w = self.width() or (self.expanded_width if collapsed else self.collapsed_width)
+            for anim in (self._anim_min, self._anim_max):
+                anim.setStartValue(start_w)
+                anim.setEndValue(target_w)
+                anim.start()
+        else:
+            self.setMinimumWidth(target_w)
+            self.setMaximumWidth(target_w)
+
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.collapsed_changed.emit(collapsed)
+
+    def toggle_collapsed(self, animate: bool = True) -> bool:
+        self.set_collapsed(not self._is_collapsed, animate=animate)
+        return self._is_collapsed
 
 class MetricGauge(QFrame):
     """Hardware or task telemetry metric gauge with progress bar."""

@@ -20,7 +20,7 @@ from PySide6.QtGui import QPixmap, QDesktopServices
 from core.hardware import HardwareManager
 from core.process_utils import find_ffmpeg_binary
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "3.0.0"
 DOCS_URL = "https://github.com/tom123451989/Hyper-Video-Win#readme"
 RELEASES_URL = "https://github.com/tom123451989/Hyper-Video-Win/releases"
 
@@ -120,7 +120,7 @@ class AboutDialog(QDialog):
         info_col = QVBoxLayout()
         info_col.setSpacing(3)
 
-        lbl_title = QLabel("Hyper Set Tools — Production Edition (v2.4.0)")
+        lbl_title = QLabel("Hyper Set Tools — Production Edition (v3.0.0)")
         lbl_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         info_col.addWidget(lbl_title)
 
@@ -129,8 +129,9 @@ class AboutDialog(QDialog):
         info_col.addWidget(lbl_dev)
 
         lbl_apps = QLabel(
-            f"Active Workspace: {self.active_app}  |  Includes: HyperVideo Win, MP4Auto, HyperBatch Renamer, Text Writer, Mantra Jaap & HyperSheets Grid"
+            f"Active Workspace: {self.active_app}  |  11-App Suite: HyperVideo Win, MP4Auto, Renamer, Text Writer, Mantra Jaap, HyperSheets, MC6 Counter, VL1 Grid, PDFViewer4, 500x Image Grid & 100x Audio Looper"
         )
+        lbl_apps.setWordWrap(True)
         lbl_apps.setObjectName("CardSub")
         info_col.addWidget(lbl_apps)
 
@@ -284,6 +285,33 @@ class AboutDialog(QDialog):
             <li><b>SQLite Workbook Library &amp; File I/O:</b> Create, open, duplicate, rename, and delete workbooks stored cleanly in <code>hyper_video.db</code>, or open/export Excel (<code>.xlsx</code>), <code>.csv</code>, <code>.tsv</code>, <code>.json</code>, <code>.html</code>, and PDF.</li>
           </ul>
 
+          <h3 style="color: #3aa0ff;">⚡ 7. Hyper Mantra Counter (MC6 Hyper-Scale Engine)</h3>
+          <ul>
+            <li><b>Hyper-Ops 1–10:</b> Standard Add, Multiply, Exponentiation (<code>^</code>), Tetration (<code>&uarr;&uarr;</code>) up to Decation (<code>&uarr;&uarr;&uarr;&uarr;&uarr;&uarr;&uarr;&uarr;</code>) with arbitrary-exponent scientific notation.</li>
+            <li><b>Turbo, Boost &amp; Right-Click Lock:</b> Toggle Turbo (<code>50K/tick</code> up to <code>Googol</code> &amp; <code>Googolplex</code>), hold Trigger/Repeat for up to <code>1 Crore&times;</code> Boost, right-click Repeat to swap Turbo &harr; Normal Auto-Repeat (`1s` to `0.0039ms`), search daily history, upload deity image, and switch Light/Dark/Sattvic mood — saved completely offline in SQLite.</li>
+          </ul>
+
+          <h3 style="color: #3aa0ff;">📺 8. MP4 Grid Player (VL1 — 1 to 10,000 Players)</h3>
+          <ul>
+            <li><b>Local Video + YouTube/Shorts/Direct URLs:</b> Browse any local video (MP4/MOV/MKV are transparently cached to open WebM via bundled FFmpeg) or paste YouTube/Shorts/Direct URLs with <code>t=</code>/<code>start=</code> timestamps.</li>
+            <li><b>Smart Viewport Pool:</b> Simultaneous live grid up to 48 players, and virtualized active pooling from 49 up to 10,000 tiles with Play All, Pause All, Repeat All, Mute All, and per-tile Remove.</li>
+          </ul>
+
+          <h3 style="color: #3aa0ff;">📄 9. PDF Thumbnail Viewer (PDFViewer4)</h3>
+          <ul>
+            <li><b>100% Offline Thumbnails:</b> Powered by <code>QtPdf</code> with eager first-5-page priority rendering + lazy viewport scroll queue, bounded LRU cache, 60px–280px size presets, and click-to-zoom High-Res Inspector.</li>
+          </ul>
+
+          <h3 style="color: #3aa0ff;">🖼️ 10. 500x Image Grid (500i)</h3>
+          <ul>
+            <li><b>High-Speed Tile Duplicator:</b> Draws 500 bordered 30&times;30px cover-cropped copies (configurable 1–2,000 copies &amp; pixel sizes) at 60 FPS using a single cached GPU pixmap.</li>
+          </ul>
+
+          <h3 style="color: #3aa0ff;">🎵 11. 100x Audio Looper (Loop100)</h3>
+          <ul>
+            <li><b>Batch Looping Audio Grid:</b> Loads MP3/WAV/OGG/M4A into 100 looping players with Master Volume, Loop toggle, Play/Pause All, and all 10 batch range controls (<code>Play/Pause 1-10</code> through <code>91-100</code>).</li>
+          </ul>
+
           <p style="margin-top: 10px;">
             👉 Click <b>"Open Complete Offline User Guide"</b> below for detailed formulas, screenshots workflow, and troubleshooting!
           </p>
@@ -306,9 +334,9 @@ class AboutDialog(QDialog):
           <h3 style="color: #3aa0ff; margin-top: 4px;">📦 Application Details</h3>
           <ul>
             <li><b>Suite Name:</b> Hyper Set Tools</li>
-            <li><b>Version:</b> 2.4.0 Production Edition</li>
+            <li><b>Version:</b> 3.0.0 Production Edition</li>
             <li><b>Developer:</b> Chotu TPP</li>
-            <li><b>Included Modules:</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap &amp; HyperSheets Grid</li>
+            <li><b>Included Modules (11 Apps):</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap, HyperSheets Grid, Hyper Mantra Counter (MC6), MP4 Grid Player (VL1), PDF Thumbnail Viewer, 500x Image Grid &amp; 100x Audio Looper</li>
             <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Fluent UI)</li>
           </ul>
 

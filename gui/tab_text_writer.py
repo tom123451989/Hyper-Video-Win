@@ -40,7 +40,7 @@ from core.text_writer_engine import (
     pick_random_color,
 )
 from gui.components import (
-    FluentCard, get_current_theme,
+    FluentCard, CollapsibleNavRail, SPACING, get_current_theme,
     create_theme_selector, sync_theme_selector,
 )
 from gui.theme import is_dark_theme
@@ -411,13 +411,16 @@ class TextWriterWorkspace(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # 1. Left Sidebar (consistent across Hyper Set Tools)
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(240)
+        # 1. Collapsible Left Navigation Rail
+        self.nav_rail = CollapsibleNavRail(
+            expanded_width=SPACING["rail_expanded"],
+            collapsed_width=SPACING["rail_collapsed"],
+            parent=self,
+        )
+        sidebar = self.nav_rail
         s_layout = QVBoxLayout(sidebar)
-        s_layout.setContentsMargins(8, 14, 8, 14)
-        s_layout.setSpacing(6)
+        s_layout.setContentsMargins(SPACING["sm"], SPACING["md"], SPACING["sm"], SPACING["md"])
+        s_layout.setSpacing(SPACING["xs"])
 
         self.btn_home = QPushButton("🏠  Switch App / Home")
         self.btn_home.setObjectName("HomeSwitchBtn")
@@ -542,6 +545,7 @@ class TextWriterWorkspace(QWidget):
         lbl_ver.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-top: 2px;")
         s_layout.addWidget(lbl_ver)
 
+        self.nav_rail.auto_register_widgets()
         root.addWidget(sidebar)
 
         # 2. Main Notebook Content Area
@@ -1648,7 +1652,10 @@ class TextWriterWorkspace(QWidget):
         if hasattr(self, "combo_theme"):
             sync_theme_selector(self.combo_theme, key)
         is_light_surface = not is_dark_theme(key)
-        self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light_surface else "☀️ Light Mode")
+        if hasattr(self, "nav_rail"):
+            self.nav_rail.sync_theme_button(self.btn_theme_toggle, is_light_surface)
+        else:
+            self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light_surface else "☀️ Light Mode")
         if hasattr(self, "lbl_buf_hdr"):
             accent = "#005A9E" if is_light_surface else "#3aa0ff"
             self.lbl_buf_hdr.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {accent}; letter-spacing: 0.5px;")

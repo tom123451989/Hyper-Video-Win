@@ -650,8 +650,9 @@ class JobDatabase:
                     for tbl in _DELETE_ORDER_TABLES:
                         conn.execute(f"DELETE FROM {tbl};")
 
-                # Preserve union of mantras + Sankalp targets/streaks & legacy Text Writer draft on merge
+                # Preserve union of mantras + Sankalp targets/streaks, mc6 hyper counts & legacy Text Writer draft on merge
                 merged_mantra_json: Optional[str] = None
+                merged_mc6_json: Optional[str] = None
                 merged_notes_json: Optional[str] = None
                 if mode == "merge":
                     cur_mj_row = conn.execute("SELECT value FROM app_settings WHERE key = 'mantra_jaap_state';").fetchone()
@@ -705,6 +706,18 @@ class JobDatabase:
                         except Exception:
                             merged_mantra_json = None
 
+                    inc_mc6_val = next(
+                        (r.get("value") for r in src_tables.get("app_settings", []) if isinstance(r, dict) and r.get("key") == "mc6_counter_state"),
+                        None,
+                    )
+                    cur_mc6_row = conn.execute("SELECT value FROM app_settings WHERE key = 'mc6_counter_state';").fetchone()
+                    if cur_mc6_row and cur_mc6_row["value"] and inc_mc6_val:
+                        try:
+                            from core.hyper_mantra_engine import merge_mc6_counter_states
+                            merged_mc6_json = merge_mc6_counter_states(cur_mc6_row["value"], inc_mc6_val)
+                        except Exception:
+                            merged_mc6_json = None
+
                     inc_settings = src_tables.get("app_settings", [])
                     has_inc_notes = any(r.get("key") == "textwriter_notes_json" for r in inc_settings if isinstance(r, dict))
                     inc_draft_val = next(
@@ -739,6 +752,9 @@ class JobDatabase:
                         if tbl == "app_settings" and row.get("key") == "mantra_jaap_state" and merged_mantra_json is not None:
                             row = dict(row)
                             row["value"] = merged_mantra_json
+                        elif tbl == "app_settings" and row.get("key") == "mc6_counter_state" and merged_mc6_json is not None:
+                            row = dict(row)
+                            row["value"] = merged_mc6_json
                         # Skip orphan rounds if parent job not imported/present
                         cols = [c for c in row.keys() if c in valid_cols]
                         if not cols:

@@ -117,6 +117,8 @@ from core.spreadsheet_engine import (
     unmerge_overlapping,
 )
 from gui.components import (
+    CollapsibleNavRail,
+    SPACING,
     create_theme_selector,
     get_current_theme,
     sync_theme_selector,
@@ -712,13 +714,16 @@ class SpreadsheetWorkspace(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # 1. Left Sidebar (unified Hyper Set Tools pattern)
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(232)
+        # 1. Collapsible Left Navigation Rail (unified Hyper Set Tools pattern)
+        self.nav_rail = CollapsibleNavRail(
+            expanded_width=SPACING["rail_expanded"],
+            collapsed_width=SPACING["rail_collapsed"],
+            parent=self,
+        )
+        sidebar = self.nav_rail
         s_layout = QVBoxLayout(sidebar)
-        s_layout.setContentsMargins(8, 12, 8, 12)
-        s_layout.setSpacing(6)
+        s_layout.setContentsMargins(SPACING["sm"], SPACING["md"], SPACING["sm"], SPACING["md"])
+        s_layout.setSpacing(SPACING["xs"])
 
         self.btn_home = QPushButton("🏠  Switch App / Home")
         self.btn_home.setObjectName("HomeSwitchBtn")
@@ -802,6 +807,7 @@ class SpreadsheetWorkspace(QWidget):
         s_layout.addWidget(self.lbl_sidebar_stats)
 
         self.btn_about = QPushButton("ℹ️ About & Docs")
+        self.btn_about.setObjectName("ThemeToggleBtn")
         self.btn_about.setCursor(Qt.PointingHandCursor)
         self.btn_about.clicked.connect(self.about_requested.emit)
         s_layout.addWidget(self.btn_about)
@@ -810,6 +816,7 @@ class SpreadsheetWorkspace(QWidget):
         s_layout.addWidget(self.combo_theme)
 
         self.btn_theme_toggle = QPushButton("🌙 Dark Mode")
+        self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
         self.btn_theme_toggle.setCursor(Qt.PointingHandCursor)
         self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
         s_layout.addWidget(self.btn_theme_toggle)
@@ -819,6 +826,7 @@ class SpreadsheetWorkspace(QWidget):
         lbl_ver.setAlignment(Qt.AlignCenter)
         s_layout.addWidget(lbl_ver)
 
+        self.nav_rail.auto_register_widgets()
         root.addWidget(sidebar)
 
         # 2. Main Spreadsheet Workspace
@@ -2705,11 +2713,15 @@ class SpreadsheetWorkspace(QWidget):
 
         if hasattr(self, "combo_theme"):
             sync_theme_selector(self.combo_theme, key)
-        if not dark:
+        if hasattr(self, "nav_rail"):
+            self.nav_rail.sync_theme_button(self.btn_theme_toggle, not dark)
+        elif not dark:
             self.btn_theme_toggle.setText("🌙 Dark Mode")
-            accent = "#005A9E"
         else:
             self.btn_theme_toggle.setText("☀️ Light Mode")
+        if not dark:
+            accent = "#005A9E"
+        else:
             accent = "#60CDFF"
 
         if hasattr(self, "lbl_sidebar_stats"):

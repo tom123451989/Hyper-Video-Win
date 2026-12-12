@@ -20,7 +20,7 @@ from PySide6.QtGui import QPixmap, QColor
 from core.database import JobDatabase
 from core.renamer_engine import RenamerEngine, RenamePreviewRow
 from gui.components import (
-    FluentCard, BannerAlert, get_current_theme,
+    FluentCard, BannerAlert, CollapsibleNavRail, SPACING, get_current_theme,
     create_theme_selector, sync_theme_selector,
 )
 from gui.theme import is_dark_theme
@@ -56,13 +56,16 @@ class RenamerWorkspace(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # 1. Left Sidebar (consistent across Hyper Set Tools)
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(240)
+        # 1. Collapsible Left Navigation Rail
+        self.nav_rail = CollapsibleNavRail(
+            expanded_width=SPACING["rail_expanded"],
+            collapsed_width=SPACING["rail_collapsed"],
+            parent=self,
+        )
+        sidebar = self.nav_rail
         s_layout = QVBoxLayout(sidebar)
-        s_layout.setContentsMargins(8, 14, 8, 14)
-        s_layout.setSpacing(4)
+        s_layout.setContentsMargins(SPACING["sm"], SPACING["md"], SPACING["sm"], SPACING["md"])
+        s_layout.setSpacing(SPACING["xs"])
 
         self.btn_home = QPushButton("🏠  Switch App / Home")
         self.btn_home.setObjectName("HomeSwitchBtn")
@@ -129,6 +132,7 @@ class RenamerWorkspace(QWidget):
         lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px; padding-top: 6px;")
         s_layout.addWidget(lbl_version)
 
+        self.nav_rail.auto_register_widgets()
         root.addWidget(sidebar)
 
         # 2. Main Content Container
@@ -383,10 +387,11 @@ class RenamerWorkspace(QWidget):
         key = (theme_name or "dark").lower()
         if hasattr(self, "combo_theme"):
             sync_theme_selector(self.combo_theme, key)
-        if key in ("light", "neumorphism"):
-            self.btn_theme_toggle.setText("🌙 Dark Mode")
+        is_light = key in ("light", "neumorphism")
+        if hasattr(self, "nav_rail"):
+            self.nav_rail.sync_theme_button(self.btn_theme_toggle, is_light)
         else:
-            self.btn_theme_toggle.setText("☀️ Light Mode")
+            self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light else "☀️ Light Mode")
         self.refresh_preview()
 
     def _load_saved_settings(self) -> None:

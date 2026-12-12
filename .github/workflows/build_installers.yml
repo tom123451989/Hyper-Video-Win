@@ -25,12 +25,16 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y ffmpeg dpkg-dev binutils libxcb-cursor0 libxcb-xinerama0 \
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
-            libxcb-render-util0 libxcb-shape0 libxkbcommon-x11-0 libegl1 libgl1 libdbus-1-3
+            libxcb-render-util0 libxcb-shape0 libxkbcommon-x11-0 libegl1 libgl1 libdbus-1-3 \
+            libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libdrm2 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libgbm1
           sudo apt-get install -y libcups2t64 || sudo apt-get install -y libcups2 || true
+          sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
 
       - name: Install dependencies & run automated test suite
         env:
           QT_QPA_PLATFORM: offscreen
+          QTWEBENGINE_CHROMIUM_FLAGS: "--no-sandbox"
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
@@ -96,16 +100,36 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install FFmpeg
-        run: choco install ffmpeg -y
+      - name: Install FFmpeg & Inno Setup
+        run: |
+          choco install ffmpeg innosetup -y
 
       - name: Install dependencies & run automated test suite
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt pyinstaller
           python -m pytest tests/ -v
+
+      - name: Build Windows --onedir App, Custom Installer & Portable Archive
+        shell: pwsh
+        run: |
+          $ff = Get-ChildItem "C:\ProgramData\chocolatey\lib" -Recurse -Filter "ffmpeg.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $ff) { $ff = (Get-Command ffmpeg.exe).Source }
+          $fp = Join-Path (Split-Path $ff) "ffprobe.exe"
+          New-Item -ItemType Directory -Force -Path vendor\ffmpeg | Out-Null
+          Copy-Item $ff vendor\ffmpeg\ffmpeg.exe -Force
+          Copy-Item $fp vendor\ffmpeg\ffprobe.exe -Force
+          python build_release.py
+
+      - name: Upload Windows Installer & Portable Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperSetTools-Windows-Installers
+          path: |
+            release/HyperSetTools_Setup.exe
+            release/HyperSetTools_Win64_Portable.zip
 
   publish-release:
     needs: [build-ubuntu, build-macos, test-windows]
@@ -114,10 +138,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout repository (with Windows installer via Git LFS)
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          lfs: true
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -131,8 +153,8 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: false
           files: |
-            HyperSetTools_Setup.exe
-            HyperVideoWin.exe
+            release_assets/**/*.exe
+            release_assets/**/*.zip
             release_assets/**/*.deb
             release_assets/**/*.tar.gz
             release_assets/**/*.dmg

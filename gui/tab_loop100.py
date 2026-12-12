@@ -1,0 +1,364 @@
+"""100x Audio Looper Workspace View (loop100 desktop port).
+
+Displays 100 (configurable 1..200) looping audio players inside HostedWebViewport
+powered by LocalMediaServer + cached Ogg transcoding for non-native formats, with
+Master Play/Pause/Loop/Volume and all 10x Batch Range Play/Pause (1-10..91-100).
+Restored sessions load ready & paused until activated/played and pause automatically
+when switching away from this workspace.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Optional
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.database import JobDatabase
+from core.local_media_server import (
+    LocalMediaServer,
+    ensure_webengine_playable_file,
+    get_cached_transcode_path,
+    needs_webengine_transcode,
+)
+from core.loop100_engine import (
+    BATCH_RANGES,
+    DEFAULT_AUDIO_COUNT,
+    MAX_AUDIO_COUNT,
+    Loop100Engine,
+    build_loop100_html,
+)
+from gui.components import FluentCard, WorkerTaskRunner, sync_theme_selector
+from gui.theme import is_dark_theme
+from gui.web_host import HostedWebViewport, build_workspace_nav_rail
+
+SETTINGS_KEY = "loop100_state"
+
+
+class Loop100Workspace(QWidget):
+    """App #11: 100x Audio Looper (loop100)."""
+
+    switch_app_requested = Signal(str)
+    theme_toggle_requested = Signal()
+    theme_selected = Signal(str)
+    about_requested = Signal()
+    global_db_requested = Signal()
+
+    def __init__(
+        self,
+        db: JobDatabase,
+        media_server: LocalMediaServer,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.db = db
+        self.media_server = media_server
+        self.engine = Loop100Engine()
+        self._dark = True
+        self._activated = False
+        self._dirty_audio = False
+        self._transcoding = False
+        self._runner: Optional[WorkerTaskRunner] = None
+
+        self._build_ui()
+        self.reload_from_db()
+
+    def _build_ui(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self.nav_rail, self._rail_refs = build_workspace_nav_rail(
+            parent=self,
+            title="100x Audio Loop",
+            subtitle="Batch Audio Multiplier",
+            active_pill_label="🎵  100x Audio Looper",
+            on_home=lambda: self.switch_app_requested.emit("welcome"),
+            on_about=self.about_requested.emit,
+            on_theme_selected=self.theme_selected.emit,
+            on_theme_toggle=self.theme_toggle_requested.emit,
+            extra_sidebar_note="Play/Pause All + 10 Batch Ranges",
+        )
+        root.addWidget(self.nav_rail)
+
+        main = QWidget()
+        lay = QVBoxLayout(main)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        hdr_eye = QLabel("LOOP100 SYNCHRONIZED AUDIO PLAYERS  •  SQLITE PERSISTENT")
+        hdr_eye.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 1.4px; color: #60CDFF;")
+        hdr_title = QLabel("100x Audio Looper")
+        hdr_title.setStyleSheet("font-size: 24px; font-weight: 800;")
+        lay.addWidget(hdr_eye)
+        lay.addWidget(hdr_title)
+
+        # Master Control Card
+        ctrl = FluentCard()
+        cl = ctrl._layout
+
+        r1 = QHBoxLayout()
+        btn_open = QPushButton("Browse Audio (.mp3 / .wav / .ogg / .m4a)...")
+        btn_open.setObjectName("PrimaryBtn")
+        btn_open.clicked.connect(self._on_browse_audio)
+        r1.addWidget(btn_open)
+
+        r1.addWidget(QLabel("Recent:"))
+        self.combo_recent = QComboBox()
+        self.combo_recent.setMinimumWidth(180)
+        self.combo_recent.currentIndexChanged.connect(self._on_pick_recent)
+        r1.addWidget(self.combo_recent, 1)
+
+        r1.addWidget(QLabel("Players:"))
+        self.spin_count = QSpinBox()
+        self.spin_count.setRange(1, MAX_AUDIO_COUNT)
+        self.spin_count.setValue(DEFAULT_AUDIO_COUNT)
+        self.spin_count.valueChanged.connect(self._on_count_changed)
+        r1.addWidget(self.spin_count)
+        cl.addLayout(r1)
+
+        r2 = QHBoxLayout()
+        r2.addWidget(QLabel("Master Volume:"))
+        self.slider_vol = QSlider(Qt.Horizontal)
+        self.slider_vol.setRange(0, 100)
+        self.slider_vol.setValue(100)
+        self.slider_vol.setMaximumWidth(150)
+        self.slider_vol.valueChanged.connect(self._on_volume_changed)
+        r2.addWidget(self.slider_vol)
+        self.lbl_vol = QLabel("100%")
+        r2.addWidget(self.lbl_vol)
+
+        r2.addStretch()
+
+        self.btn_loop = QPushButton("🔁 Loop: ON")
+        self.btn_loop.setCheckable(True)
+        self.btn_loop.setChecked(True)
+        self.btn_loop.toggled.connect(self._on_loop_toggled)
+        r2.addWidget(self.btn_loop)
+
+        btn_play_all = QPushButton("▶ Play All")
+        btn_play_all.setObjectName("PrimaryBtn")
+        btn_play_all.clicked.connect(lambda: self.viewport.run_js("window.loop100PlayAll && window.loop100PlayAll();"))
+        r2.addWidget(btn_play_all)
+
+        btn_pause_all = QPushButton("⏸ Pause All")
+        btn_pause_all.clicked.connect(lambda: self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();"))
+        r2.addWidget(btn_pause_all)
+        cl.addLayout(r2)
+
+        # 10 Batch-of-10 Range Buttons (Play X-Y / Pause X-Y)
+        batch_grid = QGridLayout()
+        batch_grid.setSpacing(6)
+        for idx, (s, e) in enumerate(BATCH_RANGES):
+            col = idx % 5
+            base_row = (idx // 5) * 2
+            b_play = QPushButton(f"▶ Play {s + 1}-{e}")
+            b_play.setStyleSheet("font-size: 11px; padding: 4px 6px;")
+            b_play.clicked.connect(
+                lambda _=False, a=s, b=e: self.viewport.run_js(
+                    f"window.loop100PlayRange && window.loop100PlayRange({a}, {b});"
+                )
+            )
+            b_pause = QPushButton(f"⏸ Pause {s + 1}-{e}")
+            b_pause.setStyleSheet("font-size: 11px; padding: 4px 6px;")
+            b_pause.clicked.connect(
+                lambda _=False, a=s, b=e: self.viewport.run_js(
+                    f"window.loop100PauseRange && window.loop100PauseRange({a}, {b});"
+                )
+            )
+            batch_grid.addWidget(b_play, base_row, col)
+            batch_grid.addWidget(b_pause, base_row + 1, col)
+        cl.addLayout(batch_grid)
+
+        status_row = QHBoxLayout()
+        self.lbl_status = QLabel("Browse an MP3/Audio file to populate 100 looping players.")
+        self.lbl_status.setStyleSheet("font-size: 12px; color: #94a3b8;")
+        status_row.addWidget(self.lbl_status, 1)
+        self.btn_reload_audio = QPushButton("Reload & Cache Audio")
+        self.btn_reload_audio.setVisible(False)
+        self.btn_reload_audio.clicked.connect(lambda: self._load_audio(allow_transcode=True, autoplay=True))
+        status_row.addWidget(self.btn_reload_audio)
+        cl.addLayout(status_row)
+
+        lay.addWidget(ctrl)
+
+        grid_card = FluentCard()
+        gl = grid_card._layout
+        gl.setContentsMargins(6, 6, 6, 6)
+        self.viewport = HostedWebViewport("100x Audio Looper Ready (Select audio file to load)")
+        self.viewport.setMinimumHeight(360)
+        gl.addWidget(self.viewport)
+        lay.addWidget(grid_card, 1)
+
+        root.addWidget(main, 1)
+
+    def toggle_nav_rail(self) -> None:
+        self.nav_rail.toggle()
+
+    def set_theme(self, theme_name: str) -> None:
+        self._dark = is_dark_theme(theme_name)
+        sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
+        btn_t = self._rail_refs.get("btn_theme_toggle")
+        if isinstance(btn_t, QPushButton):
+            btn_t.setText("🌙 Dark Mode" if theme_name == "light" else "☀️ Light Mode")
+        if self._activated and self.engine.last_audio_path:
+            self._load_audio(allow_transcode=False, autoplay=False)
+
+    def flush_to_db(self) -> None:
+        self.db.set_setting(SETTINGS_KEY, json.dumps(self.engine.to_dict(), ensure_ascii=False))
+
+    def reload_from_db(self) -> None:
+        raw = self.db.get_setting(SETTINGS_KEY)
+        if isinstance(raw, dict):
+            self.engine.load_dict(raw)
+        elif isinstance(raw, str) and raw.strip():
+            try:
+                self.engine.load_dict(json.loads(raw))
+            except Exception:
+                pass
+        self.spin_count.blockSignals(True)
+        self.spin_count.setValue(self.engine.player_count)
+        self.spin_count.blockSignals(False)
+        self.slider_vol.blockSignals(True)
+        self.slider_vol.setValue(self.engine.volume_pct)
+        self.slider_vol.blockSignals(False)
+        self.lbl_vol.setText(f"{self.engine.volume_pct}%")
+        self.btn_loop.blockSignals(True)
+        self.btn_loop.setChecked(self.engine.loop_enabled)
+        self.btn_loop.setText("🔁 Loop: ON" if self.engine.loop_enabled else "🔁 Loop: OFF")
+        self.btn_loop.blockSignals(False)
+        self._refresh_recent()
+        self._dirty_audio = bool(self.engine.last_audio_path)
+        self.btn_reload_audio.setVisible(False)
+        if self.engine.last_audio_path:
+            self.lbl_status.setText(
+                f"Restored audio: {os.path.basename(self.engine.last_audio_path)} ({self.engine.player_count} players, paused)."
+            )
+            if self._activated:
+                self._load_audio(allow_transcode=False, autoplay=False)
+        else:
+            self.viewport.clear_blank("Browse an audio file above to spawn 100 looping players.")
+
+    def on_workspace_activated(self) -> None:
+        self._activated = True
+        if self._dirty_audio and self.engine.last_audio_path:
+            self._dirty_audio = False
+            self._load_audio(allow_transcode=False, autoplay=False)
+
+    def on_workspace_deactivated(self) -> None:
+        self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();")
+        self.flush_to_db()
+
+    def _refresh_recent(self) -> None:
+        self.combo_recent.blockSignals(True)
+        self.combo_recent.clear()
+        self.combo_recent.addItem("-- Recent Audio --", "")
+        for p in self.engine.recent_audio_files:
+            self.combo_recent.addItem(os.path.basename(p), p)
+        self.combo_recent.blockSignals(False)
+
+    def _on_browse_audio(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Audio File", "", "Audio (*.mp3 *.wav *.ogg *.opus *.m4a *.aac *.flac);;All Files (*)"
+        )
+        if path:
+            self.engine.record_audio_path(path)
+            self._refresh_recent()
+            self.flush_to_db()
+            self._load_audio(allow_transcode=True, autoplay=True)
+
+    def _on_pick_recent(self) -> None:
+        p = str(self.combo_recent.currentData() or "")
+        if p:
+            self.engine.record_audio_path(p)
+            self.flush_to_db()
+            self._load_audio(allow_transcode=True, autoplay=False)
+
+    def _on_count_changed(self, n: int) -> None:
+        self.engine.player_count = int(n)
+        self.flush_to_db()
+        if self._activated and self.engine.last_audio_path:
+            self._load_audio(allow_transcode=False, autoplay=False)
+
+    def _on_volume_changed(self, val: int) -> None:
+        self.engine.volume_pct = int(val)
+        self.lbl_vol.setText(f"{val}%")
+        self.viewport.run_js(f"window.loop100SetVolume && window.loop100SetVolume({int(val)});")
+        self.flush_to_db()
+
+    def _on_loop_toggled(self, on: bool) -> None:
+        self.engine.loop_enabled = bool(on)
+        self.btn_loop.setText("🔁 Loop: ON" if on else "🔁 Loop: OFF")
+        self.viewport.run_js(f"window.loop100SetLoop && window.loop100SetLoop({str(bool(on)).lower()});")
+        self.flush_to_db()
+
+    def _load_audio(self, allow_transcode: bool, autoplay: bool) -> None:
+        self.btn_reload_audio.setVisible(False)
+        src = self.engine.last_audio_path
+        if not src or not os.path.isfile(src):
+            self.lbl_status.setText(f"Audio file not found: {src}")
+            self.viewport.clear_blank(f"File not found on disk: {src}")
+            return
+
+        if needs_webengine_transcode(src, "audio") and not allow_transcode:
+            cached = get_cached_transcode_path(src, "audio")
+            if os.path.isfile(cached) and os.path.getsize(cached) > 256:
+                self._render_audio(cached, src, autoplay=autoplay)
+                return
+            self.lbl_status.setText(f"Click 'Reload & Cache Audio' to prepare {os.path.basename(src)}.")
+            self.btn_reload_audio.setVisible(True)
+            self.viewport.clear_blank("Click 'Reload & Cache Audio' to prepare audio cache.")
+            return
+
+        if not needs_webengine_transcode(src, "audio"):
+            self._render_audio(src, src, autoplay=autoplay)
+            return
+
+        if self._transcoding:
+            return
+        self._transcoding = True
+        self.lbl_status.setText(f"Preparing Ogg/WebEngine cache for {os.path.basename(src)}...")
+        runner = WorkerTaskRunner(lambda: ensure_webengine_playable_file(src, "audio"))
+        self._runner = runner
+        runner.finished_result.connect(lambda res, orig=src, ap=autoplay: self._on_audio_ready(res, orig, ap))
+        runner.failed.connect(lambda _e, orig=src, ap=autoplay: self._on_audio_fallback(orig, ap))
+        runner.start()
+
+    def _on_audio_ready(self, res, orig: str, autoplay: bool) -> None:
+        self._transcoding = False
+        playable, _ = res
+        self._render_audio(playable, orig, autoplay=autoplay)
+
+    def _on_audio_fallback(self, orig: str, autoplay: bool) -> None:
+        self._transcoding = False
+        self._render_audio(orig, orig, autoplay=autoplay)
+
+    def _render_audio(self, playable_path: str, orig_path: str, autoplay: bool) -> None:
+        media_url = self.media_server.register_media(playable_path)
+        html_doc = build_loop100_html(
+            media_url=media_url,
+            player_count=self.engine.player_count,
+            loop_enabled=self.engine.loop_enabled,
+            volume_pct=self.engine.volume_pct,
+            autoplay_on_load=autoplay,
+            dark_mode=self._dark,
+        )
+        page_url = self.media_server.register_html("loop100.html", html_doc)
+        self.viewport.load_url(page_url)
+        state_txt = "Playing" if autoplay else "Ready & Paused (click Play All)"
+        self.lbl_status.setText(
+            f"Loaded {os.path.basename(orig_path)} • {self.engine.player_count} players • {state_txt}"
+        )

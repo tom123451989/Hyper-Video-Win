@@ -1,8 +1,8 @@
-# Hyper Set Tools v2.4.0
+# Hyper Set Tools v3.0.0
 
-**Cross-Platform Media, File, Markdown, Spiritual & Spreadsheet Suite** — by **Chotu TPP**
+**Cross-Platform 11-App Media, Mantra, File, Markdown, Document, Grid & Spreadsheet Suite** — by **Chotu TPP**
 
-Available natively for **Windows 11/10**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** with hardware-accelerated FFmpeg encoding, 4 studio GUI themes (**Dark Fluent**, **Light Fluent**, **Liquid Glass**, and **Neumorphism Soft-UI**), bundled source code, offline HTML documentation, Global Database backup/restore, and persistent user data across upgrades and uninstalls.
+Available natively for **Windows 11/10**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** with hardware-accelerated FFmpeg encoding, 4 studio GUI themes (**Dark Fluent**, **Light Fluent**, **Liquid Glass**, and **Neumorphism Soft-UI**), Cloud Backup & Retrieve (Google Drive, Dropbox, OneDrive, iCloud, WebDAV), bundled source code, offline HTML documentation, Global Database backup/restore, and persistent user data across upgrades and uninstalls.
 
 ---
 
@@ -12,15 +12,15 @@ Download the latest installers for your operating system from the **[GitHub Rele
 
 | Operating System | Recommended Installer | Alternative / Portable | What's Included |
 | :--- | :--- | :--- | :--- |
-| **Windows (10/11)** | `HyperSetTools_Setup.exe` | `HyperVideoWin.exe` | Offline all-in-one installer (Python 3.13, PySide6, Qt6, FFmpeg, FFprobe, shortcuts, docs & source) |
-| **Ubuntu / Debian / Linux** | `HyperSetTools_2.4.0_linux_amd64.deb` | `HyperSetTools_2.4.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB libs, FFmpeg integration, docs & source |
-| **macOS (Apple Silicon & Intel)** | `HyperSetTools_2.4.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+| **Windows (10/11)** | `HyperSetTools_Setup.exe` | `HyperSetTools_Win64_Portable.zip` | Frameless Windows 11 custom GUI installer + Inno Setup backend (`--onedir` app, Qt6/WebEngine/Pdf, FFmpeg, FFprobe, AppUserModelID shortcuts, docs & source) |
+| **Ubuntu / Debian / Linux** | `HyperSetTools_3.0.0_linux_amd64.deb` | `HyperSetTools_3.0.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB & WebEngine libs, FFmpeg integration, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_3.0.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
 
 ---
 
-## 🚀 Suite Applications
+## 🚀 Suite Applications (11 Workspaces)
 
-All six applications open from a unified **Welcome Screen** featuring quick switching (**Switch App / Home**), **Theme Selector & Dark/Light Mode** toggle, **Global DB ▾** backup/restore menu, **About & Docs**, and a built-in **Source Code** developer portal:
+All eleven applications open from a unified **Welcome Screen** featuring quick switching (**Switch App / Home**), `Ctrl+K` Command Palette, **Theme Selector & Dark/Light Mode** toggle, **Global DB ▾** backup/restore menu, **☁️ Cloud Backup**, **About & Docs**, and a built-in **Source Code** developer portal:
 
 1. **⚡ HyperVideo Win (Multi-Round Speed & Concat)**
    - High-speed recursive video speedup (`0.001x` to `1,000,000,000,000x`), stream-copy joining (`-c copy`), and uncapped repeat rounds using scientific notation math.
@@ -51,13 +51,29 @@ All six applications open from a unified **Welcome Screen** featuring quick swit
    - Multi-sheet spreadsheet workspace backed by SQLite WAL workbook storage (`spreadsheets` table) with live multi-cell selection preservation, Formula Bar, Find & Replace, Sort, and Filter.
    - Supports formulas (`SUM`, `AVERAGE`, `COUNT`, `MIN`, `MAX`, `IF`, `$`-anchored references), fills, font styles, borders, cell merging, Copy/Cut/Paste, Undo/Redo, and `.xlsx` / `.csv` / `.tsv` / `.json` / `.html` / PDF export.
 
+7. **⚡ Hyper Mantra Counter (MC6 Hyper-Scale Engine)**
+   - Arbitrary-exponent scientific notation counter supporting **Hyper-Operations 1–10** (Add, Multiply, Exponentiation, Tetration `↑↑` through Decation `↑↑↑↑↑↑↑↑`).
+   - **Turbo (`50K/tick` to `Googol` / `Googolplex`) & Hold Boost (`1×`–`1 Crore×`):** Right-click the `Repeat` button to lock/switch Turbo ↔ Normal Auto-Repeat (`17` wall-clock intervals with restart catch-up), bind a custom keyboard key, upload deity picture, toggle Light/Dark/Sattvic mood, and query daily history offline in SQLite.
+
+8. **📺 MP4 Grid Player (VL1 — 1 to 10,000 Players)**
+   - Play local video files (MP4/MOV/MKV transparently cached to open WebM via bundled FFmpeg) or YouTube / Shorts / Embed / Live / Direct URLs with `t=`/`start=` timestamp support across **1 to 10,000** virtualized grid tiles (`48`-tile active viewport pool above 48 players), with Play All, Pause All, Repeat All, Mute All, and per-tile Remove.
+
+9. **📄 PDF Thumbnail Viewer (PDFViewer4)**
+   - 100% offline PDF thumbnail grid powered by `PySide6.QtPdf.QPdfDocument` with eager first-5-page priority rendering + lazy viewport scroll queue, bounded LRU cache, size presets (`60px`–`280px`), and click-to-zoom High-Res Inspector.
+
+10. **🖼️ 500x Image Grid (500i)**
+    - Instant 60 FPS GPU-cached canvas rendering **500** (up to `2,000`) bordered cover-cropped copies of any uploaded image with responsive column reflow and SQLite history.
+
+11. **🎵 100x Audio Looper (Loop100)**
+    - Loads `.mp3`/`.wav`/`.ogg`/`.m4a`/`.aac`/`.flac` into **100** synchronized looping audio players with Master Volume slider, Loop toggle, Play All, Pause All, and 10 batch-of-10 range controls (`Play/Pause 1-10` through `91-100`).
+
 ---
 
 ## 🛠️ Installation & Setup Guides
 
 ### Windows 10 / 11
-- **Setup Installer (Recommended):** Run `HyperSetTools_Setup.exe` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases). Includes all dependencies offline, optional Desktop/Start Menu/Taskbar shortcuts, bundled source (`{app}\source`), and a wizard option to retain or reset existing user data across all 6 apps.
-- **Portable Executable:** Run `HyperVideoWin.exe` directly with zero setup.
+- **Setup Installer (Recommended):** Run `release/HyperSetTools_Setup.exe` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases). Features a custom Windows 11 frameless PySide6 installer UI over Inno Setup (`--onedir` packaging, Desktop/Start Menu shortcuts with `AppUserModelID`, Windows Installed Apps uninstaller, bundled FFmpeg/source/docs, and data retention across upgrades).
+- **Portable Bundle:** Extract and run `HyperVideoWin.exe` from `HyperSetTools_Win64_Portable.zip`.
 - **From Source:**
   ```powershell
   setup_environment.bat
@@ -67,7 +83,7 @@ All six applications open from a unified **Welcome Screen** featuring quick swit
 ### Ubuntu / Debian / Linux
 - **Option A — Native `.deb` Package (Ubuntu / Debian):**
   ```bash
-  sudo apt install ./HyperSetTools_2.4.0_linux_amd64.deb
+  sudo apt install ./HyperSetTools_3.0.0_linux_amd64.deb
   hypersettools
   ```
 - **Option B — One-Command Universal Linux Installer** *(Ubuntu, Debian, Mint, Pop!\_OS, Fedora, Arch, openSUSE)*:
@@ -87,7 +103,7 @@ All six applications open from a unified **Welcome Screen** featuring quick swit
 
 ### macOS (Apple Silicon & Intel)
 - **Option A — `.dmg` Installer:**
-  Open `HyperSetTools_2.4.0_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
+  Open `HyperSetTools_3.0.0_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
   *(If macOS Gatekeeper prompts on first launch of an unsigned open-source app: Right-click **Hyper Set Tools.app** → **Open**.)*
 - **Option B — Double-Click / Terminal Installer (auto-installs Homebrew, Python 3 & FFmpeg):**
   Double-click `install_macos.command` in Finder, or run:
@@ -114,8 +130,9 @@ All 6 applications store settings, job history, MP4Auto folder/retention rules, 
 
 ### 🗄️ Global Database Export & Import
 Use **🗄️ Global DB ▾** on the Welcome Screen (or the **Global Database** controls in **Settings**) at any time to:
-- **Export Global Backup (`.db` or `.json`):** Creates a WAL-safe hot SQLite snapshot or portable JSON archive across all 6 apps.
-- **Import Global Backup (`.db` or `.json`):** Validates backup integrity, automatically saves a timestamped `.pre_import_*` safety snapshot of your current database, lets you choose **Replace** or **Merge** mode, and reloads all 6 workspaces live without restarting.
+- **Export Global Backup (`.db` or `.json`):** Creates a WAL-safe hot SQLite snapshot or portable JSON archive across all 11 apps.
+- **Import Global Backup (`.db` or `.json`):** Validates backup integrity, automatically saves a timestamped `.pre_import_*` safety snapshot of your current database, lets you choose **Replace** or **Merge** mode (preserving Mantra Jaap & MC6 daily history), and reloads all 11 workspaces live without restarting.
+- **Cloud Backup & Retrieve:** Sync encrypted/authenticated `.db` snapshots with Google Drive, Dropbox, OneDrive, iCloud, or WebDAV right from the Welcome Screen.
 
 ---
 
@@ -125,12 +142,12 @@ Use **🗄️ Global DB ▾** on the Welcome Screen (or the **Global Database** 
 # Hardware & FFmpeg probe check
 python main.py --test-hardware
 
-# Run automated test suite (71 tests)
+# Run automated test suite (76 tests)
 python -m pytest tests/ -v
 ```
 
 ### Build Native Packages Locally
-- **Windows:** `python -m PyInstaller HyperVideoWin.spec --noconfirm` and compile `installer.iss` with Inno Setup 7.
+- **Windows:** `python build_release.py` (builds `--onedir` app, Inno silent payload, frameless Setup bootstrapper into `release/HyperSetTools_Setup.exe`, and portable zip).
 - **Ubuntu / Debian (`.deb` + `.tar.gz`):** `bash linux/build_deb.sh`
 - **macOS (`.app` + `.dmg`):** `bash macos/build_macos.sh`
 
@@ -160,19 +177,26 @@ Hyper-Video-Win/
 │   ├── renamer_engine.py        # Atomic batch renamer + swap-safe two-phase undo
 │   ├── text_writer_engine.py    # Rolling 2–100 page Markdown buffer + async purge archive
 │   ├── mantra_jaap_engine.py    # Mantra Jaap sessions, 108-bead mala engine & Android JSON backup
-│   └── spreadsheet_engine.py    # Formula AST evaluator, SQLite workbook engine & .xlsx/CSV/TSV I/O
+│   ├── spreadsheet_engine.py    # Formula AST evaluator, SQLite workbook engine & .xlsx/CSV/TSV I/O
+│   ├── hyper_mantra_engine.py   # MC6 BigNum, Knuth hyper-ops 1–10, Turbo/Boost & auto-repeat engine
+│   ├── local_media_server.py    # Loopback HTTP Range media server & cached FFmpeg WebM/Ogg prep
+│   ├── vl1_engine.py            # VL1 URL/timestamp parser & virtualized 1..10,000 grid generator
+│   ├── pdf_thumbs_engine.py     # Offline QtPdf eager-5/lazy viewport planner & LRU cache
+│   ├── image_grid_engine.py     # 500i geometry & cover-crop helpers
+│   ├── loop100_engine.py        # 100x audio looper & 10-batch range HTML/state engine
+│   └── cloud_backup.py          # Google Drive, Dropbox, OneDrive & WebDAV backup providers
 ├── gui/
-│   ├── main_window.py           # Welcome switcher, Global DB handlers & 6-app host window
-│   ├── welcome_screen.py        # 6-app 3x2 launcher cards, Global DB menu, About/Docs & Source portal
-│   ├── about_dialog.py          # App details, quick guide & HTML docs links
-│   ├── theme.py                 # 4 themes: Dark Fluent, Light Fluent, Liquid Glass & Neumorphism
-│   ├── components.py            # FluentCard, MetricGauge, StatusBadge, BannerAlert
-│   ├── tab_queue.py / tab_active.py / tab_hardware.py / tab_history.py / tab_settings.py
-│   ├── tab_mp4auto.py           # MP4Auto Processor workspace UI
-│   ├── tab_renamer.py           # HyperBatch Renamer workspace UI
-│   ├── tab_text_writer.py       # Text Writer notebook + Custom Hold-Paste Key UI
-│   ├── tab_mantra_jaap.py       # Mantra Jaap counter + Custom Shortcut Key UI
-│   └── tab_spreadsheet.py       # HyperSheets Grid desktop spreadsheet UI
+│   ├── main_window.py           # Welcome switcher, Global DB handlers & 11-app host window
+│   ├── welcome_screen.py        # 11-app launcher cards, Global DB, Cloud Backup & Source portal
+│   ├── web_host.py              # Guarded QtWebEngine viewport & shared NavRail builder
+│   ├── tab_hyper_mantra.py      # MC6 Hyper Mantra Counter & Daily Analytics UI
+│   ├── tab_vl1_grid.py          # VL1 MP4 Grid Player (1–10K) UI
+│   ├── tab_pdf_viewer.py        # PDF Thumbnail Viewer + High-Res Inspector UI
+│   ├── tab_image_grid.py        # 500x Image Grid GPU QPainter canvas UI
+│   ├── tab_loop100.py           # 100x Audio Looper UI
+│   └── ...                      # Existing 6 app tabs, dialogs, Fluent components & 4 themes
+├── installer_app/               # Windows 11 frameless PySide6 Setup bootstrapper & .spec
+├── build_release.py             # One-click Windows --onedir + Custom Setup release builder
 ├── linux/                       # .deb/.tar.gz packager & Linux dev setup
 ├── macos/                       # .app/.dmg packager & macOS dev setup
 ├── docs/USER_GUIDE.html         # Complete offline HTML documentation

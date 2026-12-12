@@ -151,7 +151,7 @@ def test_theme_switching(qapp):
     assert win.current_theme == "dark"
     assert win.db.get_setting("theme") == "dark"
     assert "☀️ Light Mode" in win.btn_theme_toggle.text()
-    assert "#1e1e1e" in win.styleSheet()
+    assert "#0E131F" in win.styleSheet()
     assert win.welcome_screen.card_hypervideo.graphicsEffect() is None
 
     win.db.close()
@@ -571,4 +571,80 @@ def test_threaded_update_check_signal_completes_cleanly(qapp, tmp_path, monkeypa
         time.sleep(0.02)
     assert len(handled) == 1
     assert ts.btn_check_updates.isEnabled() is True
+    win.close()
+
+
+def test_fluent_shell_rail_collapse_header_and_worker_runner(qapp, tmp_path):
+    import threading
+    import time
+    from gui.components import SPACING
+
+    # 1. DESIGN.md exists with core tokens
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    design_doc = os.path.join(root_dir, "DESIGN.md")
+    assert os.path.isfile(design_doc)
+    txt = open(design_doc, encoding="utf-8").read()
+    assert "Segoe UI Variable" in txt and "8px" in txt
+
+    win = MainWindow(db_path=str(tmp_path / "shell_design.db"))
+    win.show()
+    qapp.processEvents()
+
+    # 2. TopHeaderBar geometry & context sync on Welcome vs Workspaces
+    assert win.header_bar.height() == SPACING["header_height"] == 56
+    assert win.header_bar.lbl_title.text() == "Hyper Set Tools"
+    assert win.header_bar.btn_rail_toggle.isVisible() is False
+
+    win.switch_app("hypervideo")
+    qapp.processEvents()
+    assert win.header_bar.lbl_title.text() == "HyperVideo Win"
+    assert win.header_bar.btn_rail_toggle.isVisible() is True
+
+    # 3. CollapsibleNavRail toggles 240px <-> 64px across HyperVideo & sibling workspaces
+    assert win.nav_rail.is_collapsed is False
+    assert win.nav_rail.width() == SPACING["rail_expanded"] == 240
+    win.nav_rail.set_collapsed(True, animate=False)
+    qapp.processEvents()
+    assert win.nav_rail.is_collapsed is True
+    assert win.nav_rail.width() == SPACING["rail_collapsed"] == 64
+
+    # Theme quick toggle in collapsed rail stays compact icon & header stays synced
+    win.header_bar.btn_theme_quick.click()
+    qapp.processEvents()
+    assert win.current_theme == "light"
+    assert win.btn_theme_toggle.text() == "🌙"
+    win.nav_rail.set_collapsed(False, animate=False)
+    qapp.processEvents()
+    assert "Dark Mode" in win.btn_theme_toggle.text()
+
+    # Sibling workspace collapsible rail also toggles cleanly
+    win.switch_app("spreadsheet")
+    qapp.processEvents()
+    assert win.header_bar.lbl_title.text() == "HyperSheets Grid"
+    assert win.spreadsheet_workspace.nav_rail.is_collapsed is False
+    win.spreadsheet_workspace.nav_rail.set_collapsed(True, animate=False)
+    qapp.processEvents()
+    assert win.spreadsheet_workspace.nav_rail.width() == 64
+
+    # 4. WorkerTaskRunner executes off-thread without blocking GUI thread
+    ui_tid = threading.get_ident()
+    results = []
+
+    def _heavy_fn():
+        time.sleep(0.05)
+        return threading.get_ident()
+
+    win.worker_runner.submit(_heavy_fn, on_result=lambda tid: results.append(tid))
+    qapp.processEvents()
+    assert win.header_bar.lbl_worker_status.property("busy") is True
+
+    deadline = time.monotonic() + 2.0
+    while not results and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+
+    assert len(results) == 1
+    assert results[0] != ui_tid
+    qapp.processEvents()
+    assert win.header_bar.lbl_worker_status.text() == "Ready"
     win.close()

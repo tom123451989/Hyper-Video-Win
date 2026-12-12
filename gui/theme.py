@@ -24,11 +24,11 @@ def is_dark_theme(theme_name: str) -> bool:
 # DARK THEME STYLESHEET
 # ==============================================================================
 FLUENT_DARK_STYLE = """
-/* Global Styles */
+/* Global Styles — Aligned with Hyper Set Tools Windows 11 Installer Aesthetic */
 QWidget {
-    background-color: #1e1e1e;
-    color: #FFFFFF;
-    font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
+    background-color: #0E131F;
+    color: #F1F5F9;
+    font-family: 'Segoe UI Variable', 'Segoe UI', sans-serif;
     font-size: 13px;
     selection-background-color: #0078D4;
     selection-color: #FFFFFF;
@@ -36,86 +36,88 @@ QWidget {
 
 /* Sidebar */
 #Sidebar {
-    background-color: #181818;
-    border-right: 1px solid #2d2d2d;
+    background-color: #0B0F1A;
+    border-right: 1px solid #1E293B;
 }
 
 #SidebarTitle {
     font-size: 16px;
     font-weight: 700;
-    color: #FFFFFF;
+    color: #F1F5F9;
 }
 
 #SidebarSub {
     font-size: 11px;
-    color: #A6A6A6;
+    color: #94A3B8;
     padding-left: 12px;
     padding-bottom: 8px;
 }
 
 QPushButton#NavBtn {
     text-align: left;
-    padding: 10px 16px;
-    border: none;
-    border-radius: 6px;
+    padding: 8px 16px;
+    border: 1px solid transparent;
+    border-radius: 8px;
     background-color: transparent;
-    color: #D0D0D0;
+    color: #CBD5E1;
     font-size: 13px;
     font-weight: 500;
     margin: 2px 8px;
 }
 
 QPushButton#NavBtn:hover {
-    background-color: #272727;
+    background-color: #161D2E;
+    border-color: #28344B;
     color: #FFFFFF;
 }
 
 QPushButton#NavBtn:checked, QPushButton#NavBtn[active="true"] {
-    background-color: #2b2b2b;
-    color: #60CDFF;
-    border-left: 3px solid #60CDFF;
+    background-color: #161D2E;
+    color: #38BDF8;
+    border: 1px solid #28344B;
+    border-left: 3px solid #38BDF8;
     font-weight: 600;
 }
 
 QPushButton#ThemeToggleBtn {
-    background-color: #252525;
-    border: 1px solid #383838;
-    border-radius: 6px;
-    color: #D0D0D0;
+    background-color: #161D2E;
+    border: 1px solid #2B364D;
+    border-radius: 8px;
+    color: #E2E8F0;
     padding: 6px 12px;
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 600;
     margin: 4px 12px;
 }
 
 QPushButton#ThemeToggleBtn:hover {
-    background-color: #333333;
+    background-color: #1E293B;
     color: #FFFFFF;
-    border-color: #505050;
+    border-color: #38BDF8;
 }
 
 /* Cards & Panels */
 QFrame#Card {
-    background-color: #272727;
-    border: 1px solid #383838;
-    border-radius: 8px;
-    padding: 14px;
+    background-color: #161D2E;
+    border: 1px solid #28344B;
+    border-radius: 12px;
+    padding: 16px;
 }
 
 QFrame#Card:hover {
-    border: 1px solid #484848;
+    border: 1px solid #384968;
 }
 
 QLabel#CardTitle {
     font-size: 14px;
-    font-weight: 600;
-    color: #FFFFFF;
+    font-weight: 700;
+    color: #F1F5F9;
     margin-bottom: 4px;
 }
 
 QLabel#CardSub {
     font-size: 12px;
-    color: #A6A6A6;
+    color: #94A3B8;
 }
 
 /* Nested Frames & Chips */
@@ -206,43 +208,46 @@ QLabel#GaugeSub {
 
 /* Buttons */
 QPushButton {
-    background-color: #323232;
-    border: 1px solid #3c3c3c;
-    border-radius: 6px;
-    color: #FFFFFF;
+    background-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    color: #E2E8F0;
     padding: 7px 16px;
-    font-weight: 500;
+    font-weight: 600;
     font-size: 13px;
 }
 
 QPushButton:hover {
-    background-color: #3d3d3d;
-    border-color: #4c4c4c;
+    background-color: #293548;
+    border-color: #475569;
+    color: #FFFFFF;
 }
 
 QPushButton:pressed {
-    background-color: #292929;
+    background-color: #162032;
 }
 
 QPushButton:disabled {
-    background-color: #222222;
-    border-color: #2d2d2d;
-    color: #666666;
+    background-color: #131A2B;
+    border-color: #1E293B;
+    color: #475569;
 }
 
 QPushButton#PrimaryBtn {
-    background-color: #0078D4;
-    border: 1px solid #1084d9;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0078D4, stop:1 #0EA5E9);
+    border: 1px solid #38BDF8;
+    border-radius: 9px;
     color: #FFFFFF;
-    font-weight: 600;
+    font-weight: 700;
 }
 
 QPushButton#PrimaryBtn:hover {
-    background-color: #1084d9;
+    background: #0284C7;
+    border-color: #7DD3FC;
 }
 
 QPushButton#PrimaryBtn:pressed {
-    background-color: #006cbe;
+    background: #0369A1;
 }
 
 QPushButton#DangerBtn {
@@ -300,18 +305,18 @@ QPushButton#TableActionBtnDanger:hover {
 }
 
 /* Input Fields */
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
-    background-color: #202020;
-    border: 1px solid #3c3c3c;
-    border-radius: 6px;
-    color: #FFFFFF;
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTextEdit, QPlainTextEdit {
+    background-color: #0B101B;
+    border: 1px solid #334155;
+    border-radius: 7px;
+    color: #E2E8F0;
     padding: 6px 10px;
     font-size: 13px;
 }
 
-QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
-    border: 1px solid #0078D4;
-    background-color: #242424;
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QTextEdit:focus, QPlainTextEdit:focus {
+    border: 1px solid #38BDF8;
+    background-color: #0E1525;
 }
 
 QComboBox::drop-down {
@@ -320,28 +325,28 @@ QComboBox::drop-down {
 }
 
 QComboBox QAbstractItemView {
-    background-color: #272727;
-    border: 1px solid #383838;
-    border-radius: 6px;
-    selection-background-color: #0078D4;
-    color: #FFFFFF;
+    background-color: #161D2E;
+    border: 1px solid #2B364D;
+    border-radius: 8px;
+    selection-background-color: #0284C7;
+    color: #F1F5F9;
     padding: 4px;
 }
 
 /* Sliders */
 QSlider::groove:horizontal {
     height: 4px;
-    background: #3c3c3c;
+    background: #28344B;
     border-radius: 2px;
 }
 
 QSlider::sub-page:horizontal {
-    background: #0078D4;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0078D4, stop:1 #0EA5E9);
     border-radius: 2px;
 }
 
 QSlider::handle:horizontal {
-    background: #0078D4;
+    background: #38BDF8;
     border: 2px solid #FFFFFF;
     width: 14px;
     margin-top: -6px;
@@ -350,62 +355,62 @@ QSlider::handle:horizontal {
 }
 
 QSlider::handle:horizontal:hover {
-    background: #60CDFF;
+    background: #7DD3FC;
     border: 2px solid #FFFFFF;
 }
 
 /* Progress Bar */
 QProgressBar {
-    background-color: #202020;
-    border: 1px solid #383838;
+    background-color: #1A2234;
+    border: 1px solid #2B3750;
     border-radius: 6px;
     text-align: center;
     color: #FFFFFF;
     font-weight: 600;
-    height: 16px;
+    height: 14px;
 }
 
 QProgressBar::chunk {
-    background-color: #0078D4;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0078D4, stop:1 #38BDF8);
     border-radius: 5px;
 }
 
 /* Tables */
 QTableWidget, QTableView {
-    background-color: #222222;
-    border: 1px solid #333333;
-    border-radius: 6px;
-    gridline-color: #2d2d2d;
-    color: #FFFFFF;
-    selection-background-color: #005a9e;
+    background-color: #131A2B;
+    border: 1px solid #28344B;
+    border-radius: 8px;
+    gridline-color: #1E293B;
+    color: #F1F5F9;
+    selection-background-color: #0369A1;
     selection-color: #FFFFFF;
 }
 
 QHeaderView::section {
-    background-color: #1a1a1a;
-    color: #A6A6A6;
+    background-color: #0B0F1A;
+    color: #94A3B8;
     padding: 6px;
     border: none;
-    border-bottom: 1px solid #333333;
-    font-weight: 600;
+    border-bottom: 1px solid #28344B;
+    font-weight: 700;
 }
 
 /* Scrollbars */
 QScrollBar:vertical {
     border: none;
-    background: #1e1e1e;
+    background: #0E131F;
     width: 8px;
     margin: 0px;
 }
 
 QScrollBar::handle:vertical {
-    background: #3e3e3e;
+    background: #28344B;
     min-height: 20px;
     border-radius: 4px;
 }
 
 QScrollBar::handle:vertical:hover {
-    background: #505050;
+    background: #3B4D70;
 }
 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
@@ -449,60 +454,71 @@ QPlainTextEdit#LogView {
 
 /* Welcome Screen & App Switcher */
 QFrame#WelcomeCard {
-    background-color: #252526;
-    border: 1px solid #3c3c3c;
-    border-radius: 12px;
-    padding: 22px;
+    background-color: #161D2E;
+    border: 1px solid #28344B;
+    border-radius: 13px;
+    padding: 20px;
 }
 
 QFrame#WelcomeCard:hover {
-    background-color: #2b2b2e;
-    border: 1px solid #0078D4;
+    background-color: #1B2438;
+    border: 1px solid #38BDF8;
 }
 
 QLabel#WelcomeHeroTitle {
     font-size: 26px;
-    font-weight: 700;
-    color: #FFFFFF;
+    font-weight: 800;
+    color: #F1F5F9;
 }
 
 QLabel#WelcomeHeroSub {
-    font-size: 14px;
-    color: #A6A6A6;
+    font-size: 13px;
+    color: #94A3B8;
+}
+
+QLabel#WelcomeVersionBadge {
+    background: rgba(56, 189, 248, 0.14);
+    color: #38BDF8;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 10px;
+    padding: 3px 12px;
+    font-size: 11px;
+    font-weight: 700;
 }
 
 QLabel#WelcomeCardTitle {
     font-size: 18px;
     font-weight: 700;
-    color: #FFFFFF;
+    color: #F1F5F9;
 }
 
 QLabel#WelcomeCardTag {
-    font-size: 12px;
-    font-weight: 600;
-    color: #60CDFF;
+    font-size: 11px;
+    font-weight: 700;
+    color: #38BDF8;
 }
 
 QLabel#WelcomeCardDesc {
     font-size: 13px;
-    color: #CCCCCC;
+    color: #CBD5E1;
     line-height: 1.4;
 }
 
 QPushButton#HomeSwitchBtn {
     text-align: left;
     padding: 8px 14px;
-    background-color: #252525;
-    border: 1px solid #3c3c3c;
-    border-radius: 6px;
-    color: #60CDFF;
+    background-color: #161D2E;
+    border: 1px solid #2B364D;
+    border-radius: 8px;
+    color: #38BDF8;
     font-size: 12px;
     font-weight: 600;
     margin: 4px 8px 10px 8px;
 }
 
 QPushButton#HomeSwitchBtn:hover {
-    background-color: #303030;
+    background-color: #1E293B;
+    border-color: #38BDF8;
     border-color: #60CDFF;
     color: #FFFFFF;
 }
@@ -557,38 +573,38 @@ QWidget {
 
 /* Sidebar */
 #Sidebar {
-    background-color: #E8E8E8;
-    border-right: 1px solid #D5D5D5;
+    background-color: #EAECEF;
+    border-right: 1px solid #DCE1EA;
 }
 
 #SidebarTitle {
     font-size: 16px;
     font-weight: 700;
-    color: #0F0F0F;
+    color: #14181F;
 }
 
 #SidebarSub {
     font-size: 11px;
-    color: #5E5E5E;
+    color: #525C6E;
     padding-left: 12px;
     padding-bottom: 8px;
 }
 
 QPushButton#NavBtn {
     text-align: left;
-    padding: 10px 16px;
+    padding: 8px 16px;
     border: none;
     border-radius: 6px;
     background-color: transparent;
-    color: #2B2B2B;
+    color: #27303F;
     font-size: 13px;
     font-weight: 500;
     margin: 2px 8px;
 }
 
 QPushButton#NavBtn:hover {
-    background-color: #DCDCDC;
-    color: #000000;
+    background-color: #DFE4EC;
+    color: #0D1117;
 }
 
 QPushButton#NavBtn:checked, QPushButton#NavBtn[active="true"] {
@@ -600,9 +616,9 @@ QPushButton#NavBtn:checked, QPushButton#NavBtn[active="true"] {
 
 QPushButton#ThemeToggleBtn {
     background-color: #FFFFFF;
-    border: 1px solid #CCCCCC;
+    border: 1px solid #CFD6E2;
     border-radius: 6px;
-    color: #333333;
+    color: #27303F;
     padding: 6px 12px;
     font-size: 12px;
     font-weight: 500;
@@ -610,21 +626,21 @@ QPushButton#ThemeToggleBtn {
 }
 
 QPushButton#ThemeToggleBtn:hover {
-    background-color: #F0F0F0;
-    color: #000000;
-    border-color: #AAAAAA;
+    background-color: #F4F6FA;
+    color: #14181F;
+    border-color: #B4BECB;
 }
 
 /* Cards & Panels */
 QFrame#Card {
     background-color: #FFFFFF;
-    border: 1px solid #E5E5E5;
+    border: 1px solid #DCE1EA;
     border-radius: 8px;
-    padding: 14px;
+    padding: 16px;
 }
 
 QFrame#Card:hover {
-    border: 1px solid #D0D0D0;
+    border: 1px solid #C2CBD8;
 }
 
 QLabel#CardTitle {
@@ -2032,20 +2048,190 @@ QTextBrowser {
 """
 
 
+def _build_shell_header_qss(
+    header_bg: str,
+    border: str,
+    title_fg: str,
+    sub_fg: str,
+    pill_bg: str,
+    pill_hover: str,
+    pill_border: str,
+    accent: str,
+    worker_idle_bg: str,
+    worker_active_bg: str,
+) -> str:
+    """Shared Fluent chrome rules for TopHeaderBar and CollapsibleNavRail."""
+    return f"""
+QFrame#TopHeaderBar {{
+    background-color: {header_bg};
+    border-bottom: 1px solid {border};
+}}
+QLabel#HeaderAppTitle {{
+    font-size: 15px;
+    font-weight: 700;
+    color: {title_fg};
+    background: transparent;
+    border: none;
+}}
+QLabel#HeaderSubtitle {{
+    font-size: 12px;
+    color: {sub_fg};
+    background: transparent;
+    border: none;
+}}
+QPushButton#RailToggleBtn, QPushButton#HeaderPillBtn {{
+    background-color: {pill_bg};
+    border: 1px solid {pill_border};
+    border-radius: 6px;
+    color: {title_fg};
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 12px;
+}}
+QPushButton#RailToggleBtn:hover, QPushButton#HeaderPillBtn:hover {{
+    background-color: {pill_hover};
+    border-color: {accent};
+}}
+QPushButton#RailToggleBtn {{
+    padding: 4px;
+    font-size: 15px;
+}}
+QLabel#WorkerStatusPill {{
+    background-color: {worker_idle_bg};
+    border: 1px solid {pill_border};
+    border-radius: 12px;
+    color: {sub_fg};
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 10px;
+}}
+QLabel#WorkerStatusPill[busy="true"] {{
+    background-color: {worker_active_bg};
+    border-color: {accent};
+    color: {accent};
+}}
+QFrame#Sidebar[collapsed="true"] QPushButton#NavBtn {{
+    text-align: center;
+    padding: 8px 4px;
+    margin: 2px 6px;
+    font-size: 15px;
+}}
+QFrame#Sidebar[collapsed="true"] QPushButton#HomeSwitchBtn,
+QFrame#Sidebar[collapsed="true"] QPushButton#ThemeToggleBtn {{
+    text-align: center;
+    padding: 8px 4px;
+    margin: 4px 6px;
+    font-size: 14px;
+}}
+"""
+
+
+_SHELL_HEADER_QSS = {
+    "dark": _build_shell_header_qss(
+        header_bg="#0B0F1A",
+        border="#1E293B",
+        title_fg="#F1F5F9",
+        sub_fg="#94A3B8",
+        pill_bg="#161D2E",
+        pill_hover="#1E293B",
+        pill_border="#2B364D",
+        accent="#38BDF8",
+        worker_idle_bg="#131A2B",
+        worker_active_bg="#0C2D48",
+    ),
+    "light": _build_shell_header_qss(
+        header_bg="#EAECEF",
+        border="#DCE1EA",
+        title_fg="#14181F",
+        sub_fg="#525C6E",
+        pill_bg="#FFFFFF",
+        pill_hover="#F4F6FA",
+        pill_border="#CFD6E2",
+        accent="#0067B8",
+        worker_idle_bg="#FFFFFF",
+        worker_active_bg="#E6F2FB",
+    ),
+    "liquid_glass": _build_shell_header_qss(
+        header_bg="rgba(12, 24, 48, 210)",
+        border="rgba(120, 200, 255, 85)",
+        title_fg="#F2F7FF",
+        sub_fg="#A6C4EA",
+        pill_bg="rgba(255, 255, 255, 24)",
+        pill_hover="rgba(255, 255, 255, 42)",
+        pill_border="rgba(160, 215, 255, 90)",
+        accent="#3CEFFF",
+        worker_idle_bg="rgba(18, 36, 68, 175)",
+        worker_active_bg="rgba(18, 86, 130, 195)",
+    ),
+    "neumorphism": _build_shell_header_qss(
+        header_bg="#DCE2EC",
+        border="#C4CEDB",
+        title_fg="#1A2334",
+        sub_fg="#526078",
+        pill_bg="#E7ECF3",
+        pill_hover="#F2F5FA",
+        pill_border="#C6CFD9",
+        accent="#365CE0",
+        worker_idle_bg="#E3E8F0",
+        worker_active_bg="#DCE6FB",
+    ),
+}
+
+
 def get_theme_stylesheet(theme_name: str) -> str:
     """Return QSS stylesheet for 'dark', 'light', 'liquid_glass', or 'neumorphism'."""
     key = (theme_name or "dark").lower()
     if key == "light":
-        return FLUENT_LIGHT_STYLE
+        return FLUENT_LIGHT_STYLE + _SHELL_HEADER_QSS["light"]
     if key in ("liquid_glass", "glass", "liquid"):
-        return LIQUID_GLASS_STYLE
+        return LIQUID_GLASS_STYLE + _SHELL_HEADER_QSS["liquid_glass"]
     if key in ("neumorphism", "neumorphic", "soft"):
-        return NEUMORPHISM_STYLE
-    return FLUENT_DARK_STYLE
+        return NEUMORPHISM_STYLE + _SHELL_HEADER_QSS["neumorphism"]
+    return FLUENT_DARK_STYLE + _SHELL_HEADER_QSS["dark"]
+
+
+def _apply_windows_dwm_frame(root: QWidget, theme_name: str) -> None:
+    """Apply matching Windows 11 DWM titlebar caption, border & rounded corner attributes."""
+    import sys
+    if sys.platform != "win32" or not root.isWindow():
+        return
+    try:
+        import ctypes
+        hwnd = int(root.winId())
+        if not hwnd:
+            return
+        dwmapi = ctypes.windll.dwmapi
+        key = (theme_name or "dark").lower()
+        dark_val = ctypes.c_int(0 if key in ("light", "neumorphism") else 1)
+        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+        dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
+        # DWMWA_WINDOW_CORNER_PREFERENCE = 33 -> DWMWCP_ROUND (2)
+        corner = ctypes.c_int(2)
+        dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+        # COLORREF format is 0x00BBGGRR
+        cap_map = {
+            "dark": 0x001A0F0B,         # #0B0F1A
+            "light": 0x00EFECE8,        # #E8ECEF
+            "liquid_glass": 0x0030180C, # #0C1830
+            "neumorphism": 0x00ECE2DC,  # #DCE2EC
+        }
+        bdr_map = {
+            "dark": 0x004B3628,         # #28364B
+            "light": 0x00EADCD2,        # #D2DCEA
+            "liquid_glass": 0x00885A34, # #345A88
+            "neumorphism": 0x00DBCEC4,  # #C4CEDB
+        }
+        caption_col = ctypes.c_uint32(cap_map.get(key, 0x001A0F0B))
+        border_col = ctypes.c_uint32(bdr_map.get(key, 0x004B3628))
+        dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_col), ctypes.sizeof(caption_col))
+        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_col), ctypes.sizeof(border_col))
+    except Exception:
+        pass
 
 
 def apply_theme_effects(root: QWidget, theme_name: str) -> None:
     """Apply or remove dynamic soft shadows for Liquid Glass & Neumorphism cards."""
+    _apply_windows_dwm_frame(root, theme_name)
     key = (theme_name or "dark").lower()
     target_names = {"WelcomeCard", "Card"}
     for frame in root.findChildren(QFrame):
