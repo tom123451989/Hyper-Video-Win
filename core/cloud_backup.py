@@ -283,7 +283,7 @@ def _http_request(
     timeout: float = 30.0,
 ) -> Tuple[int, bytes, Dict[str, str]]:
     """Execute an HTTP request and raise a readable RuntimeError on failure."""
-    req_headers = {"User-Agent": "HyperSetTools/3.0.0"}
+    req_headers = {"User-Agent": "HyperSetTools/4.0.0"}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)

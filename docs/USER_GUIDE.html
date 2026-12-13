@@ -140,9 +140,9 @@
 <body>
   <div class="container">
     <header>
-      <h1>Hyper Set Tools — Complete Documentation</h1>
+      <h1>Hyper Set Tools — Aurora Studio User Documentation</h1>
       <div class="meta">
-        <span class="badge">v3.0 Production</span>
+        <span class="badge">v4.0.0 Aurora Studio</span>
         <span class="badge">Developer: Chotu TPP</span>
         <span>Cross-Platform 11-App Media, Mantra, File, Markdown, Document &amp; Spreadsheet Suite</span>
       </div>
@@ -180,7 +180,14 @@
         <li><strong>100x Audio Looper (Loop100)</strong>: 100 synchronized looping audio players with Master Volume, Loop, Play/Pause All, and 10 batch range controls.</li>
       </ul>
       <div class="callout">
-        <strong>Switching Workspaces, GUI Styles &amp; Source Access Anytime:</strong> All eleven apps share a <strong>🏠 Switch App / Home</strong> button, a 4-theme GUI switcher (<strong>Dark Fluent</strong>, <strong>Light Fluent</strong>, <strong>💎 Liquid Glass</strong>, and <strong>🫧 Neumorphism</strong>), <code>Ctrl+K</code> Command Palette, Cloud Backup, and a unified SQLite database. On the Welcome Screen, click <strong>💻 Source Code</strong> to access the bundled source code for development.
+        <strong>Aurora Studio v4.0.0 Workspace Shell:</strong>
+        <ul>
+          <li><strong>Lazy Workspace Factory:</strong> Starts in under 300ms into the Hub and mounts each of the 11 workspaces only when opened, flushing state and freeing resources cleanly when tabs close.</li>
+          <li><strong>44px StudioTopBar &amp; 52px SVG StudioAppDock:</strong> Switch between open closable workspace tabs in the 44px top bar, pin favorite apps on the animated 52px&harr;220px SVG dock (<code>Ctrl+B</code>), and jump to any workspace, workbook, preset, or split pair via <code>Ctrl+K</code> Command Palette.</li>
+          <li><strong>Split View &amp; Focus Mode (<code>F11</code>):</strong> Click <strong>Split</strong> to run any two open workspaces side-by-side, or press <code>F11</code> for distraction-free Focus Mode.</li>
+          <li><strong>Category-Balanced Universal Drop Hub:</strong> Filter the Hub by category (Media, Docs, Grids, Practice), search formats, resume from <em>Continue Recent</em>, or drop any file/folder onto the Universal Drop Zone to open the matching workspace automatically.</li>
+          <li><strong>Themes, Global DB &amp; Cloud Backup:</strong> Switch seamlessly between <strong>Dark Fluent</strong>, <strong>Light Fluent</strong>, <strong>💎 Liquid Glass</strong>, and <strong>🫧 Neumorphism</strong> (compiled zero-lag token stylesheets), back up across all 11 apps with <strong>Global DB ▾</strong> or <strong>Cloud Backup</strong>, and click <strong>Source Code</strong> to inspect the bundled repo.</li>
+        </ul>
       </div>
     </section>
 
@@ -198,7 +205,7 @@
             <li><strong>Full Repeats (Rounds):</strong> Number of recursive rounds (<code>1</code> to <code>2,147,483,647</code>). Total effective copies = <code>Join_Times ^ Full_Repeats</code> (displayed in scientific notation for astronomical totals).</li>
           </ul>
         </li>
-        <li><strong>Audio &amp; Hardware Encoder:</strong> Choose Volume Boost %, True-Peak Studio Limiter (prevents clipping distortion), EBU R128 loudness normalization, Target GPU (Auto Load-Balanced, NVIDIA NVENC, AMD AMF, Intel QSV, or CPU), Preset, and CRF/CQ (<code>0–63</code>).</li>
+        <li><strong>Audio, Hardware Encoder &amp; Auto-Chain:</strong> Choose Volume Boost %, True-Peak Studio Limiter (prevents clipping distortion), EBU R128 loudness normalization, Target GPU (Auto Load-Balanced, NVIDIA NVENC, AMD AMF, Intel QSV, or CPU), Preset, CRF/CQ (<code>0–63</code>), and optional <strong>Per-Job Headless Auto-Chain</strong> (automatically run a saved <em>HyperBatch Renamer Preset</em> or drop into <em>MP4Auto Processor</em> after output verification).</li>
         <li><strong>Run or Queue:</strong> Click <em>Add to Queue</em> to batch multiple videos or <em>Start Processing Now</em> to begin immediately and jump to the live monitor.</li>
       </ol>
       <h3>Batch Queue, Crash Recovery &amp; History</h3>
@@ -206,6 +213,7 @@
         <li><strong>Active Processing Tab:</strong> View real-time Speed, Encoder FPS, ETA, Elapsed time, live FFmpeg logs, Pause/Resume (true OS process suspension), or Cancel.</li>
         <li><strong>Crash Recovery:</strong> If your PC restarts mid-job, reopen HyperVideo Win and click <em>Resume Job</em> on the yellow checkpoint banner to resume from the last completed round.</li>
         <li><strong>History &amp; Analytics:</strong> Inspect per-round logs, file sizes, or click <em>Clear All History</em> anytime.</li>
+        <li><strong>Cached Async Hardware &amp; Probe Engine:</strong> Hardware GPU/encoder profiles and <code>ffprobe</code> media metadata are cached in SQLite (invalidated automatically by binary path, file size, or mtime changes) while debounced SQLite writes keep UI interactions lag-free.</li>
       </ul>
     </section>
 
@@ -275,6 +283,7 @@ Cycle 2 merges [SSH1, SSH2, SSH3]   -> Output = SSH(1+2+3) = SSH6.mp4 (target du
         <li><strong>Full Markdown Formatting:</strong> Toolbar buttons &amp; live syntax highlighting for <code>H1</code>–<code>H3</code>, <strong>Bold</strong>, <em>Italic</em>, Strikethrough, Inline Code, Code Blocks, Blockquotes, Bullet/Numbered Lists, Task Checklists, Tables, Links, Horizontal Dividers, and Timestamps.</li>
         <li><strong>Custom Paste Key (Hold for Full-Speed Repeat):</strong> Click <em>🎯 Map Key</em> in the sidebar to bind any keyboard key as a Paste shortcut inside the editor—holding the key pastes continuously at full speed while keeping the rolling buffer responsive.</li>
         <li><strong>Split / Write / Preview Modes:</strong> View raw Markdown alongside a styled live HTML preview, search/replace with <code>Ctrl+F</code>, open/save <code>.md</code> files, export HTML, or enable <em>Archive purged text to file</em> asynchronously.</li>
+        <li><strong>Cached Async Hardware &amp; Probe Engine:</strong> Hardware GPU/encoder profiles and <code>ffprobe</code> media metadata are cached in SQLite (invalidated automatically by binary path, file size, or mtime changes) while debounced SQLite writes keep UI interactions lag-free.</li>
       </ul>
     </section>
 
@@ -288,19 +297,21 @@ Cycle 2 merges [SSH1, SSH2, SSH3]   -> Output = SSH(1+2+3) = SSH6.mp4 (target du
         <li><strong>Sessions &amp; Counting:</strong> Create isolated practice sessions (<em>＋ Session</em>), tap <strong>＋ COUNT JAAP (+1)</strong> or press <code>Space</code> / your mapped custom key (<em>🎯 Map Key</em>) to count, and click <strong>📿 ＋ Add Physical Mala (108 beads)</strong> to log physical mala rounds using quick presets (<code>+1, +2, +5, +11, +16, +21, +108</code>) or any custom integer.</li>
         <li><strong>Unified Breakdown &amp; Smart Undo:</strong> View combined total jaap alongside <code>App</code> vs <code>Physical</code> counts, mala progress bar, and optional gentle sound chime feedback on taps and 108-mala completions. Clicking <strong>↶ Undo</strong> cleanly reverts either a single tap or an entire logged physical mala entry.</li>
         <li><strong>Android Backup Compatibility:</strong> Export or import <code>MantraJaap_Backup_*.json</code> backups cleanly between your Android phone and Windows PC.</li>
+        <li><strong>Cached Async Hardware &amp; Probe Engine:</strong> Hardware GPU/encoder profiles and <code>ffprobe</code> media metadata are cached in SQLite (invalidated automatically by binary path, file size, or mtime changes) while debounced SQLite writes keep UI interactions lag-free.</li>
       </ul>
     </section>
 
     <section id="hypersheets">
-      <h2>7. How to Use HyperSheets Grid (Desktop Spreadsheet &amp; Formula Studio)</h2>
+      <h2>7. How to Use HyperSheets Grid (Virtualized Spreadsheet &amp; Formula Studio)</h2>
       <p>
-        <strong>HyperSheets Grid</strong> provides a full Google Sheets / Excel style tabular workspace stored persistently inside your unified SQLite database (<code>hyper_video.db</code>) with multi-workbook management and open/export file compatibility.
+        <strong>HyperSheets Grid</strong> provides a 60 FPS virtualized <code>QTableView</code> / sparse <code>HyperSheetTableModel</code> workspace with shared 4-quadrant Freeze Panes, stored persistently inside your unified SQLite database (<code>hyper_video.db</code>) with multi-workbook management and open/export file compatibility.
       </p>
       <ul>
         <li><strong>Grid, Styles &amp; Merging:</strong> Edit cells inline or via the <code>fx</code> formula bar, customize font family/size, Bold/Italic/Underline/Strikethrough, background fills, text colors, per-side cell borders, horizontal &amp; vertical alignments, text wrap, currency/percent/decimal formatting, and <strong>Merge / Unmerge Cells</strong>.</li>
         <li><strong>Formulas &amp; Selection Analytics:</strong> Evaluate <code>=SUM</code>, <code>=AVERAGE</code>, <code>=COUNT</code>, <code>=COUNTA</code>, <code>=MIN</code>, <code>=MAX</code>, <code>=COUNTIF</code>, <code>=SUMIF</code>, <code>=IF</code>, <code>=IFERROR</code>, <code>=CONCAT</code>, <code>=ROUND</code>, arithmetic, ranges, cross-sheet refs (<code>Sheet2!A1</code>), and live selection Sum / Average / Count telemetry.</li>
         <li><strong>Clipboard, Fill, Sort, Filter &amp; Undo:</strong> Cut/Copy/Paste (<code>Ctrl+X/C/V</code>) seamlessly with Excel/Google Sheets TSV or rich internal styles, Fill Down/Right (<code>Ctrl+D/R</code>), Sort A&rarr;Z / Z&rarr;A, filter rows, Find &amp; Replace (<code>Ctrl+F/H</code>), insert/delete rows &amp; columns, and multi-step Undo/Redo (<code>Ctrl+Z/Y</code>).</li>
         <li><strong>SQLite Workbook Library &amp; File I/O:</strong> Create, rename, duplicate, switch, and delete saved workbooks inside SQLite DB, load the sample grouped directory sheet, and Open/Export real <code>.xlsx</code> (preserving styles, fills, borders, formulas &amp; merges), <code>.csv</code>, <code>.tsv</code>, <code>.json</code>, <code>.html</code>, and <code>.pdf</code>.</li>
+        <li><strong>Cached Async Hardware &amp; Probe Engine:</strong> Hardware GPU/encoder profiles and <code>ffprobe</code> media metadata are cached in SQLite (invalidated automatically by binary path, file size, or mtime changes) while debounced SQLite writes keep UI interactions lag-free.</li>
       </ul>
     </section>
 
@@ -312,6 +323,7 @@ Cycle 2 merges [SSH1, SSH2, SSH3]   -> Output = SSH(1+2+3) = SSH6.mp4 (target du
         <li><strong>PDF Thumbnail Viewer:</strong> Open any PDF 100% offline, tune thumbnail width (60px–280px), scroll smoothly with eager-5 + lazy viewport rendering, and click any thumbnail to zoom.</li>
         <li><strong>500x Image Grid:</strong> Upload any image to view 500 (up to 2,000) bordered square copies rendered instantaneously on canvas.</li>
         <li><strong>100x Audio Looper:</strong> Load MP3/WAV/OGG/M4A into 100 looping players and control all 100 globally or via 10-player batch buttons (1–10 through 91–100).</li>
+        <li><strong>Cached Async Hardware &amp; Probe Engine:</strong> Hardware GPU/encoder profiles and <code>ffprobe</code> media metadata are cached in SQLite (invalidated automatically by binary path, file size, or mtime changes) while debounced SQLite writes keep UI interactions lag-free.</li>
       </ul>
     </section>
 
@@ -324,6 +336,7 @@ Cycle 2 merges [SSH1, SSH2, SSH3]   -> Output = SSH(1+2+3) = SSH6.mp4 (target du
         <li><strong>Apple VideoToolbox (macOS):</strong> Supports <code>h264_videotoolbox</code> and <code>hevc_videotoolbox</code> hardware encoding.</li>
         <li><strong>CPU Multi-Threading:</strong> Automatically passes <code>-threads 0</code> and <code>-filter_complex_threads 0</code> to saturate all CPU cores when CPU encoding or filtering runs.</li>
         <li><strong>High-Speed Audio Engine:</strong> Automatically cascades <code>atempo</code> filters (and hybrid <code>asetrate</code> + <code>aresample</code> above 64&times; speed) with 0 dBFS peak limiting.</li>
+        <li><strong>Cached Async Hardware &amp; Probe Engine:</strong> Hardware GPU/encoder profiles and <code>ffprobe</code> media metadata are cached in SQLite (invalidated automatically by binary path, file size, or mtime changes) while debounced SQLite writes keep UI interactions lag-free.</li>
       </ul>
     </section>
 
@@ -333,11 +346,12 @@ Cycle 2 merges [SSH1, SSH2, SSH3]   -> Output = SSH(1+2+3) = SSH6.mp4 (target du
         <li><strong>FFmpeg Not Found?</strong> The Hyper Set Tools installers check for FFmpeg automatically and bundle or install it cleanly. You can also set custom paths in HyperVideo Win &rarr; <em>Settings &amp; Diagnostics</em>.</li>
         <li><strong>Database Location &amp; Global Import/Export:</strong> Job queues, MP4Auto/Renamer preferences, Text Writer drafts, Mantra Jaap &amp; MC6 counters, HyperSheets workbooks, VL1 grids, PDF/Image/Loop100 states are all stored in <code>hyper_video.db</code> (Windows: <code>%LOCALAPPDATA%\HyperVideoWin</code>, Ubuntu/Linux: <code>~/.local/share/HyperVideoWin</code>, macOS: <code>~/Library/Application Support/HyperVideoWin</code>). Use <strong>🗄️ Global DB ▾</strong> or <strong>☁️ Cloud Backup</strong> to export/import/sync across all 11 apps with live reload and automatic pre-import safety backup.</li>
         <li><strong>Corrupted MP4s in Folder:</strong> MP4Auto Processor skips unreadable/incomplete MP4s automatically so long batch jobs never stall on one bad file.</li>
+        <li><strong>Cached Async Hardware &amp; Probe Engine:</strong> Hardware GPU/encoder profiles and <code>ffprobe</code> media metadata are cached in SQLite (invalidated automatically by binary path, file size, or mtime changes) while debounced SQLite writes keep UI interactions lag-free.</li>
       </ul>
     </section>
 
     <footer>
-      <strong>Hyper Set Tools v3.0.0 Production</strong> &bull; Developed by <strong>Chotu TPP</strong>
+      <strong>Hyper Set Tools v4.0.0 Aurora Studio</strong> &bull; Developed by <strong>Chotu TPP</strong>
     </footer>
   </div>
 </body>

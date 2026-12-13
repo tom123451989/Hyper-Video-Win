@@ -20,7 +20,7 @@ from PySide6.QtGui import QPixmap, QDesktopServices
 from core.hardware import HardwareManager
 from core.process_utils import find_ffmpeg_binary
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "4.0.0"
 DOCS_URL = "https://github.com/tom123451989/Hyper-Video-Win#readme"
 RELEASES_URL = "https://github.com/tom123451989/Hyper-Video-Win/releases"
 
@@ -120,7 +120,7 @@ class AboutDialog(QDialog):
         info_col = QVBoxLayout()
         info_col.setSpacing(3)
 
-        lbl_title = QLabel("Hyper Set Tools — Production Edition (v3.0.0)")
+        lbl_title = QLabel("Hyper Set Tools — Aurora Studio (v4.0.0)")
         lbl_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         info_col.addWidget(lbl_title)
 
@@ -238,11 +238,20 @@ class AboutDialog(QDialog):
     def _build_brief_guide_html(self) -> str:
         return """
         <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; padding: 6px;">
-          <h3 style="color: #3aa0ff; margin-top: 4px;">⚡ 1. HyperVideo Win (Multi-Round Speed &amp; Concat)</h3>
+          <h3 style="color: #38bdf8; margin-top: 4px;">✨ Aurora Studio v4.0.0 Shell &amp; Architecture</h3>
+          <ul>
+            <li><b>Lazy Workspace Factory:</b> Boots straight into the lightweight studio shell and loads each of the 11 workspaces on demand, unmounting closed tabs cleanly with full SQLite flush.</li>
+            <li><b>44px StudioTopBar &amp; 52px SVG StudioAppDock:</b> Open multiple closable workspace tabs across the top bar, pin favorite apps on the animated 52px&harr;220px left SVG dock (<code>Ctrl+B</code>), and jump anywhere with <code>Ctrl+K</code> Command Palette.</li>
+            <li><b>Split View &amp; Focus Mode (F11):</b> Click <b>Split</b> to compare or operate any two workspaces side-by-side in a synchronized splitter, or press <code>F11</code> for distraction-free Focus Mode.</li>
+            <li><b>Universal Drop Hub:</b> Drag any video, audio, PDF, image, Markdown, or spreadsheet onto the Hub to route directly into its matching workspace.</li>
+            <li><b>Cached Async Engine &amp; Debounced SQLite:</b> Hardware GPU/encoder discovery and <code>ffprobe</code> media metadata are cached in SQLite with mtime/size invalidation alongside a debounced settings writer.</li>
+          </ul>
+
+          <h3 style="color: #3aa0ff;">⚡ 1. HyperVideo Win (Multi-Round Speed &amp; Concat + Auto-Chain)</h3>
           <ul>
             <li><b>Step 1:</b> Pick or drag-and-drop a video file, then verify or choose your output folder.</li>
             <li><b>Step 2:</b> Set your <i>Speed-Up Factor</i> (0.001x to 1T&times;), <i>Join Times</i>, and <i>Full Repeats</i> (uncapped).</li>
-            <li><b>Step 3:</b> Adjust Audio Boost %, True-Peak Studio Limiter, and Target GPU/CPU Encoder.</li>
+            <li><b>Step 3:</b> Adjust Audio Boost %, True-Peak Studio Limiter, Target GPU/CPU Encoder, and optional <b>Post-Job Auto-Chain</b> (headless <i>Renamer Preset</i> or <i>MP4Auto Drop</i> triggered automatically on verified completion).</li>
             <li><b>Step 4:</b> Click <b>Add to Queue</b> or <b>Start Processing Now</b> and monitor speed, FPS, and ETA live.</li>
           </ul>
 
@@ -278,8 +287,9 @@ class AboutDialog(QDialog):
             <li><b>Android Capacitor JSON Backup Portability:</b> Import and export JSON backups compatible with your Android Mantra Jaap app; all data auto-saves persistently inside <code>hyper_video.db</code>.</li>
           </ul>
 
-          <h3 style="color: #3aa0ff;">📊 6. HyperSheets Grid (Desktop Spreadsheet &amp; Formula Studio)</h3>
+          <h3 style="color: #3aa0ff;">📊 6. HyperSheets Grid (Virtualized Spreadsheet &amp; Formula Studio)</h3>
           <ul>
+            <li><b>Virtualized 60 FPS Grid &amp; 4-Quadrant Freeze Panes:</b> Backed by a sparse <code>QTableView</code> / <code>QAbstractTableModel</code> engine with shared 4-quadrant Freeze Panes for instant scrolling and zero-lag batch fills.</li>
             <li><b>Full Grid &amp; Styling Tools:</b> Edit cells directly or via the <code>fx</code> formula bar, merge/unmerge blocks, color fills &amp; text, apply borders, horizontal/vertical alignment, text wrap, font families/sizes, and number formats (<code>₹</code>, <code>$</code>, <code>%</code>, decimals).</li>
             <li><b>Live Formula Engine &amp; Data Tools:</b> Supports <code>=SUM</code>, <code>=AVERAGE</code>, <code>=COUNT</code>, <code>=COUNTA</code>, <code>=COUNTIF</code>, <code>=SUMIF</code>, <code>=IF</code>, <code>=IFERROR</code>, <code>=CONCAT</code>, <code>=ROUND</code>, arithmetic, ranges, cross-sheet references, Fill Down/Right (<code>Ctrl+D</code>/<code>Ctrl+R</code>), Sort, Filter, Find/Replace (<code>Ctrl+F</code>), and Undo/Redo (<code>Ctrl+Z</code>/<code>Ctrl+Y</code>).</li>
             <li><b>SQLite Workbook Library &amp; File I/O:</b> Create, open, duplicate, rename, and delete workbooks stored cleanly in <code>hyper_video.db</code>, or open/export Excel (<code>.xlsx</code>), <code>.csv</code>, <code>.tsv</code>, <code>.json</code>, <code>.html</code>, and PDF.</li>
@@ -333,11 +343,11 @@ class AboutDialog(QDialog):
         <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; padding: 6px;">
           <h3 style="color: #3aa0ff; margin-top: 4px;">📦 Application Details</h3>
           <ul>
-            <li><b>Suite Name:</b> Hyper Set Tools</li>
-            <li><b>Version:</b> 3.0.0 Production Edition</li>
+            <li><b>Suite Name:</b> Hyper Set Tools — Aurora Studio</li>
+            <li><b>Version:</b> 4.0.0 Aurora Studio Edition</li>
             <li><b>Developer:</b> Chotu TPP</li>
             <li><b>Included Modules (11 Apps):</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap, HyperSheets Grid, Hyper Mantra Counter (MC6), MP4 Grid Player (VL1), PDF Thumbnail Viewer, 500x Image Grid &amp; 100x Audio Looper</li>
-            <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Fluent UI)</li>
+            <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Aurora Studio UI)</li>
           </ul>
 
           <h3 style="color: #3aa0ff;">🔧 Media Binaries</h3>

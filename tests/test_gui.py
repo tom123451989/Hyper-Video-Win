@@ -122,7 +122,7 @@ def test_theme_switching(qapp):
     assert "🌙 Dark Mode" in win.btn_theme_toggle.text()
     assert "#F3F3F3" in win.styleSheet()
 
-    # Switch to Liquid Glass mode (check QSS, WelcomeCard drop shadow effect & selector sync across workspaces)
+    # Switch to Liquid Glass mode (check compiled QSS, painted elevation without QGraphicsDropShadowEffect & selector sync)
     idx_glass = win.welcome_screen.combo_theme.findData("liquid_glass")
     assert idx_glass >= 0
     win.welcome_screen.combo_theme.setCurrentIndex(idx_glass)
@@ -130,12 +130,15 @@ def test_theme_switching(qapp):
     assert win.current_theme == "liquid_glass"
     assert win.db.get_setting("theme") == "liquid_glass"
     assert "rgba(255, 255, 255" in win.styleSheet()
-    assert win.welcome_screen.card_hypervideo.graphicsEffect() is not None
+    assert "#StudioTopBar" in win.styleSheet()
+    assert len(win.styleSheet()) < 18000
+    assert win.welcome_screen.card_hypervideo.graphicsEffect() is None
+    assert win.header_bar.combo_theme.currentData() == "liquid_glass"
     assert win.mp4auto_workspace.combo_theme.currentData() == "liquid_glass"
     assert win.renamer_workspace.combo_theme.currentData() == "liquid_glass"
     assert win.textwriter_workspace.combo_theme.currentData() == "liquid_glass"
 
-    # Switch to Neumorphism mode (check soft clay palette, shadow effect & selector sync)
+    # Switch to Neumorphism mode (check soft clay palette, painted elevation & selector sync)
     idx_neu = win.textwriter_workspace.combo_theme.findData("neumorphism")
     assert idx_neu >= 0
     win.textwriter_workspace.combo_theme.setCurrentIndex(idx_neu)
@@ -143,10 +146,11 @@ def test_theme_switching(qapp):
     assert win.current_theme == "neumorphism"
     assert win.db.get_setting("theme") == "neumorphism"
     assert "#E3E8F0" in win.styleSheet()
-    assert win.welcome_screen.card_textwriter.graphicsEffect() is not None
+    assert win.welcome_screen.card_textwriter.graphicsEffect() is None
+    assert win.header_bar.combo_theme.currentData() == "neumorphism"
     assert win.tab_settings.combo_theme.currentData() == "neumorphism"
 
-    # Toggle back to dark mode (effects removed cleanly)
+    # Toggle back to dark mode (painted elevation stays effect-free)
     win._toggle_theme()
     assert win.current_theme == "dark"
     assert win.db.get_setting("theme") == "dark"
@@ -338,25 +342,25 @@ def test_welcome_screen_and_mp4auto_switcher(qapp):
     db_path = os.path.join(temp_dir, "welcome_test.db")
     win = MainWindow(db_path=db_path)
 
-    # 1. Verify Welcome Screen is displayed by default on launch
-    assert win.app_stack.currentIndex() == 0
+    # 1. Verify Welcome Hub is displayed by default on launch
+    assert win.tab_host.active_key() == "welcome"
     assert win.welcome_screen is not None
     assert win.mp4auto_workspace is not None
 
-    # 2. Click "Open HyperVideo Win" CTA -> switches to HyperVideo Win (index 1)
+    # 2. Click "Open HyperVideo Win" CTA -> switches to HyperVideo Win tab
     win.welcome_screen.btn_open_hypervideo.click()
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 1
+    assert win.tab_host.active_key() == "hypervideo"
 
-    # 3. Click "Switch App / Home" button inside HyperVideo sidebar -> returns to Welcome Screen (index 0)
-    win.btn_home.click()
+    # 3. Click Hub button in StudioTopBar -> returns to Welcome Hub
+    win.header_bar.btn_hub.click()
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 0
+    assert win.tab_host.active_key() == "welcome"
 
-    # 4. Click "Open MP4Auto Processor" CTA -> switches to MP4Auto workspace (index 2)
+    # 4. Click "Open MP4Auto Processor" CTA -> switches to MP4Auto workspace
     win.welcome_screen.btn_open_mp4auto.click()
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 2
+    assert win.tab_host.active_key() == "mp4auto"
 
     # 5. Verify theme sync across Welcome Screen and MP4Auto workspace
     win.mp4auto_workspace.btn_theme_toggle.click()
@@ -365,10 +369,10 @@ def test_welcome_screen_and_mp4auto_switcher(qapp):
     assert "Dark Mode" in win.mp4auto_workspace.btn_theme_toggle.text()
     assert "Dark Mode" in win.welcome_screen.btn_theme.text()
 
-    # 6. Click "Switch App / Home" from MP4Auto workspace -> returns to Welcome Screen
+    # 6. Click compat home proxy from MP4Auto workspace -> returns to Welcome Hub
     win.mp4auto_workspace.btn_home.click()
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 0
+    assert win.tab_host.active_key() == "welcome"
 
     # 7. Verify MP4Auto spinboxes & max latest MP4 retention controls
     assert win.mp4auto_workspace.spin_cycles.maximum() >= 2_000_000_000
@@ -383,17 +387,17 @@ def test_welcome_screen_and_mp4auto_switcher(qapp):
     win.mp4auto_workspace.chk_max_keep.setChecked(True)
     assert win.mp4auto_workspace.spin_max_keep.isEnabled()
 
-    # 8. Verify About buttons & AboutDialog across apps + Source Code option + Welcome layout
+    # 8. Verify About buttons & AboutDialog across StudioTopBar + Source Code option + Welcome layout
     from gui.about_dialog import AboutDialog, get_resource_file
     from gui.welcome_screen import SourceCodeDialog, find_source_code_dir
     assert win.welcome_screen.btn_about is not None
     assert win.welcome_screen.btn_source_code is not None
-    assert win.btn_about is not None
-    assert win.mp4auto_workspace.btn_about is not None
+    assert win.header_bar.btn_about is not None
+    assert win.dock is not None
 
     win.show()
     qapp.processEvents()
-    assert win.welcome_screen.lbl_sub.height() >= 28
+    assert win.welcome_screen.lbl_sub.height() >= 20
     assert find_source_code_dir() is not None
     src_dlg = SourceCodeDialog(parent=win)
     assert src_dlg.btn_open_folder.isEnabled()
@@ -423,10 +427,10 @@ def test_welcome_screen_and_mp4auto_switcher(qapp):
 
     # 10. Verify HyperBatch Renamer card & workspace integration + persistence
     assert win2.renamer_workspace is not None
-    assert win2.renamer_workspace.btn_about is not None
+    assert win2.header_bar.btn_about is not None
     win2.welcome_screen.btn_open_renamer.click()
     qapp.processEvents()
-    assert win2.app_stack.currentIndex() == 3
+    assert win2.tab_host.active_key() == "renamer"
 
     ren_dir = tempfile.mkdtemp()
     for name in ("z.txt", "a.txt"):
@@ -441,7 +445,7 @@ def test_welcome_screen_and_mp4auto_switcher(qapp):
 
     win2.renamer_workspace.btn_home.click()
     qapp.processEvents()
-    assert win2.app_stack.currentIndex() == 0
+    assert win2.tab_host.active_key() == "welcome"
 
     win2.renamer_workspace._save_settings()
     win2.db.close()
@@ -461,7 +465,7 @@ def test_startup_target_preference_and_command_palette(qapp, tmp_path):
 
     db_path = str(tmp_path / "shell_prefs.db")
     win = MainWindow(db_path=db_path)
-    assert win.app_stack.currentIndex() == 0
+    assert win.tab_host.active_key() == "welcome"
 
     # Switch to Text Writer -> updates last_active_app
     win.switch_app("textwriter")
@@ -474,7 +478,7 @@ def test_startup_target_preference_and_command_palette(qapp, tmp_path):
     assert dlg.list_actions.count() >= 1
     dlg.trigger_selected()
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 6
+    assert win.tab_host.active_key() == "spreadsheet"
 
     # Persist startup_target = "last" -> reopening opens last active app (spreadsheet)
     win.tab_settings.combo_startup.setCurrentIndex(
@@ -485,7 +489,7 @@ def test_startup_target_preference_and_command_palette(qapp, tmp_path):
     win.close()
 
     win2 = MainWindow(db_path=db_path)
-    assert win2.app_stack.currentIndex() == 6
+    assert win2.tab_host.active_key() == "spreadsheet"
     assert win2.tab_settings.combo_startup.currentData() == "last"
 
     # Explicit pin startup_target = "mantrajaap" + live reload check
@@ -496,7 +500,7 @@ def test_startup_target_preference_and_command_palette(qapp, tmp_path):
     win2.close()
 
     win3 = MainWindow(db_path=db_path)
-    assert win3.app_stack.currentIndex() == 5
+    assert win3.tab_host.active_key() == "mantrajaap"
     win3.db.close()
     win3.close()
 
@@ -590,41 +594,43 @@ def test_fluent_shell_rail_collapse_header_and_worker_runner(qapp, tmp_path):
     win.show()
     qapp.processEvents()
 
-    # 2. TopHeaderBar geometry & context sync on Welcome vs Workspaces
-    assert win.header_bar.height() == SPACING["header_height"] == 56
-    assert win.header_bar.lbl_title.text() == "Hyper Set Tools"
-    assert win.header_bar.btn_rail_toggle.isVisible() is False
+    # 2. StudioTopBar (44px) & StudioAppDock (52px <-> 220px) + WorkspaceTabHost
+    assert win.header_bar.height() == SPACING["studio_topbar_height"] == 44
+    assert win.tab_host.active_key() == "welcome"
+    assert win.header_bar.open_tab_keys() == []
 
     win.switch_app("hypervideo")
     qapp.processEvents()
-    assert win.header_bar.lbl_title.text() == "HyperVideo Win"
-    assert win.header_bar.btn_rail_toggle.isVisible() is True
+    assert win.tab_host.active_key() == "hypervideo"
+    assert "hypervideo" in win.header_bar.open_tab_keys()
+    assert "HyperVideo Win" in win.lbl_status_context.text()
 
-    # 3. CollapsibleNavRail toggles 240px <-> 64px across HyperVideo & sibling workspaces
-    assert win.nav_rail.is_collapsed is False
-    assert win.nav_rail.width() == SPACING["rail_expanded"] == 240
-    win.nav_rail.set_collapsed(True, animate=False)
+    # 3. StudioAppDock toggles 52px <-> 220px and stays synced with theme
+    assert win.dock.is_collapsed is True
+    assert win.dock.width() == SPACING["studio_dock_collapsed"] == 52
+    win.dock.set_collapsed(False, animate=False)
     qapp.processEvents()
-    assert win.nav_rail.is_collapsed is True
-    assert win.nav_rail.width() == SPACING["rail_collapsed"] == 64
+    assert win.dock.is_collapsed is False
+    assert win.dock.width() == SPACING["studio_dock_expanded"] == 220
 
-    # Theme quick toggle in collapsed rail stays compact icon & header stays synced
     win.header_bar.btn_theme_quick.click()
     qapp.processEvents()
     assert win.current_theme == "light"
-    assert win.btn_theme_toggle.text() == "🌙"
-    win.nav_rail.set_collapsed(False, animate=False)
-    qapp.processEvents()
     assert "Dark Mode" in win.btn_theme_toggle.text()
+    win.dock.set_collapsed(True, animate=False)
+    qapp.processEvents()
+    assert win.dock.width() == SPACING["studio_dock_collapsed"] == 52
 
-    # Sibling workspace collapsible rail also toggles cleanly
+    # Sibling workspace has no duplicate nav_rail and supports Split View via tab_host
     win.switch_app("spreadsheet")
     qapp.processEvents()
-    assert win.header_bar.lbl_title.text() == "HyperSheets Grid"
-    assert win.spreadsheet_workspace.nav_rail.is_collapsed is False
-    win.spreadsheet_workspace.nav_rail.set_collapsed(True, animate=False)
-    qapp.processEvents()
-    assert win.spreadsheet_workspace.nav_rail.width() == 64
+    assert win.tab_host.active_key() == "spreadsheet"
+    assert getattr(win.spreadsheet_workspace, "nav_rail", None) is None
+    assert "HyperSheets" in win.lbl_status_context.text()
+    assert win.toggle_split_view() is True
+    assert win.tab_host.is_split_active() is True
+    assert win.toggle_split_view() is False
+    assert win.tab_host.is_split_active() is False
 
     # 4. WorkerTaskRunner executes off-thread without blocking GUI thread
     ui_tid = threading.get_ident()
@@ -636,7 +642,7 @@ def test_fluent_shell_rail_collapse_header_and_worker_runner(qapp, tmp_path):
 
     win.worker_runner.submit(_heavy_fn, on_result=lambda tid: results.append(tid))
     qapp.processEvents()
-    assert win.header_bar.lbl_worker_status.property("busy") is True
+    assert win.header_bar.btn_jobs_badge.property("busy") is True
 
     deadline = time.monotonic() + 2.0
     while not results and time.monotonic() < deadline:
@@ -646,26 +652,29 @@ def test_fluent_shell_rail_collapse_header_and_worker_runner(qapp, tmp_path):
     assert len(results) == 1
     assert results[0] != ui_tid
     qapp.processEvents()
-    assert win.header_bar.lbl_worker_status.text() == "Ready"
+    assert win.header_bar.btn_jobs_badge.text() == "0 Tasks"
 
-    # 5. Deep debug invariants: no duplicate Docs pill on Welcome, silent telemetry Ready pill, lazy WebEngine
+    # 5. Deep debug invariants: lazy mounting, lazy WebEngine, silent telemetry
     win.switch_app("welcome")
     qapp.processEvents()
-    assert win.header_bar.btn_about.isVisible() is False
+    assert win.header_bar.btn_about.isVisible() is True
     assert win.welcome_screen.btn_about.isVisible() is True
-    assert win.vl1_workspace.viewport.web_view is None
-    assert win.loop100_workspace.viewport.web_view is None
+    assert not win.tab_host.is_mounted("vl1")
+    assert not win.tab_host.is_mounted("loop100")
 
     win._poll_telemetry_async()
     qapp.processEvents()
     assert win.worker_runner.active_count == 0
-    assert win.header_bar.lbl_worker_status.text() == "Ready"
+    assert win.header_bar.btn_jobs_badge.text() == "0 Tasks"
 
     for k in ("mc6", "vl1", "pdfviewer4", "500i", "loop100"):
         win.switch_app(k)
         qapp.processEvents()
+        assert win.tab_host.active_key() == k
         assert win.header_bar.btn_about.isVisible() is True
-        win.toggle_nav_rail(animate=False)
+        win.dock.toggle_collapsed(animate=False)
         qapp.processEvents()
-        win.toggle_nav_rail(animate=False)
+        win.dock.toggle_collapsed(animate=False)
+    assert win.vl1_workspace.viewport.web_view is None
+    assert win.loop100_workspace.viewport.web_view is None
     win.close()

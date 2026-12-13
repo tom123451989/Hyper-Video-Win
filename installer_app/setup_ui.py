@@ -1,4 +1,4 @@
-"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v3.0.0.
+"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v4.0.0 (Aurora Studio).
 
 Hybrid Architecture:
   - Step 1: Hero Welcome screen (Icon, Version, Install CTA, Customize options drawer)
@@ -37,8 +37,8 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Hyper Set Tools"
-APP_VERSION = "3.0.0"
-APP_SUBTITLE = "11-in-1 Desktop Video, Mantra, Markdown, PDF, Grid & Spreadsheet Suite"
+APP_VERSION = "4.0.0"
+APP_SUBTITLE = "Aurora Studio • 11-in-1 Desktop Video, Mantra, Markdown, PDF, Grid & Spreadsheet Suite"
 
 
 def _res_path(rel_path: str) -> str:
@@ -168,7 +168,7 @@ class CustomSetupWindow(QWidget):
             """
             QFrame#InstallerShell {
                 background-color: #0e131f;
-                border: 1px solid #2b364d;
+                border: 1px solid #28344b;
                 border-radius: 14px;
             }
             QLabel { color: #f1f5f9; font-family: "Segoe UI Variable", "Segoe UI", sans-serif; }
@@ -176,7 +176,7 @@ class CustomSetupWindow(QWidget):
             QLabel#Badge {
                 background: rgba(56, 189, 248, 0.14);
                 color: #38bdf8;
-                border: 1px solid rgba(56, 189, 248, 0.35);
+                border: 1px solid rgba(56, 189, 248, 0.42);
                 border-radius: 10px;
                 padding: 3px 10px;
                 font-size: 11px;
@@ -275,7 +275,7 @@ class CustomSetupWindow(QWidget):
 
         badge_row = QHBoxLayout()
         badge_row.addStretch()
-        lbl_ver = QLabel(f"v{APP_VERSION}  •  Windows 11 Edition")
+        lbl_ver = QLabel(f"v{APP_VERSION}  •  Aurora Studio Edition")
         lbl_ver.setObjectName("Badge")
         badge_row.addWidget(lbl_ver)
         badge_row.addStretch()

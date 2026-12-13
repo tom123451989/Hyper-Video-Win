@@ -143,8 +143,9 @@ def test_mainwindow_11_app_integration_and_persistence(tmp_path):
 
 def test_custom_installer_ui_steps():
     _app()
-    from installer_app.setup_ui import CustomSetupWindow
+    from installer_app.setup_ui import APP_VERSION, CustomSetupWindow
 
+    assert APP_VERSION == "4.0.0"
     setup = CustomSetupWindow()
     assert setup.stack.count() == 3
     assert setup.stack.currentIndex() == 0

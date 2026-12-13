@@ -10,7 +10,7 @@ set -euo pipefail
 
 APP_NAME="Hyper Set Tools"
 PKG_NAME="hypersettools"
-VERSION="3.0.0"
+VERSION="4.0.0"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -103,14 +103,16 @@ Installed-Size: ${INSTALLED_SIZE_KB}
 Depends: ffmpeg, xdg-utils, libxcb-cursor0, libxcb-xinerama0, libxkbcommon-x11-0, libgl1, libegl1, libdbus-1-3, libfontconfig1
 Maintainer: Chotu TPP <https://github.com/tom123451989/Hyper-Video-Win>
 Homepage: https://github.com/tom123451989/Hyper-Video-Win
-Description: Hyper Set Tools Suite (Video, MP4Auto, Renamer, Text Writer, Mantra Jaap & HyperSheets)
- All-in-one production media, file, Markdown, Mantra Jaap & Spreadsheet suite by Chotu TPP:
-  - HyperVideo Win: High-speed multi-round video speedup, stream-copy join & telemetry
+Description: Hyper Set Tools v4.0.0 Aurora Studio (11-App Media, Docs, Mantra & Spreadsheet Suite)
+ All-in-one production media, file, Markdown, Mantra Jaap, PDF, grid & spreadsheet suite by Chotu TPP:
+  - Aurora Studio Shell: Lazy workspace factory, 44px StudioTopBar tabs, 52px SVG StudioAppDock, Split View & Focus Mode (F11)
+  - HyperVideo Win: High-speed multi-round video speedup, stream-copy join, per-job Auto-Chain & telemetry
   - MP4Auto Processor: Cumulative prefix MP4 merger with automated folder retention
   - HyperBatch Renamer: Atomic batch renamer with sequential/template modes & safe undo
-  - Text Writer: Freeze-proof rolling 2-3 page Markdown notebook with live split preview
-  - Mantra Jaap: Offline daily jaap & 108-bead physical mala counter with custom shortcut mapping
-  - HyperSheets Grid: Full spreadsheet studio with formulas, merges, SQLite workbooks & .xlsx I/O
+  - Text Writer: Freeze-proof rolling 2-100 page Markdown notebook with live split preview
+  - Mantra Jaap & MC6: Offline jaap/108-bead mala & hyper-ops (1-10) counter with daily history
+  - HyperSheets Grid: Virtualized QTableView spreadsheet with 4-quadrant Freeze Panes, formulas & .xlsx I/O
+  - VL1 Grid, PDFViewer4, 500x Image Grid & 100x Audio Looper: Complete offline media & document suite
  Bundles full source code and offline HTML documentation inside /opt/HyperSetTools.
 EOF
 

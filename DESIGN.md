@@ -1,7 +1,7 @@
-# Hyper Set Tools — Windows 11 Fluent Design System (`DESIGN.md`)
+# Hyper Set Tools v4.0.0 — Aurora Studio Design System (`DESIGN.md`)
 
-**Stack:** Pure Python + **PySide6** (`>= 6.6.0`, QSS Fluent Tokens + `QPropertyAnimation` + `QThreadPool` Signal Bridges)  
-**Design Principles:** Windows 11 Mica/Fluent elevation, tactile micro-interactions, clear typographic hierarchy, strict **8px spacing grid**, zero UI-thread blocking.
+**Stack:** Pure Python + **PySide6** (`>= 6.6.0`, Compiled `ThemeTokens` QSS + `QSvgRenderer` Vector Icons + `QPropertyAnimation` + `QThreadPool` Signal Bridges)  
+**Design Principles:** Painted Mica/Fluent elevation (zero per-card `QGraphicsDropShadowEffect` CPU raster overhead), crisp 1px hairline borders, clear typographic hierarchy, strict **8px spacing grid**, sub-300ms lazy workspace boot, zero UI-thread blocking.
 
 ---
 
@@ -11,7 +11,7 @@
 | Token | Hex Value | Usage | Contrast / Notes |
 | --- | --- | --- | --- |
 | `--bg-canvas` | `#0E131F` | Main workspace & scrollable viewport canvas | Primary midnight obsidian canvas |
-| `--bg-chrome` | `#0B0F1A` | Collapsible Left Navigation Rail (`#Sidebar`) & Top Header Bar (`#TopHeaderBar`) | Anchors persistent chrome & Windows 11 DWM titlebar seamlessly |
+| `--bg-chrome` | `#0B0F1A` | Studio Top Bar (`#StudioTopBar`), SVG App Dock (`#StudioAppDock`), Status Bar (`#StudioStatusBar`) | Anchors persistent chrome & Windows 11 DWM titlebar seamlessly |
 | `--bg-surface` | `#161D2E` | Modular `FluentCard` (`QFrame#Card`, `#WelcomeCard`) elevated containers | Distinct from canvas via 1px hairline + elevation |
 | `--bg-surface-hover` | `#1B2438` | Interactive card / nav hover background | Crisp hover clarity |
 | `--bg-subtle` | `#0B101B` | Input fields, nested option boxes (`#NestedOptionsFrame`), telemetry chips | Recessed input depth |
@@ -45,7 +45,7 @@
 | Warning / Paused | `#634C00` / `#FFD700` | `#FFF4CE` / `#8A6100` | Crash recovery notice, pause, validation alert |
 | Error / Destructive | `#6E121B` / `#FF99A4` | `#FDE7E9` / `#A80000` | Failed job, dangerous action (`#DangerBtn`), collision |
 
-*(The suite also preserves **Liquid Glass** and **Neumorphism** theme presets selectable from the theme switcher while keeping Dark Primary and Light Mode as the fast one-click toggle.)*
+*(The suite compiles **Obsidian Dark**, **Alabaster Light**, **Liquid Glass**, and **Neumorphism** cleanly from `ThemeTokens` (`gui/theme.py`) into compact `<18KB` QSS with painted bevels and zero `QGraphicsDropShadowEffect` overhead.)*
 
 ---
 
@@ -71,34 +71,38 @@
 Every structural dimension adheres to **multiples of 8px** (`4px` micro, `8px` tight, `16px` standard card padding & gap, `24px` workspace margin, `32px` major rhythm):
 
 ```
-+-------------------------------------------------------------------------------+
-| [☰]  Hyper Set Tools  •  Workspace Title   | [Worker Status] [Ctrl+K] [Theme] |  56px (7×8) Top Header Bar
-+-----------+-------------------------------------------------------------------+
-| Nav Rail  |  Banner Alerts (16px gutter, dismissable, Signal-driven)          |
-|  240px    |  +-----------------------------+  +-----------------------------+ |
-| (or 64px  |  | Modular FluentCard          |  | Modular FluentCard          | |
-| collapsed |  | 1px border · 8px radius     |  | 1px border · 8px radius     | |
-| icon mode)|  | 16px internal padding       |  | 16px internal padding       | |
-|           |  +-----------------------------+  +-----------------------------+ |
-|           |                     16px vertical & column gap                    |
-+-----------+-------------------------------------------------------------------+
++------------------------------------------------------------------------------------+
+| [Hub] [Tab 1 ×] [Tab 2 ×]  |  [CPU/RAM] [N Tasks] [Ctrl+K] [Split] [F11] [Theme]   |  44px StudioTopBar
++------+------------------------------------------------------------------+----------+
+| Dock |  WorkspaceTabHost (Single Active Tab or QSplitter Dual Split)    | Activity |
+| 52px |  +-----------------------------+  +-----------------------------+ |  Drawer  |
+| SVG  |  | Modular FluentCard          |  | Modular FluentCard          | |  (320px  |
+| (or  |  | 1px border · 12px radius    |  | 1px border · 12px radius    | | slide-   |
+| 220px|  | 16px internal padding       |  | 16px internal padding       | |  over)   |
+| pin) |  +-----------------------------+  +-----------------------------+ |          |
++------+------------------------------------------------------------------+----------+
+| Aurora Studio Hub • Context Status             Ctrl+K Palette • F11 Focus • Ctrl+B |  28px StudioStatusBar
++------------------------------------------------------------------------------------+
 ```
 
 ### Key Geometric Tokens
-- **Top Header Bar (`#TopHeaderBar`):** `56px` fixed height (`7 × 8px`), `16px` horizontal padding, `8px` control spacing, `1px solid` bottom hairline border.
-- **Collapsible Left Navigation Rail (`CollapsibleNavRail` / `#Sidebar`):**
-  - Expanded width: `240px` (`30 × 8px`) with icon + label items (`8px` horizontal margins, `8px` vertical padding, `6px` pill radius, `3px` active left indicator).
-  - Collapsed width: `64px` (`8 × 8px`) compact icon-only rail with rich hover tooltips and smooth `160ms` `OutCubic` `QPropertyAnimation`.
+- **Studio Top Bar (`StudioTopBar` / `#StudioTopBar`):** `44px` fixed height (`studio_topbar_height`), pinned Hub button, scrollable closable workspace tabs, live telemetry pill, active task badge, `Ctrl+K` Command Palette, Split View toggle, `F11` Focus Mode toggle, 4-theme switcher, About, and Activity Bell.
+- **Studio App Dock (`StudioAppDock` / `#StudioAppDock`):**
+  - Collapsed width: `52px` (`studio_dock_collapsed`) SVG icon-only rail with hover tooltips (`gui/icons.py`).
+  - Expanded width: `220px` (`studio_dock_expanded`) with app labels and pinned favorite reordering (`160ms` `OutCubic` `QPropertyAnimation`, `Ctrl+B`).
+- **Studio Status Bar (`#StudioStatusBar`):** `28px` compact context & shortcut footer (`studio_statusbar_height`).
+- **Workspace Tab Host (`WorkspaceTabHost`) & Overlays:** Singleton lazy workspace mounting (`gui/workspace_registry.py`), side-by-side `QSplitter` Split View, non-blocking bottom-right `ToastOverlay`, and slide-over `ActivityDrawer`.
 - **Modular Content Cards (`FluentCard`):**
   - `border: 1px solid` hairline (`--border-hairline`)
-  - `border-radius: 8px` (`1 × 8px`)
+  - `border-radius: 12px` (`13px` on `#WelcomeCard`)
   - `padding: 16px` (`2 × 8px`), inter-card gutter `16px` (`2 × 8px`).
 
 ---
 
-## 4. Threading & UI Responsiveness Architecture
+## 4. Threading, Caching & UI Responsiveness Architecture
 
 Heavy workloads **never** run on the Qt GUI event loop (`MainWindow` thread):
-1. **Typed Qt `Signal` Bridges (`SchedulerBridge`, `MP4AutoBridge`, `WorkerTaskRunner`):** All FFmpeg encodes, FFprobe inspections, folder scans, GitHub Release HTTP checks, hardware telemetry sampling, and archive writes execute on dedicated background threads / `QThreadPool` workers (`setAutoDelete(True)`) and marshal state updates strictly back to the main thread via Qt Signals.
-2. **Header Worker Pill Feedback:** `WorkerTaskRunner` tracks active asynchronous tasks (`active_count_changed(int)`) and updates the non-blocking header indicator pill live (`Ready` vs `Active Tasks (N)`).
-3. **Cohesive Action Naming:** Buttons use clear active verbs matching user outcomes (`Queue Job`, `Scan Folder`, `Save Workbook`), avoiding vague copy or unrequested decorative chrome.
+1. **Lazy Workspace Factory & Clean Unmount:** `MainWindow` boots only core DB/scheduler/chrome without importing heavy `gui.tab_*` modules (`<300ms` boot). Closing a tab flushes pending state and calls `dispose_workspace()` cleanly.
+2. **Typed Qt `Signal` Bridges (`SchedulerBridge`, `MP4AutoBridge`, `WorkerTaskRunner`):** All FFmpeg encodes, FFprobe inspections, folder scans, GitHub Release HTTP checks, hardware telemetry sampling, and headless post-job Auto-Chains execute on dedicated background threads / `QThreadPool` workers (`setAutoDelete(True)`) and marshal state updates strictly back to the main thread via Qt Signals.
+3. **Cached Async Hardware & `ffprobe` Media Cache:** `HardwareManager(defer_probe=True)` loads persisted GPU profiles immediately and refreshes off-thread; `VideoEngine` caches `ffprobe` metadata in SQLite `media_probe_cache` keyed by `(path, size, mtime_ns)`.
+4. **Debounced SQLite Writer & Virtualized Views:** High-frequency settings writes coalesce via `db.set_setting_debounced(...)` (auto-flushed on export and shutdown), and `HyperSheets` uses a sparse `QTableView` + `QAbstractTableModel` with shared 4-quadrant Freeze Panes for 60 FPS scrolling.

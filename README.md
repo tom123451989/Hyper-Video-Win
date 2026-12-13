@@ -1,8 +1,8 @@
-# Hyper Set Tools v3.0.0
+# Hyper Set Tools v4.0.0 (Aurora Studio)
 
 **Cross-Platform 11-App Media, Mantra, File, Markdown, Document, Grid & Spreadsheet Suite** — by **Chotu TPP**
 
-Available natively for **Windows 11/10**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** with hardware-accelerated FFmpeg encoding, 4 studio GUI themes (**Dark Fluent**, **Light Fluent**, **Liquid Glass**, and **Neumorphism Soft-UI**), Cloud Backup & Retrieve (Google Drive, Dropbox, OneDrive, iCloud, WebDAV), bundled source code, offline HTML documentation, Global Database backup/restore, and persistent user data across upgrades and uninstalls.
+Available natively for **Windows 11/10**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** with a sub-300ms **Aurora Studio** multi-tabbed workspace shell, Split View, Focus Mode (`F11`), Universal Drag-and-Drop Hub, virtualized 60 FPS `HyperSheets`, cached async hardware & `ffprobe` discovery, debounced SQLite writes, per-job headless Auto-Chain, 4 compiled zero-lag themes (**Dark Fluent**, **Light Fluent**, **Liquid Glass**, **Neumorphism**), and Cloud Backup & Retrieve.
 
 ---
 
@@ -13,17 +13,27 @@ Download the latest installers for your operating system from the **[GitHub Rele
 | Operating System | Recommended Installer | Alternative / Portable | What's Included |
 | :--- | :--- | :--- | :--- |
 | **Windows (10/11)** | `HyperSetTools_Setup.exe` | `HyperSetTools_Win64_Portable.zip` | Frameless Windows 11 custom GUI installer + Inno Setup backend (`--onedir` app, Qt6/WebEngine/Pdf, FFmpeg, FFprobe, AppUserModelID shortcuts, docs & source) |
-| **Ubuntu / Debian / Linux** | `HyperSetTools_3.0.0_linux_amd64.deb` | `HyperSetTools_3.0.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB & WebEngine libs, FFmpeg integration, docs & source |
-| **macOS (Apple Silicon & Intel)** | `HyperSetTools_3.0.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+| **Ubuntu / Debian / Linux** | `HyperSetTools_4.0.0_linux_amd64.deb` | `HyperSetTools_4.0.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB & WebEngine libs, FFmpeg integration, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_4.0.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+
+---
+
+## ✨ Aurora Studio v4.0.0 Shell & Architecture
+
+- **Lazy Workspace Factory:** `MainWindow` boots directly into the Hub without loading heavy `gui.tab_*` modules, mounting each of the 11 workspaces on demand and freeing memory/timers cleanly on tab close.
+- **44px `StudioTopBar` & 52px SVG `StudioAppDock`:** Open multiple closable workspace tabs across the top bar, pin favorite apps on the animated `52px ↔ 220px` SVG dock (`Ctrl+B`), and jump to any workspace, workbook, preset, or split pair via `Ctrl+K` Command Palette.
+- **Split View & Focus Mode (`F11`):** Run any two workspaces side-by-side inside `WorkspaceTabHost` or press `F11` to hide chrome for distraction-free focus.
+- **Category-Balanced Universal Drop Hub:** Search, filter by category (`Media`, `Docs`, `Grids`, `Practice`), resume from *Continue Recent*, or drop any local file/folder onto the Universal Drop Zone to open its matching workspace.
+- **Cached Async Engine & Debounced SQLite:** `HardwareManager(defer_probe=True)` and `VideoEngine` cache GPU/encoder profiles and `ffprobe` metadata in SQLite alongside a debounced settings writer (`flush_pending_settings` on export/close).
 
 ---
 
 ## 🚀 Suite Applications (11 Workspaces)
 
-All eleven applications open from a unified **Welcome Screen** featuring quick switching (**Switch App / Home**), `Ctrl+K` Command Palette, **Theme Selector & Dark/Light Mode** toggle, **Global DB ▾** backup/restore menu, **☁️ Cloud Backup**, **About & Docs**, and a built-in **Source Code** developer portal:
+All eleven applications launch from the **Aurora Studio Hub** featuring **StudioTopBar** tabs, **StudioAppDock** favorites, `Ctrl+K` Command Palette, **Split View**, `F11` **Focus Mode**, **Theme Selector & Dark/Light Mode**, **Global DB ▾** backup/restore menu, **☁️ Cloud Backup**, **About & Docs**, and a built-in **Source Code** developer portal:
 
-1. **⚡ HyperVideo Win (Multi-Round Speed & Concat)**
-   - High-speed recursive video speedup (`0.001x` to `1,000,000,000,000x`), stream-copy joining (`-c copy`), and uncapped repeat rounds using scientific notation math.
+1. **⚡ HyperVideo Win (Multi-Round Speed & Concat + Auto-Chain)**
+   - High-speed recursive video speedup (`0.001x` to `1,000,000,000,000x`), stream-copy joining (`-c copy`), uncapped repeat rounds, and **Per-Job Headless Auto-Chain** (automatically run a saved *HyperBatch Renamer Preset* or drop verified output into *MP4Auto Processor*).
    - Multi-GPU scheduling (`NVIDIA NVENC`, `AMD AMF`, `Intel QSV`, `Apple VideoToolbox`) + all-core CPU (`libx264` / `libx265`) encoding.
    - Audio speed-up chains (`atempo` + `asetrate`), volume boost, **True-Peak Studio Limiter**, and EBU R128 loudness leveling.
    - Real-time telemetry gauges, live `-progress pipe:1` speed/FPS/ETA, process **Pause / Resume** (`NtSuspendProcess` on Windows, `SIGSTOP`/`SIGCONT` on Linux/macOS), disk-space forecasting, and SQLite WAL **Crash Recovery**.
@@ -47,8 +57,8 @@ All eleven applications open from a unified **Welcome Screen** featuring quick s
    - Calm offline-first daily jaap counter with deity picture upload, editable mantra text, isolated practice sessions, and unified Digital + Physical Bead mala tracking (`108` jaap per mala).
    - **Dual Keyboard Counting:** Count `+1` with `Space` **plus** any user-mapped custom keyboard key (`🎯 Map Key` / `Reset`, persisted in SQLite), alongside smart Undo, gentle chime feedback, and full Android Capacitor `.json` backup export/import.
 
-6. **📊 HyperSheets Grid (Desktop Spreadsheet Suite)**
-   - Multi-sheet spreadsheet workspace backed by SQLite WAL workbook storage (`spreadsheets` table) with live multi-cell selection preservation, Formula Bar, Find & Replace, Sort, and Filter.
+6. **📊 HyperSheets Grid (Virtualized 60 FPS Spreadsheet Suite)**
+   - Sparse virtualized `QTableView` + `HyperSheetTableModel` engine with shared 4-quadrant **Freeze Panes**, backed by SQLite WAL workbook storage (`spreadsheets` table) with live multi-cell selection preservation, Formula Bar, Find & Replace, Sort, and Filter.
    - Supports formulas (`SUM`, `AVERAGE`, `COUNT`, `MIN`, `MAX`, `IF`, `$`-anchored references), fills, font styles, borders, cell merging, Copy/Cut/Paste, Undo/Redo, and `.xlsx` / `.csv` / `.tsv` / `.json` / `.html` / PDF export.
 
 7. **⚡ Hyper Mantra Counter (MC6 Hyper-Scale Engine)**
@@ -83,7 +93,7 @@ All eleven applications open from a unified **Welcome Screen** featuring quick s
 ### Ubuntu / Debian / Linux
 - **Option A — Native `.deb` Package (Ubuntu / Debian):**
   ```bash
-  sudo apt install ./HyperSetTools_3.0.0_linux_amd64.deb
+  sudo apt install ./HyperSetTools_4.0.0_linux_amd64.deb
   hypersettools
   ```
 - **Option B — One-Command Universal Linux Installer** *(Ubuntu, Debian, Mint, Pop!\_OS, Fedora, Arch, openSUSE)*:
@@ -103,7 +113,7 @@ All eleven applications open from a unified **Welcome Screen** featuring quick s
 
 ### macOS (Apple Silicon & Intel)
 - **Option A — `.dmg` Installer:**
-  Open `HyperSetTools_3.0.0_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
+  Open `HyperSetTools_4.0.0_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
   *(If macOS Gatekeeper prompts on first launch of an unsigned open-source app: Right-click **Hyper Set Tools.app** → **Open**.)*
 - **Option B — Double-Click / Terminal Installer (auto-installs Homebrew, Python 3 & FFmpeg):**
   Double-click `install_macos.command` in Finder, or run:
@@ -120,7 +130,7 @@ All eleven applications open from a unified **Welcome Screen** featuring quick s
 
 ## 💾 User Data Persistence & Global Database Backup
 
-All 6 applications store settings, job history, MP4Auto folder/retention rules, HyperBatch undo logs/templates, Text Writer rolling state & custom paste key, Mantra Jaap mantras/sessions/shortcuts, and HyperSheets workbooks in a single unified SQLite WAL database (`hyper_video.db`), retained automatically across upgrades:
+All 11 applications store settings, job history, MP4Auto folder/retention rules, HyperBatch undo logs/templates, Text Writer rolling state & custom paste key, Mantra Jaap & MC6 sessions/shortcuts, HyperSheets workbooks, media probe caches, and viewer states in a single unified SQLite WAL database (`hyper_video.db`), retained automatically across upgrades:
 
 | OS | Default Database Path |
 | :--- | :--- |
@@ -142,7 +152,7 @@ Use **🗄️ Global DB ▾** on the Welcome Screen (or the **Global Database** 
 # Hardware & FFmpeg probe check
 python main.py --test-hardware
 
-# Run automated test suite (76 tests)
+# Run automated test suite (105 tests)
 python -m pytest tests/ -v
 ```
 
@@ -186,22 +196,27 @@ Hyper-Video-Win/
 │   ├── loop100_engine.py        # 100x audio looper & 10-batch range HTML/state engine
 │   └── cloud_backup.py          # Google Drive, Dropbox, OneDrive & WebDAV backup providers
 ├── gui/
-│   ├── main_window.py           # Welcome switcher, Global DB handlers & 11-app host window
-│   ├── welcome_screen.py        # 11-app launcher cards, Global DB, Cloud Backup & Source portal
-│   ├── web_host.py              # Guarded QtWebEngine viewport & shared NavRail builder
+│   ├── main_window.py           # Aurora Studio lazy-loading shell, Split View, Focus Mode & Global DB
+│   ├── studio_chrome.py         # StudioTopBar (44px), StudioAppDock (52px SVG), WorkspaceTabHost, ToastOverlay, ActivityDrawer
+│   ├── workspace_registry.py    # Static metadata & lazy workspace factory + universal file routing
+│   ├── icons.py                 # Theme-tinted SVG vector icon engine (QtSvg + QPainter fallback)
+│   ├── theme.py                 # Compiled ThemeTokens QSS engine (4 themes, zero drop-shadow overhead)
+│   ├── welcome_screen.py        # Aurora Studio Hub: search, category pills, Continue Recent & Universal Drop Zone
+│   ├── web_host.py              # Guarded QtWebEngine viewport & shared compat chrome helpers
+│   ├── tab_spreadsheet.py       # Virtualized HyperSheets QTableView + 4-quadrant Freeze Panes
 │   ├── tab_hyper_mantra.py      # MC6 Hyper Mantra Counter & Daily Analytics UI
 │   ├── tab_vl1_grid.py          # VL1 MP4 Grid Player (1–10K) UI
 │   ├── tab_pdf_viewer.py        # PDF Thumbnail Viewer + High-Res Inspector UI
 │   ├── tab_image_grid.py        # 500x Image Grid GPU QPainter canvas UI
 │   ├── tab_loop100.py           # 100x Audio Looper UI
-│   └── ...                      # Existing 6 app tabs, dialogs, Fluent components & 4 themes
+│   └── ...                      # HyperVideo, MP4Auto, Renamer, Text Writer, Mantra Jaap, About & Cloud Backup
 ├── installer_app/               # Windows 11 frameless PySide6 Setup bootstrapper & .spec
 ├── build_release.py             # One-click Windows --onedir + Custom Setup release builder
 ├── linux/                       # .deb/.tar.gz packager & Linux dev setup
 ├── macos/                       # .app/.dmg packager & macOS dev setup
 ├── docs/USER_GUIDE.html         # Complete offline HTML documentation
 ├── resources/                   # App icons (icon.ico, icon.png)
-├── tests/                       # 56 automated unit, E2E, GUI & cross-platform tests
+├── tests/                       # 105 automated unit, E2E, GUI, v4 architecture & cross-platform tests
 └── .github/workflows/           # CI builds for Ubuntu, macOS, Windows & GitHub Releases
 ```
 
