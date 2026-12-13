@@ -9,6 +9,8 @@ import sys
 import time
 from unittest.mock import patch
 
+import pytest
+
 
 def test_db_v4_debounce_flush_and_media_probe_cache(tmp_path):
     from core.database import JobDatabase
@@ -264,3 +266,98 @@ def test_video_engine_probe_media_cache_hit_and_invalidation(tmp_path):
         assert mock_probe2.call_count == 1
 
     db.close()
+
+
+@pytest.fixture
+def qapp():
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
+    return app
+
+
+def test_icons_and_compiled_aurora_theme(qapp):
+    from gui.icons import APP_ICON_KEYS, get_svg_icon, render_svg_pixmap
+    from gui.theme import THEME_CHOICES, ThemeTokens, THEME_TOKENS, get_theme_stylesheet, apply_theme_effects
+    from PySide6.QtWidgets import QFrame
+
+    expected_keys = {
+        "welcome", "hypervideo", "mp4auto", "renamer", "textwriter",
+        "mantrajaap", "spreadsheet", "mc6", "vl1", "pdfviewer4",
+        "500i", "loop100", "settings", "split", "cloud", "bell", "search",
+    }
+    assert expected_keys.issubset(set(APP_ICON_KEYS.keys()))
+
+    for key in APP_ICON_KEYS:
+        pm = render_svg_pixmap(key, "#38BDF8", 24)
+        assert not pm.isNull() and pm.width() >= 24 and pm.height() >= 24
+        assert not get_svg_icon(key).isNull()
+
+    # Unknown icon falls back cleanly without returning a null pixmap
+    fallback_pm = render_svg_pixmap("nonexistent_icon_xyz", "#F1F5F9", 20)
+    assert not fallback_pm.isNull()
+
+    qss_dark = get_theme_stylesheet("dark")
+    qss_glass = get_theme_stylesheet("liquid_glass")
+    qss_light = get_theme_stylesheet("light")
+    qss_neu = get_theme_stylesheet("neumorphism")
+
+    for qss in (qss_dark, qss_glass, qss_light, qss_neu):
+        assert len(qss) < 18000  # Compiled compact QSS instead of 54KB duplicate templates
+        for selector in (
+            "#StudioTopBar", "#StudioTabBtn", "#StudioAppDock", "#StudioStatusBar",
+            "#ToastCard", "#ActivityDrawer", "#DropZoneCard", "#CategoryPill",
+            "#PrimaryBtn", "#SecondaryBtn", "#DangerBtn", "#Card", "#WelcomeCard",
+            "#Sidebar", "#TopHeaderBar",
+        ):
+            assert selector in qss, f"Missing selector {selector}"
+
+    assert "#0E131F" in qss_dark and "#0B0F1A" in qss_dark
+    assert len(THEME_CHOICES) == 4
+    assert isinstance(THEME_TOKENS["dark"], ThemeTokens)
+
+    card = QFrame()
+    card.setObjectName("WelcomeCard")
+    apply_theme_effects(card, "liquid_glass")
+    assert card.graphicsEffect() is None  # Zero CPU QGraphicsDropShadowEffect raster cost
+    apply_theme_effects(card, "neumorphism")
+    assert card.graphicsEffect() is None
+
+
+def test_icons_fallback_and_components_theme_tokens(qapp, monkeypatch):
+    import gui.icons as icons_mod
+    from gui.components import MetricGauge, SPACING
+    from gui.theme import apply_theme_effects, get_theme_tokens
+    from PySide6.QtWidgets import QFrame, QGraphicsDropShadowEffect
+
+    # Verify QPainter fallback produces valid non-null pixmaps when QtSvg is unavailable
+    monkeypatch.setattr(icons_mod, "_HAS_QTSVG", False)
+    icons_mod._PIXMAP_CACHE.clear()
+    for key in ("hypervideo", "mantrajaap", "split", "welcome"):
+        pm = icons_mod.render_svg_pixmap(key, "#38BDF8", 24)
+        assert not pm.isNull() and pm.width() == 24 and pm.height() == 24
+        assert not icons_mod.get_svg_icon(key, "#38BDF8", 20).isNull()
+    icons_mod._PIXMAP_CACHE.clear()
+
+    # Verify SPACING v4 tokens and MetricGauge integration with ThemeTokens
+    assert SPACING["studio_topbar_height"] == 44
+    assert SPACING["studio_statusbar_height"] == 28
+    assert SPACING["studio_dock_collapsed"] == 52
+    assert SPACING["studio_dock_expanded"] == 220
+
+    gauge = MetricGauge("CPU")
+    gauge.set_value(42.0, 100.0, "Normal")
+    for name in ("dark", "light", "liquid_glass", "neumorphism"):
+        gauge.apply_theme(name)
+        assert get_theme_tokens(name).progress_bg in gauge.progress.styleSheet()
+
+    # Any legacy QGraphicsDropShadowEffect on child frame is cleared by apply_theme_effects
+    host = QFrame()
+    child = QFrame(host)
+    child.setObjectName("Card")
+    child.setGraphicsEffect(QGraphicsDropShadowEffect(child))
+    assert child.graphicsEffect() is not None
+    apply_theme_effects(host, "liquid_glass")
+    assert child.graphicsEffect() is None

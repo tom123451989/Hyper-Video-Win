@@ -15,11 +15,11 @@ from PySide6.QtCore import (
     Qt, Signal, QObject, QRunnable, QThreadPool,
     QPropertyAnimation, QEasingCurve,
 )
-from PySide6.QtGui import QFont, QColor, QPixmap
+from PySide6.QtGui import QPixmap
 
-from gui.theme import is_dark_theme, THEME_CHOICES
+from gui.theme import THEME_CHOICES, get_theme_tokens, is_dark_theme
 
-# Strict 8px spacing & sizing tokens (synced with DESIGN.md)
+# Strict 8px spacing & sizing tokens (synced with DESIGN.md + v4 Aurora Studio)
 SPACING = {
     "xs": 4,
     "sm": 8,
@@ -29,6 +29,10 @@ SPACING = {
     "header_height": 56,
     "rail_expanded": 240,
     "rail_collapsed": 64,
+    "studio_topbar_height": 44,
+    "studio_statusbar_height": 28,
+    "studio_dock_expanded": 220,
+    "studio_dock_collapsed": 52,
 }
 
 _ACTIVE_THEME = "dark"
@@ -417,21 +421,14 @@ class MetricGauge(QFrame):
         self.apply_theme(_ACTIVE_THEME)
 
     def apply_theme(self, theme: str) -> None:
-        key = (theme or "dark").lower()
-        if key in ("liquid_glass", "glass", "liquid"):
-            bg = "rgba(8, 20, 42, 165)"
-            chunk = "#3CEFFF"
-        elif key in ("neumorphism", "neumorphic", "soft"):
-            bg = "#D4DCE8"
-            chunk = "#4D74F9"
-        else:
-            bg = "#1a1a1a" if key == "dark" else "#E5E5E5"
-            chunk = "#0078D4" if key == "dark" else "#0067B8"
+        tokens = get_theme_tokens(theme)
+        bg = tokens.progress_bg
+        chunk = tokens.accent
 
         if self._current_pct > 90:
-            chunk = "#E81123"
+            chunk = tokens.toast_error
         elif self._current_pct > 75:
-            chunk = "#FFB900" if is_dark_theme(key) else "#C78500"
+            chunk = tokens.toast_warning
 
         self.progress.setStyleSheet(f"""
             QProgressBar {{ background-color: {bg}; border: none; border-radius: 3px; }}
