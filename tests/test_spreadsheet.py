@@ -6,8 +6,8 @@ import json
 import os
 import sys
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QTableWidgetSelectionRange
+from PySide6.QtCore import QAbstractItemModel, Qt
+from PySide6.QtWidgets import QApplication
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
@@ -230,9 +230,13 @@ def test_spreadsheet_gui_integration_clipboard_undo_merge_and_themes(qapp, tmp_p
     assert win.welcome_screen.btn_open_spreadsheet is not None
     win.welcome_screen.btn_open_spreadsheet.click()
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 6
+    assert win.tab_host.active_key() == "spreadsheet"
 
     ws = win.spreadsheet_workspace
+    assert isinstance(ws.table.model(), QAbstractItemModel)
+    assert ws.frozen_top_table.model() is ws.table.model()
+    assert ws.frozen_left_table.model() is ws.table.model()
+    assert ws.frozen_corner_table.model() is ws.table.model()
     ws.table.setCurrentCell(0, 0)
     ws._on_cell_edited(0, 0, "10")
     ws._on_cell_edited(1, 0, "25")
@@ -250,7 +254,7 @@ def test_spreadsheet_gui_integration_clipboard_undo_merge_and_themes(qapp, tmp_p
 
     # Style, Fill, Borders, Merge (also proves multi-cell selection persists across toolbar actions!)
     ws.table.setCurrentCell(0, 1)
-    ws.table.setRangeSelected(QTableWidgetSelectionRange(0, 1, 2, 1), True)
+    ws.table.select_range(0, 1, 2, 1, True)
     ws._apply_bg_color("#FFF2CC")
     ws._apply_fg_color("#111111")
     ws._apply_borders("outer", "thin")
@@ -260,36 +264,36 @@ def test_spreadsheet_gui_integration_clipboard_undo_merge_and_themes(qapp, tmp_p
 
     # Cut / Copy / Paste TSV roundtrip
     ws.table.setCurrentCell(0, 0)
-    ws.table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 0), True)
+    ws.table.select_range(0, 0, 1, 0, True)
     ws.copy_selection()
     copied_tsv = qapp.clipboard().text() or ws._internal_clip_tsv
     assert parse_tsv_text(copied_tsv) == [["10"], ["25"]]
     ws.table.setCurrentCell(0, 3)
     ws.paste_at_cursor()
     qapp.processEvents()
-    assert ws.table.item(0, 3).text() == "10"
-    assert ws.table.item(1, 3).text() == "25"
+    assert ws.table.cell_value_at(0, 3) == "10"
+    assert ws.table.cell_value_at(1, 3) == "25"
 
     # Cut removes source values cleanly while preserving pasted destination
     ws.table.setCurrentCell(0, 3)
-    ws.table.setRangeSelected(QTableWidgetSelectionRange(0, 3, 1, 3), True)
+    ws.table.select_range(0, 3, 1, 3, True)
     ws.cut_selection()
     qapp.processEvents()
-    assert ws.table.item(0, 3).text() == ""
+    assert ws.table.cell_value_at(0, 3) == ""
     ws.table.setCurrentCell(0, 6)
     ws.paste_at_cursor()
     qapp.processEvents()
-    assert ws.table.item(0, 6).text() == "10"
-    assert ws.table.item(1, 6).text() == "25"
+    assert ws.table.cell_value_at(0, 6) == "10"
+    assert ws.table.cell_value_at(1, 6) == "25"
 
     # Fill Down check (with relative & $absolute ref formula)
     ws._on_cell_edited(0, 4, "=A1+$A$1")
     ws.table.setCurrentCell(0, 4)
-    ws.table.setRangeSelected(QTableWidgetSelectionRange(0, 4, 2, 4), True)
+    ws.table.select_range(0, 4, 2, 4, True)
     ws.fill_down_selection()
     qapp.processEvents()
-    assert ws.table.item(0, 4).text() == "20"
-    assert ws.table.item(1, 4).text() == "35"  # =A2+$A$1 -> 25 + 10
+    assert ws.table.cell_value_at(0, 4) == "20"
+    assert ws.table.cell_value_at(1, 4) == "35"  # =A2+$A$1 -> 25 + 10
 
     # Find & Replace All
     ws.edit_find_q.setText("25")
@@ -386,10 +390,10 @@ def test_v240_formulas_autofill_condformat_validation_freeze_charts(qapp, tmp_pa
 
     # Auto-fill drag handle execution on grid
     ws.table.setCurrentCell(1, 1)
-    ws.table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 2, 1), True)
+    ws.table.select_range(1, 1, 2, 1, True)
     ws.autofill_drag_to(3, 1)
     qapp.processEvents()
-    assert ws.table.item(3, 1).text() == "400"
+    assert ws.table.cell_value_at(3, 1) == "400"
 
     # Chart series extraction & SheetChartDialog rendering
     series = extract_chart_series(sh_gui, ws.evaluated, 0, 0, 3, 1)

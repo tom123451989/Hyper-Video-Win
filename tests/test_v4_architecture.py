@@ -953,3 +953,104 @@ def test_task5_mp4auto_time_and_disposed_bridge_guards(qapp, tmp_path, monkeypat
         ws.deleteLater()
         db.close()
 
+
+def test_task6_hypersheets_virtualized_model_shared_freeze_and_batch_perf(qapp, tmp_path):
+    """Task 6: Sparse QAbstractTableModel, 4-quadrant shared model, 5000-cell fill <0.5s, compact bar & lifecycle."""
+    from PySide6.QtCore import QAbstractItemModel, QTimer
+    from PySide6.QtWidgets import QTableView
+
+    from core.database import JobDatabase
+    from core.spreadsheet_engine import active_sheet, create_starter_workbook, save_workbook_to_db
+    from gui.components import CollapsibleNavRail
+    from gui.tab_spreadsheet import (
+        HyperSheetDelegate,
+        HyperSheetTableModel,
+        SpreadsheetTableView,
+        SpreadsheetWorkspace,
+    )
+
+    db = JobDatabase(str(tmp_path / "task6_sheets.db"))
+    wb_main = create_starter_workbook("Main Active Book")
+    save_workbook_to_db(db, wb_main, set_active=True)
+
+    wb_alt = create_starter_workbook("Palette Target Book")
+    wb_alt["sheets"][0]["cells"]["A1"] = {"raw": "FromPalette"}
+    save_workbook_to_db(db, wb_alt, set_active=False)
+
+    csv_file = tmp_path / "drop_data.csv"
+    csv_file.write_text("Item,Qty\nApple,12\nPear,8\n", encoding="utf-8")
+
+    ws = SpreadsheetWorkspace(db=db)
+    ws.show()
+    try:
+        # 1. No duplicate 240px CollapsibleNavRail; compact top workbook controls preserved
+        assert ws.findChildren(CollapsibleNavRail) == []
+        assert getattr(ws, "nav_rail", None) is None
+        ws.toggle_nav_rail()  # Safe no-op
+        assert ws.combo_workbooks.count() >= 1
+        assert ws.btn_new_wb is not None and ws.btn_save_db is not None
+
+        # 2. Virtualized QAbstractTableModel + QTableView + shared 4-quadrant model
+        assert isinstance(ws.table, SpreadsheetTableView)
+        assert isinstance(ws.table, QTableView)
+        assert isinstance(ws.table.model(), HyperSheetTableModel)
+        assert isinstance(ws.table.model(), QAbstractItemModel)
+        assert isinstance(ws.delegate, HyperSheetDelegate)
+        assert ws.frozen_top_table.model() is ws.table.model()
+        assert ws.frozen_left_table.model() is ws.table.model()
+        assert ws.frozen_corner_table.model() is ws.table.model()
+
+        # Freeze panes show shared model values without item cloning
+        ws._on_cell_edited(0, 0, "HeaderA")
+        ws._on_cell_edited(1, 1, "BodyB2")
+        ws._set_freeze(1, 1)
+        qapp.processEvents()
+        assert ws.frozen_corner_table.isVisible()
+        assert ws.frozen_corner_table.model().index(0, 0).data() == "HeaderA"
+        assert ws.table.isRowHidden(0) and ws.table.isColumnHidden(0)
+        ws._set_freeze(0, 0)
+
+        # 3. 5,000-cell batch fill under 0.5s (500 rows x 10 cols)
+        sh = active_sheet(ws.workbook)
+        sh["rowCount"] = 520
+        sh["colCount"] = 12
+        ws._render_sheet_to_grid(preserve_cursor=False)
+        for c in range(10):
+            sh["cells"][f"{chr(65 + c)}1"] = {"raw": str(c + 1)}
+        ws._render_sheet_to_grid(preserve_cursor=False)
+
+        ws.table.setCurrentCell(0, 0)
+        ws.table.select_range(0, 0, 499, 9, True)
+        t0 = time.perf_counter()
+        ws.fill_down_selection()
+        qapp.processEvents()
+        elapsed = time.perf_counter() - t0
+        assert elapsed < 0.5, f"5,000-cell batch fill took {elapsed:.3f}s (budget 0.5s)"
+        assert ws.table.cell_value_at(499, 9) == "10"
+        assert ws.table.cell_raw_at(499, 0) == "1"
+
+        # 4. open_workbook_by_id & open_file (drag/drop non-blocking)
+        ws.open_workbook_by_id(wb_alt["id"])
+        assert ws.workbook["id"] == wb_alt["id"]
+        assert ws.table.cell_value_at(0, 0) == "FromPalette"
+
+        ws.open_file(str(csv_file))
+        assert ws.table.cell_value_at(0, 0) == "Item"
+        assert ws.table.cell_value_at(1, 1) == "12"
+
+        # 5. Theme & lifecycle hooks (flush_state_to_db + dispose_workspace stops timers)
+        ws.apply_theme("light")
+        assert ws.delegate.dark_theme is False
+        ws.apply_theme("dark")
+        assert ws.delegate.dark_theme is True
+
+        ws.schedule_save()
+        ws.flush_state_to_db()
+        ws.dispose_workspace()
+        active_timers = [t for t in ws.findChildren(QTimer) if t.isActive()]
+        assert active_timers == [], f"Leaked active timers: {active_timers}"
+    finally:
+        ws.dispose_workspace()
+        ws.deleteLater()
+        db.close()
+
