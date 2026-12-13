@@ -480,6 +480,8 @@ class MainWindow(QMainWindow):
             w = getattr(self, attr, None)
             if w is not None and hasattr(w, "flush_to_db"):
                 w.flush_to_db()
+        if hasattr(self, "db") and hasattr(self.db, "flush_pending_settings"):
+            self.db.flush_pending_settings()
 
     def reload_all_from_db(self) -> None:
         """Reload theme, settings, queues, history, and all 11 app workspaces live from DB."""

@@ -7,11 +7,15 @@ Completely silent execution with zero command prompt window flickers.
 from __future__ import annotations
 import os
 import sys
+import json
 import shutil
 import ctypes
 import time
-from typing import Dict, List, Optional, Any, Set
+from typing import Dict, List, Optional, Any, Set, TYPE_CHECKING
 from dataclasses import dataclass, field
+
+if TYPE_CHECKING:
+    from core.database import JobDatabase
 
 try:
     import psutil
@@ -109,17 +113,144 @@ class HardwareTelemetry:
     gpu_devices: List[Dict[str, Any]] = field(default_factory=list)
 
 class HardwareManager:
-    def __init__(self, ffmpeg_bin: Optional[str] = None):
+    def __init__(
+        self,
+        ffmpeg_bin: Optional[str] = None,
+        db: Optional[JobDatabase] = None,
+        defer_probe: bool = False,
+    ):
         self.ffmpeg_bin = ffmpeg_bin or find_ffmpeg_binary("ffmpeg")
+        self.db = db
         self.nvidia_smi_path = self._find_nvidia_smi()
         self._compiled_encoders: Optional[Set[str]] = None
         self._probe_cache: Dict[str, bool] = {}
+        self._cache_valid: bool = False
         self._prev_idle = 0
         self._prev_kernel = 0
         self._prev_user = 0
         self._init_cpu_times()
         self.devices: List[GPUDevice] = []
-        self.refresh_devices()
+        if defer_probe:
+            self._load_cached_devices()
+        else:
+            self.refresh_devices()
+
+    def _get_ffmpeg_mtime(self) -> float:
+        """Return modification timestamp of configured FFmpeg binary (0.0 if unresolved)."""
+        path = self.ffmpeg_bin
+        if path and not os.path.isabs(path):
+            resolved = shutil.which(path)
+            if resolved:
+                path = resolved
+        try:
+            if path and os.path.isfile(path):
+                return os.path.getmtime(path)
+        except OSError:
+            pass
+        return 0.0
+
+    def _build_cache_key(self) -> List[Any]:
+        """Build cache key scoped to platform, ffmpeg binary path, and binary mtime."""
+        return [sys.platform, self.ffmpeg_bin or "", self._get_ffmpeg_mtime()]
+
+    def is_cache_valid(self) -> bool:
+        """Return True if hydrated devices match the current (platform, ffmpeg_bin, ffmpeg_mtime) key."""
+        return self._cache_valid
+
+    @staticmethod
+    def _static_cpu_device() -> GPUDevice:
+        """Return static CPU fallback device without spawning FFmpeg probe subprocesses."""
+        return GPUDevice(
+            index=0,
+            name="Host CPU Processor",
+            vendor="CPU",
+            vram_total_mb=0.0,
+            supported_codecs=["libx264"],
+            preferred_codec="libx264",
+            is_available=True,
+        )
+
+    def _load_cached_devices(self) -> None:
+        """Hydrate devices from DB hw_profile_cache_json without running subprocess probes."""
+        self._cache_valid = False
+        fallback = [self._static_cpu_device()]
+        if self.db is None:
+            self.devices = fallback
+            return
+        try:
+            raw = self.db.get_setting("hw_profile_cache_json")
+            if not raw:
+                self.devices = fallback
+                return
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                self.devices = fallback
+                return
+            current_key = self._build_cache_key()
+            stored_key = data.get("key")
+            self._cache_valid = (stored_key == current_key)
+            # Invalidate automatically when a structured (platform, ffmpeg_bin, mtime) key mismatches
+            if isinstance(stored_key, (list, tuple)) and list(stored_key) != current_key:
+                self.devices = fallback
+                return
+            raw_devices = data.get("devices")
+            if not isinstance(raw_devices, list) or not raw_devices:
+                self.devices = fallback
+                return
+            devs: List[GPUDevice] = []
+            for item in raw_devices:
+                if not isinstance(item, dict) or not item.get("name") or not item.get("vendor"):
+                    continue
+                codecs = item.get("supported_codecs")
+                codec_list = [str(c) for c in codecs] if isinstance(codecs, list) else []
+                devs.append(
+                    GPUDevice(
+                        index=int(item.get("index", 0)),
+                        name=str(item["name"]),
+                        vendor=str(item["vendor"]),
+                        vram_total_mb=float(item.get("vram_total_mb", 0.0)),
+                        driver_version=str(item.get("driver_version", "Unknown")),
+                        supported_codecs=codec_list,
+                        preferred_codec=str(
+                            item.get("preferred_codec") or (codec_list[0] if codec_list else "libx264")
+                        ),
+                        is_available=bool(item.get("is_available", True)),
+                    )
+                )
+            if not devs:
+                self.devices = fallback
+                return
+            if not any(d.vendor == "CPU" for d in devs):
+                devs.append(self._static_cpu_device())
+            self.devices = devs
+        except Exception:
+            self.devices = fallback
+
+    def _save_cached_devices(self) -> None:
+        """Persist discovered hardware profile to DB keyed by (platform, ffmpeg_bin, mtime)."""
+        if self.db is None:
+            return
+        payload = {
+            "key": self._build_cache_key(),
+            "devices": [
+                {
+                    "index": d.index,
+                    "name": d.name,
+                    "vendor": d.vendor,
+                    "vram_total_mb": d.vram_total_mb,
+                    "driver_version": d.driver_version,
+                    "supported_codecs": list(d.supported_codecs),
+                    "preferred_codec": d.preferred_codec,
+                    "is_available": d.is_available,
+                }
+                for d in self.devices
+            ],
+        }
+        try:
+            self.db.set_setting("hw_profile_cache_json", json.dumps(payload, ensure_ascii=False))
+            self._cache_valid = True
+        except Exception:
+            pass
 
     def _find_nvidia_smi(self) -> Optional[str]:
         """Locate nvidia-smi binary across PATH or OS standard directories."""
@@ -421,6 +552,7 @@ class HardwareManager:
         devs.append(cpu_dev)
 
         self.devices = devs
+        self._save_cached_devices()
         return self.devices
 
     def get_system_memory(self) -> tuple[float, float, float]:

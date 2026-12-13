@@ -1,0 +1,266 @@
+"""Tests for Hyper Set Tools v4.0 (Aurora Studio) core performance architecture."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import sys
+import time
+from unittest.mock import patch
+
+
+def test_db_v4_debounce_flush_and_media_probe_cache(tmp_path):
+    from core.database import JobDatabase
+
+    db = JobDatabase(str(tmp_path / "v4_core.db"))
+    assert db.get_connection().execute("PRAGMA temp_store;").fetchone()[0] == 2  # MEMORY
+    assert db.get_connection().execute("PRAGMA cache_size;").fetchone()[0] == -16384
+
+    db.set_setting_debounced("rapid_key", "v1", delay_ms=5000)
+    db.set_setting_debounced("rapid_key", "v2", delay_ms=5000)
+    flushed = db.flush_pending_settings()
+    assert flushed == 1
+    assert db.get_setting("rapid_key") == "v2"
+    assert db.flush_pending_settings() == 0
+
+    db.put_cached_media_probe("/tmp/clip.mp4", 1024, 999999, {"duration": 12.5, "fps": 30.0})
+    assert db.get_cached_media_probe("/tmp/clip.mp4", 1024, 999999)["duration"] == 12.5
+    # Stale size/mtime invalidates cache automatically (Review Focus #1)
+    assert db.get_cached_media_probe("/tmp/clip.mp4", 2048, 999999) is None
+    assert db.get_cached_media_probe("/tmp/clip.mp4", 1024, 111111) is None
+
+    jid = db.create_job(
+        {
+            "name": "ChainJob",
+            "input_file": "a.mp4",
+            "chain_action": "renamer_preset",
+            "chain_config_json": '{"preset":"Clip"}',
+        }
+    )
+    job = db.get_job(jid)
+    assert job["chain_action"] == "renamer_preset"
+    assert job["chain_config_json"] == '{"preset":"Clip"}'
+
+    db.update_job(jid, chain_action="mp4auto_watch", chain_config_json='{"profile":"fast"}')
+    job2 = db.get_job(jid)
+    assert job2["chain_action"] == "mp4auto_watch"
+    assert job2["chain_config_json"] == '{"profile":"fast"}'
+    db.close()
+
+
+def test_db_v4_debounce_auto_flushes_on_export_and_close(tmp_path):
+    from core.database import JobDatabase
+
+    db_path = str(tmp_path / "flush_hooks.db")
+    db = JobDatabase(db_path)
+
+    # 1. export_global_db flushes pending debounced settings
+    db.set_setting_debounced("deb_export_db", "val_db", delay_ms=5000)
+    snap_db = str(tmp_path / "snap.db")
+    db.export_global_db(snap_db)
+    assert db.get_setting("deb_export_db") == "val_db"
+
+    # 2. export_global_json flushes pending debounced settings
+    db.set_setting_debounced("deb_export_json", "val_json", delay_ms=5000)
+    payload = json.loads(db.export_global_json())
+    kv = {r["key"]: r["value"] for r in payload["tables"]["app_settings"]}
+    assert kv["deb_export_json"] == "val_json"
+
+    # 3. Direct set_setting cancels stale debounced overwrite for same key
+    db.set_setting_debounced("race_key", "stale_val", delay_ms=5000)
+    db.set_setting("race_key", "fresh_val")
+    assert db.flush_pending_settings() == 0
+    assert db.get_setting("race_key") == "fresh_val"
+
+    # 4. Timer-driven background flush coalesces multiple keys after delay_ms
+    db.set_setting_debounced("timer_a", "t1", delay_ms=40)
+    db.set_setting_debounced("timer_b", "t2", delay_ms=40)
+    db.set_setting_debounced("timer_a", "t1_final", delay_ms=40)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and db.get_setting("timer_a") != "t1_final":
+        time.sleep(0.02)
+    assert db.get_setting("timer_a") == "t1_final"
+    assert db.get_setting("timer_b") == "t2"
+
+    # 5. close() flushes pending debounced settings before closing
+    db.set_setting_debounced("deb_close", "val_close", delay_ms=5000)
+    db.close()
+
+    reopened = JobDatabase(db_path)
+    assert reopened.get_setting("deb_close") == "val_close"
+    reopened.close()
+
+
+def test_db_v4_legacy_v2_migration_adds_chain_columns(tmp_path):
+    from core.database import JobDatabase
+
+    legacy_path = str(tmp_path / "legacy_v3.db")
+    conn = sqlite3.connect(legacy_path)
+    conn.execute(
+        """
+        CREATE TABLE jobs (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            input_file TEXT NOT NULL,
+            output_dir TEXT NOT NULL,
+            final_file TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO jobs (id, name, input_file, output_dir, final_file, status, created_at) "
+        "VALUES ('j1', 'Legacy', 'in.mp4', 'out', 'out/f.mp4', 'completed', '2026-01-01T00:00:00Z');"
+    )
+    conn.commit()
+    conn.close()
+
+    db = JobDatabase(legacy_path)
+    job = db.get_job("j1")
+    assert job is not None
+    assert job["chain_action"] == "none"
+    assert job["chain_config_json"] == "{}"
+    db.close()
+
+
+def test_hardware_manager_defer_probe_loads_cache_without_subprocess(tmp_path, monkeypatch):
+    from core.database import JobDatabase
+    from core.hardware import HardwareManager
+
+    db = JobDatabase(str(tmp_path / "hw.db"))
+    db.set_setting(
+        "hw_profile_cache_json",
+        json.dumps(
+            {
+                "key": "cached",
+                "devices": [
+                    {
+                        "index": 0,
+                        "name": "Cached GPU",
+                        "vendor": "NVIDIA",
+                        "vram_total_mb": 8192.0,
+                        "preferred_codec": "h264_nvenc",
+                        "supported_codecs": ["h264_nvenc"],
+                    }
+                ],
+            }
+        ),
+    )
+    with patch(
+        "core.hardware.run_silent",
+        side_effect=AssertionError("Must not probe subprocesses when defer_probe=True"),
+    ):
+        mgr = HardwareManager(db=db, defer_probe=True)
+    assert any("Cached GPU" in d.name for d in mgr.devices)
+    assert any(d.vendor == "CPU" for d in mgr.devices)
+    db.close()
+
+
+def test_hardware_manager_cache_invalidation_on_swapped_ffmpeg(tmp_path):
+    from core.database import JobDatabase
+    from core.hardware import HardwareManager
+
+    ff1 = tmp_path / "ffmpeg_v1.exe"
+    ff2 = tmp_path / "ffmpeg_v2.exe"
+    ff1.write_bytes(b"v1")
+    ff2.write_bytes(b"v2")
+
+    db = JobDatabase(str(tmp_path / "hw_cache_key.db"))
+
+    # Empty cache with defer_probe=True falls back to CPU cleanly with zero subprocesses
+    with patch(
+        "core.hardware.run_silent",
+        side_effect=AssertionError("Must not probe subprocesses when defer_probe=True"),
+    ):
+        mgr_empty = HardwareManager(ffmpeg_bin=str(ff1), db=db, defer_probe=True)
+    assert len(mgr_empty.devices) == 1
+    assert mgr_empty.devices[0].vendor == "CPU"
+
+    # Simulate refresh_devices() saving a GPU profile keyed by (platform, ffmpeg_bin, mtime)
+    with patch.object(HardwareManager, "detect_nvidia_gpus", return_value=[]), \
+         patch.object(HardwareManager, "detect_amd_gpus", return_value=[]), \
+         patch.object(HardwareManager, "detect_intel_gpus", return_value=[]), \
+         patch.object(HardwareManager, "detect_apple_gpus", return_value=[]), \
+         patch.object(HardwareManager, "probe_encoder", return_value=True):
+        mgr1 = HardwareManager(ffmpeg_bin=str(ff1), db=db, defer_probe=False)
+        # Inject a detected GPU and re-save via mocked detect_nvidia_gpus
+        from core.hardware import GPUDevice
+
+        fake_gpu = GPUDevice(
+            index=0,
+            name="Test NVIDIA GPU",
+            vendor="NVIDIA",
+            vram_total_mb=4096.0,
+            supported_codecs=["h264_nvenc"],
+            preferred_codec="h264_nvenc",
+            is_available=True,
+        )
+        with patch.object(HardwareManager, "detect_nvidia_gpus", return_value=[fake_gpu]):
+            mgr1.refresh_devices()
+
+    cached_raw = json.loads(db.get_setting("hw_profile_cache_json"))
+    assert cached_raw["key"][0] == sys.platform
+    assert cached_raw["key"][1] == str(ff1)
+
+    # Same binary & mtime -> cache hit with defer_probe=True
+    with patch("core.hardware.run_silent", side_effect=AssertionError("Must not probe subprocesses")):
+        mgr_hit = HardwareManager(ffmpeg_bin=str(ff1), db=db, defer_probe=True)
+    assert any(d.name == "Test NVIDIA GPU" for d in mgr_hit.devices)
+
+    # Swapped ffmpeg_bin -> cache invalidates automatically
+    with patch("core.hardware.run_silent", side_effect=AssertionError("Must not probe subprocesses")):
+        mgr_swapped = HardwareManager(ffmpeg_bin=str(ff2), db=db, defer_probe=True)
+    assert not any(d.name == "Test NVIDIA GPU" for d in mgr_swapped.devices)
+    assert mgr_swapped.devices[0].vendor == "CPU"
+
+    # Modified mtime on ff1 -> cache invalidates automatically
+    stat = ff1.stat()
+    os.utime(ff1, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+    with patch("core.hardware.run_silent", side_effect=AssertionError("Must not probe subprocesses")):
+        mgr_stale = HardwareManager(ffmpeg_bin=str(ff1), db=db, defer_probe=True)
+    assert not any(d.name == "Test NVIDIA GPU" for d in mgr_stale.devices)
+    db.close()
+
+
+def test_video_engine_probe_media_cache_hit_and_invalidation(tmp_path):
+    from core.database import JobDatabase
+    from core.ffmpeg_engine import VideoEngine
+
+    media = tmp_path / "sample.mp4"
+    media.write_bytes(b"0" * 2048)
+
+    db = JobDatabase(str(tmp_path / "probe.db"))
+    engine = VideoEngine(db=db)
+
+    fake_meta_v1 = {
+        "format": {"duration": "12.5", "size": "2048", "bit_rate": "100000"},
+        "streams": [{"codec_type": "video", "width": 1920, "height": 1080, "codec_name": "h264", "r_frame_rate": "30/1"}],
+    }
+    fake_meta_v2 = {
+        "format": {"duration": "25.0", "size": "4096", "bit_rate": "200000"},
+        "streams": [{"codec_type": "video", "width": 1920, "height": 1080, "codec_name": "h264", "r_frame_rate": "60/1"}],
+    }
+
+    with patch.object(engine.verifier, "probe_media", return_value=fake_meta_v1) as mock_probe:
+        assert engine.probe_video_duration(str(media)) == 12.5
+        assert mock_probe.call_count == 1
+
+        # Second call hits SQLite cache without invoking ffprobe subprocess
+        details = engine.probe_video_details(str(media))
+        assert details["duration"] == 12.5
+        assert details["fps"] == 30.0
+        assert mock_probe.call_count == 1
+
+    # Updating file size/mtime invalidates cache and triggers fresh probe
+    media.write_bytes(b"1" * 4096)
+    st = media.stat()
+    os.utime(media, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+    with patch.object(engine.verifier, "probe_media", return_value=fake_meta_v2) as mock_probe2:
+        details2 = engine.probe_video_details(str(media))
+        assert details2["duration"] == 25.0
+        assert details2["fps"] == 60.0
+        assert mock_probe2.call_count == 1
+
+    db.close()

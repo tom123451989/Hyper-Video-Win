@@ -14,12 +14,15 @@ import math
 import ctypes
 import re
 import threading
-from typing import Dict, Any, Optional, Callable, List
+from typing import Dict, Any, Optional, Callable, List, TYPE_CHECKING
 from dataclasses import dataclass
 
 from core.audio import AudioEngine
 from core.verifier import OutputVerifier, VerificationReport
 from core.process_utils import get_silent_flags, find_ffmpeg_binary
+
+if TYPE_CHECKING:
+    from core.database import JobDatabase
 
 @dataclass
 class JobProgress:
@@ -120,14 +123,42 @@ class FFmpegProcessController:
             self._handle = None
 
 class VideoEngine:
-    def __init__(self, ffmpeg_bin: Optional[str] = None, ffprobe_bin: Optional[str] = None):
+    def __init__(
+        self,
+        ffmpeg_bin: Optional[str] = None,
+        ffprobe_bin: Optional[str] = None,
+        db: Optional[JobDatabase] = None,
+    ):
         self.ffmpeg_bin = ffmpeg_bin or find_ffmpeg_binary("ffmpeg")
         self.ffprobe_bin = ffprobe_bin or find_ffmpeg_binary("ffprobe")
+        self.db = db
         self.verifier = OutputVerifier(self.ffprobe_bin, self.ffmpeg_bin)
 
-    def probe_video_duration(self, file_path: str) -> float:
-        """Return video duration in seconds."""
+    def probe_media(self, file_path: str, db: Optional[JobDatabase] = None) -> Dict[str, Any]:
+        """Probe media metadata, using SQLite media_probe_cache keyed by (path, size, mtime_ns)."""
+        if not os.path.isfile(file_path):
+            raise FileNotFoundError(f"Media file not found: {file_path}")
+        cache_db = db if db is not None else self.db
+        if cache_db is not None:
+            try:
+                st = os.stat(file_path)
+                cached = cache_db.get_cached_media_probe(file_path, st.st_size, st.st_mtime_ns)
+                if cached is not None:
+                    return cached
+            except Exception:
+                pass
         meta = self.verifier.probe_media(file_path)
+        if cache_db is not None:
+            try:
+                st = os.stat(file_path)
+                cache_db.put_cached_media_probe(file_path, st.st_size, st.st_mtime_ns, meta)
+            except Exception:
+                pass
+        return meta
+
+    def probe_video_duration(self, file_path: str, db: Optional[JobDatabase] = None) -> float:
+        """Return video duration in seconds."""
+        meta = self.probe_media(file_path, db=db)
         fmt = meta.get("format", {})
         if "duration" in fmt:
             return float(fmt["duration"])
@@ -136,9 +167,9 @@ class VideoEngine:
                 return float(s["duration"])
         return 0.0
 
-    def probe_video_details(self, file_path: str) -> Dict[str, Any]:
+    def probe_video_details(self, file_path: str, db: Optional[JobDatabase] = None) -> Dict[str, Any]:
         """Return full stream details."""
-        meta = self.verifier.probe_media(file_path)
+        meta = self.probe_media(file_path, db=db)
         fmt = meta.get("format", {})
         streams = meta.get("streams", [])
         v_stream = next((s for s in streams if s.get("codec_type") == "video"), {})

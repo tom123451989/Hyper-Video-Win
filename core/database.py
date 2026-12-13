@@ -74,6 +74,8 @@ class JobDatabase:
         self.db_path = db_path or DEFAULT_DB_PATH
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._lock = threading.RLock()
+        self._pending_settings: Dict[str, str] = {}
+        self._debounce_timer: Optional[threading.Timer] = None
         self.init_schema()
 
     def get_connection(self) -> sqlite3.Connection:
@@ -86,6 +88,8 @@ class JobDatabase:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
             conn.execute("PRAGMA foreign_keys=ON;")
+            conn.execute("PRAGMA temp_store=MEMORY;")
+            conn.execute("PRAGMA cache_size=-16384;")
             _LOCAL.connections[self.db_path] = conn
         return _LOCAL.connections[self.db_path]
 
@@ -123,11 +127,25 @@ class JobDatabase:
                     size_out INTEGER DEFAULT 0,
                     temp_dir TEXT,
                     error_message TEXT,
+                    chain_action TEXT NOT NULL DEFAULT 'none',
+                    chain_config_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     started_at TEXT,
                     completed_at TEXT
                 );
                 """)
+
+                existing_job_cols = {
+                    r["name"] for r in conn.execute("PRAGMA table_info(jobs);").fetchall()
+                }
+                if "chain_action" not in existing_job_cols:
+                    conn.execute(
+                        "ALTER TABLE jobs ADD COLUMN chain_action TEXT NOT NULL DEFAULT 'none';"
+                    )
+                if "chain_config_json" not in existing_job_cols:
+                    conn.execute(
+                        "ALTER TABLE jobs ADD COLUMN chain_config_json TEXT NOT NULL DEFAULT '{}';"
+                    )
 
                 conn.execute("""
                 CREATE TABLE IF NOT EXISTS rounds (
@@ -196,6 +214,16 @@ class JobDatabase:
                 );
                 """)
 
+                conn.execute("""
+                CREATE TABLE IF NOT EXISTS media_probe_cache (
+                    norm_path TEXT PRIMARY KEY,
+                    size_bytes INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """)
+
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_rounds_job_id ON rounds(job_id);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_time ON hardware_metrics(timestamp);")
@@ -218,6 +246,15 @@ class JobDatabase:
         except (OverflowError, ValueError):
             effective = float("inf")
 
+        chain_action = str(params.get("chain_action") or "none")
+        raw_chain_cfg = params.get("chain_config_json", "{}")
+        if isinstance(raw_chain_cfg, dict):
+            chain_config_json = json.dumps(raw_chain_cfg, ensure_ascii=False)
+        elif raw_chain_cfg is None or raw_chain_cfg == "":
+            chain_config_json = "{}"
+        else:
+            chain_config_json = str(raw_chain_cfg)
+
         with self._lock:
             conn = self.get_connection()
             with conn:
@@ -227,13 +264,15 @@ class JobDatabase:
                     join_times, full_repeats, include_audio, audio_boost_percent,
                     audio_limiter, audio_loudnorm, codec, preset, crf,
                     assigned_gpu, status, current_round, total_rounds, progress,
-                    effective_repeats, duration_in, size_in, temp_dir, created_at
+                    effective_repeats, duration_in, size_in, temp_dir,
+                    chain_action, chain_config_json, created_at
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?
+                    ?, ?, ?, ?,
+                    ?, ?, ?
                 );
                 """, (
                     job_id,
@@ -260,6 +299,8 @@ class JobDatabase:
                     float(params.get("duration_in", 0.0)),
                     int(params.get("size_in", 0)),
                     params.get("temp_dir", ""),
+                    chain_action,
+                    chain_config_json,
                     now
                 ))
 
@@ -280,7 +321,10 @@ class JobDatabase:
         values = []
         for k, v in kwargs.items():
             fields.append(f"{k} = ?")
-            values.append(v)
+            if k == "chain_config_json" and isinstance(v, dict):
+                values.append(json.dumps(v, ensure_ascii=False))
+            else:
+                values.append(v)
         values.append(job_id)
 
         sql = f"UPDATE jobs SET {', '.join(fields)} WHERE id = ?;"
@@ -411,22 +455,114 @@ class JobDatabase:
             row = cur.fetchone()
             return row["value"] if row else default
 
+    def _close_thread_connection(self) -> None:
+        """Close and remove the current thread's cached SQLite connection if open."""
+        if hasattr(_LOCAL, "connections") and self.db_path in _LOCAL.connections:
+            try:
+                _LOCAL.connections[self.db_path].close()
+            except Exception:
+                pass
+            del _LOCAL.connections[self.db_path]
+
     def close(self) -> None:
-        """Close connections associated with this database in current thread."""
+        """Flush pending debounced writes and close connections associated with this database in current thread."""
         with self._lock:
-            if hasattr(_LOCAL, "connections") and self.db_path in _LOCAL.connections:
-                try:
-                    _LOCAL.connections[self.db_path].close()
-                except Exception:
-                    pass
-                del _LOCAL.connections[self.db_path]
+            self.flush_pending_settings()
+            self._close_thread_connection()
 
     def set_setting(self, key: str, value: str) -> None:
         """Store or update setting value."""
         with self._lock:
+            self._pending_settings.pop(key, None)
             conn = self.get_connection()
             with conn:
                 conn.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);", (key, str(value)))
+
+    def _on_debounce_timer(self) -> None:
+        """Flush debounced settings from timer thread and release its thread-local SQLite handle."""
+        try:
+            self.flush_pending_settings()
+        finally:
+            self._close_thread_connection()
+
+    def set_setting_debounced(self, key: str, value: str, delay_ms: int = 250) -> None:
+        """Coalesce rapid app_settings writes and flush after delay_ms."""
+        if delay_ms <= 0:
+            self.set_setting(key, value)
+            return
+        with self._lock:
+            if self._debounce_timer is not None:
+                self._debounce_timer.cancel()
+                self._debounce_timer = None
+            self._pending_settings[key] = str(value)
+            timer = threading.Timer(delay_ms / 1000.0, self._on_debounce_timer)
+            timer.daemon = True
+            timer.start()
+            self._debounce_timer = timer
+
+    def flush_pending_settings(self) -> int:
+        """Synchronously flush all pending debounced app_settings writes in a single transaction."""
+        with self._lock:
+            if self._debounce_timer is not None:
+                self._debounce_timer.cancel()
+                self._debounce_timer = None
+            if not self._pending_settings:
+                return 0
+            items = list(self._pending_settings.items())
+            self._pending_settings.clear()
+            conn = self.get_connection()
+            with conn:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);",
+                    items,
+                )
+            return len(items)
+
+    @staticmethod
+    def _normalize_media_path(path: str) -> str:
+        """Normalize media path consistently across platforms for cache lookup."""
+        return os.path.normcase(os.path.abspath(path))
+
+    def get_cached_media_probe(
+        self, path: str, size_bytes: int, mtime_ns: int
+    ) -> Optional[Dict[str, Any]]:
+        """Return cached FFprobe metadata if normalized path, size_bytes, and mtime_ns match."""
+        norm_path = self._normalize_media_path(path)
+        with self._lock:
+            conn = self.get_connection()
+            row = conn.execute(
+                """
+                SELECT payload_json FROM media_probe_cache
+                WHERE norm_path = ? AND size_bytes = ? AND mtime_ns = ?;
+                """,
+                (norm_path, int(size_bytes), int(mtime_ns)),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                parsed = json.loads(row["payload_json"])
+                return parsed if isinstance(parsed, dict) else None
+            except Exception:
+                return None
+
+    def put_cached_media_probe(
+        self, path: str, size_bytes: int, mtime_ns: int, payload: Dict[str, Any]
+    ) -> None:
+        """Cache FFprobe metadata keyed by (norm_path, size_bytes, mtime_ns)."""
+        norm_path = self._normalize_media_path(path)
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        payload_json = json.dumps(payload, ensure_ascii=False)
+        with self._lock:
+            conn = self.get_connection()
+            with conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO media_probe_cache
+                    (norm_path, size_bytes, mtime_ns, payload_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?);
+                    """,
+                    (norm_path, int(size_bytes), int(mtime_ns), payload_json, now),
+                )
 
     def save_video_preset(self, preset_id: Optional[str], name: str, config: Dict[str, Any]) -> str:
         """Create or update a named HyperVideo encoding profile cleanly in SQLite."""
@@ -501,6 +637,7 @@ class JobDatabase:
             raise ValueError("Destination path must be different from the active database file.")
         os.makedirs(os.path.dirname(dest_abs) or ".", exist_ok=True)
         with self._lock:
+            self.flush_pending_settings()
             conn = self.get_connection()
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
             if os.path.exists(dest_abs):
@@ -517,6 +654,7 @@ class JobDatabase:
     def export_global_json(self, dest_path: Optional[str] = None) -> str:
         """Export all 6 apps' tables (jobs, rounds, app_settings, spreadsheets) to JSON."""
         with self._lock:
+            self.flush_pending_settings()
             conn = self.get_connection()
             tables: Dict[str, List[Dict[str, Any]]] = {}
             for tbl in _JSON_EXPORT_TABLES:
@@ -613,6 +751,7 @@ class JobDatabase:
             mode = "replace"
 
         with self._lock:
+            self.flush_pending_settings()
             safety_path = ""
             if create_safety_backup:
                 stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
