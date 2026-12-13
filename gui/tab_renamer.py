@@ -5,7 +5,6 @@ live preview, conflict detection, two-phase undo, and CSV export.
 
 from __future__ import annotations
 import os
-import sys
 from datetime import datetime
 from typing import Optional, List, Dict
 from PySide6.QtWidgets import (
@@ -15,15 +14,13 @@ from PySide6.QtWidgets import (
     QMessageBox, QSplitter, QScrollArea, QInputDialog
 )
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap, QColor
+from PySide6.QtGui import QColor
 
 from core.database import JobDatabase
 from core.renamer_engine import RenamerEngine, RenamePreviewRow
-from gui.components import (
-    FluentCard, BannerAlert, CollapsibleNavRail, SPACING, get_current_theme,
-    create_theme_selector, sync_theme_selector,
-)
+from gui.components import FluentCard, BannerAlert, get_current_theme
 from gui.theme import is_dark_theme
+from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 
 
 class RenamerWorkspace(QWidget):
@@ -44,6 +41,7 @@ class RenamerWorkspace(QWidget):
         self.presets: List[Dict] = RenamerEngine.load_presets(self.db)
         self._media_meta_cache: Dict[str, Dict[str, str]] = {}
         self._probing_media = False
+        self._disposed = False
         self._media_probe_ready.connect(self.refresh_preview)
 
         self._build_ui()
@@ -52,94 +50,29 @@ class RenamerWorkspace(QWidget):
         self._update_history_badge()
 
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        r_layout = QVBoxLayout(self)
+        r_layout.setContentsMargins(20, 14, 20, 16)
+        r_layout.setSpacing(10)
 
-        # 1. Collapsible Left Navigation Rail
-        self.nav_rail = CollapsibleNavRail(
-            expanded_width=SPACING["rail_expanded"],
-            collapsed_width=SPACING["rail_collapsed"],
+        self.btn_home, self.combo_theme, self.btn_theme_toggle = create_compat_chrome_proxies(
             parent=self,
+            on_home=self.switch_home_requested.emit,
+            on_theme_selected=self.theme_selected.emit,
+            on_theme_toggle=self.theme_toggle_requested.emit,
         )
-        sidebar = self.nav_rail
-        s_layout = QVBoxLayout(sidebar)
-        s_layout.setContentsMargins(SPACING["sm"], SPACING["md"], SPACING["sm"], SPACING["md"])
-        s_layout.setSpacing(SPACING["xs"])
 
-        self.btn_home = QPushButton("🏠  Switch App / Home")
-        self.btn_home.setObjectName("HomeSwitchBtn")
-        self.btn_home.setCursor(Qt.PointingHandCursor)
-        self.btn_home.setToolTip("Return to Welcome Screen to choose an application")
-        self.btn_home.clicked.connect(self.switch_home_requested.emit)
-        s_layout.addWidget(self.btn_home)
-
-        brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(12, 6, 12, 4)
-        brand_row.setSpacing(10)
-
-        icon_path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "resources",
-            "icon.png",
-        )
-        if hasattr(sys, "_MEIPASS"):
-            icon_path = os.path.join(sys._MEIPASS, "resources", "icon.png")
-
-        if os.path.exists(icon_path):
-            lbl_icon = QLabel()
-            pix = QPixmap(icon_path).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            lbl_icon.setPixmap(pix)
-            brand_row.addWidget(lbl_icon)
-
-        lbl_brand = QLabel("HyperBatch")
-        lbl_brand.setObjectName("SidebarTitle")
-        brand_row.addWidget(lbl_brand, 1)
-        s_layout.addLayout(brand_row)
-
-        lbl_sub = QLabel("Safe Bulk Renamer & Undo")
-        lbl_sub.setObjectName("SidebarSub")
-        s_layout.addWidget(lbl_sub)
-
-        btn_active_nav = QPushButton("📝  Rename & Preview")
-        btn_active_nav.setObjectName("NavBtn")
-        btn_active_nav.setCheckable(True)
-        btn_active_nav.setChecked(True)
-        s_layout.addWidget(btn_active_nav)
-
-        s_layout.addStretch()
+        # Compact single-row header strip (replaces 240px CollapsibleNavRail)
+        hdr_row = QHBoxLayout()
+        hdr_row.setContentsMargins(0, 0, 0, 0)
+        hdr_row.setSpacing(10)
+        lbl_brand = QLabel("📝 HyperBatch Renamer — Safe Bulk Renamer & Two-Phase Undo")
+        lbl_brand.setStyleSheet("font-size: 14px; font-weight: 800;")
+        hdr_row.addWidget(lbl_brand, 1)
 
         self.lbl_undo_count = QLabel("↩️ Undo History: 0 batch(es)")
-        self.lbl_undo_count.setStyleSheet("color: #60CDFF; font-size: 11px; padding: 4px 12px; font-weight: 600;")
-        s_layout.addWidget(self.lbl_undo_count)
-
-        self.btn_about = QPushButton("ℹ️  About & Docs")
-        self.btn_about.setObjectName("ThemeToggleBtn")
-        self.btn_about.setCursor(Qt.PointingHandCursor)
-        self.btn_about.clicked.connect(self.about_requested.emit)
-        s_layout.addWidget(self.btn_about)
-
-        self.combo_theme = create_theme_selector(self.theme_selected.emit)
-        s_layout.addWidget(self.combo_theme)
-
-        self.btn_theme_toggle = QPushButton("☀️ Light Mode")
-        self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
-        self.btn_theme_toggle.setCursor(Qt.PointingHandCursor)
-        self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
-        s_layout.addWidget(self.btn_theme_toggle)
-
-        lbl_version = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
-        lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px; padding-top: 6px;")
-        s_layout.addWidget(lbl_version)
-
-        self.nav_rail.auto_register_widgets()
-        root.addWidget(sidebar)
-
-        # 2. Main Content Container
-        right_container = QWidget()
-        r_layout = QVBoxLayout(right_container)
-        r_layout.setContentsMargins(20, 16, 20, 18)
-        r_layout.setSpacing(12)
+        self.lbl_undo_count.setStyleSheet("color: #60CDFF; font-size: 11px; font-weight: 600;")
+        hdr_row.addWidget(self.lbl_undo_count)
+        r_layout.addLayout(hdr_row)
 
         self.banner_area = QVBoxLayout()
         self.banner_area.setSpacing(8)
@@ -371,7 +304,6 @@ class RenamerWorkspace(QWidget):
         splitter.setStretchFactor(1, 1)
 
         r_layout.addWidget(splitter, 1)
-        root.addWidget(right_container, 1)
 
     def _update_mode_ui(self) -> None:
         is_seq = (self.combo_mode.currentText() == "Sequential")
@@ -383,16 +315,39 @@ class RenamerWorkspace(QWidget):
         self.lbl_undo_count.setText(f"↩️ Undo History: {len(self.history)} batch(es)")
         self.btn_undo.setEnabled(len(self.history) > 0)
 
+    def toggle_nav_rail(self) -> None:
+        """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
+        pass
+
     def update_theme_ui(self, theme_name: str) -> None:
-        key = (theme_name or "dark").lower()
-        if hasattr(self, "combo_theme"):
-            sync_theme_selector(self.combo_theme, key)
-        is_light = key in ("light", "neumorphism")
-        if hasattr(self, "nav_rail"):
-            self.nav_rail.sync_theme_button(self.btn_theme_toggle, is_light)
-        else:
-            self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light else "☀️ Light Mode")
+        sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, theme_name)
         self.refresh_preview()
+
+    def apply_theme(self, theme_name: str) -> None:
+        self.update_theme_ui(theme_name)
+
+    def flush_state_to_db(self) -> None:
+        self._save_settings()
+
+    def dispose_workspace(self) -> None:
+        self._disposed = True
+        self._media_meta_cache.clear()
+
+    def open_file(self, path: str) -> None:
+        """Queue a dropped file or load a dropped directory cleanly without dialogs."""
+        if not path:
+            return
+        if os.path.isdir(path):
+            self.folder = path
+            self.folder_edit.setText(path)
+            self._save_settings()
+            self.reload_folder()
+        elif os.path.isfile(path):
+            self.files = list(dict.fromkeys(self.files + [path]))
+            if not self.folder:
+                self.folder = os.path.dirname(path)
+                self.folder_edit.setText(f"Selected files (base folder: {self.folder})")
+            self.refresh_preview()
 
     def _load_saved_settings(self) -> None:
         if not self.db:
@@ -554,7 +509,7 @@ class RenamerWorkspace(QWidget):
         self.lbl_status.setText("File list cleared.")
 
     def refresh_preview(self) -> None:
-        if not hasattr(self, "table_preview"):
+        if self._disposed or not hasattr(self, "table_preview"):
             return
         self.table_preview.setRowCount(0)
         self.preview_rows = []
@@ -573,10 +528,13 @@ class RenamerWorkspace(QWidget):
                 def _probe_bg():
                     try:
                         for fp in missing:
+                            if self._disposed:
+                                return
                             self._media_meta_cache[fp] = RenamerEngine.probe_media_tokens(fp)
                     finally:
                         self._probing_media = False
-                        self._media_probe_ready.emit()
+                        if not self._disposed:
+                            self._media_probe_ready.emit()
 
                 threading.Thread(target=_probe_bg, daemon=True).start()
 

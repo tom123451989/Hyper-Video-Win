@@ -19,6 +19,12 @@ THUMB_PRESETS: List[Tuple[str, int]] = [
 EAGER_INITIAL_PAGES = 5
 MAX_LRU_THUMBNAILS = 250
 MAX_RECENT_PDFS = 15
+MAX_PIXMAP_CACHE_KB = 32768
+
+
+def build_pdf_pixmap_cache_key(owner_id: int, pdf_path: str, thumb_width: int, page_idx: int) -> str:
+    """Return a deterministic QPixmapCache key scoped to viewer instance, file, width, and page."""
+    return f"pdfthumb:{owner_id}:{pdf_path}:{int(thumb_width)}:{int(page_idx)}"
 
 
 def compute_thumb_size(page_pt_w: float, page_pt_h: float, target_width: int) -> Tuple[int, int]:

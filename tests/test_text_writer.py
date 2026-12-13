@@ -87,7 +87,7 @@ def test_text_writer_gui_rolling_purge_and_md_features(qapp):
     assert win.welcome_screen.btn_open_textwriter is not None
     win.welcome_screen.btn_open_textwriter.click()
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 4
+    assert win.tab_host.active_key() == "textwriter"
 
     tw = win.textwriter_workspace
     assert tw._max_chars == 3 * DEFAULT_CHARS_PER_PAGE  # Default 3 pages = 9,000 chars
@@ -193,7 +193,7 @@ def test_text_writer_gui_rolling_purge_and_md_features(qapp):
     # 6. Test Return Home & Persistence across restarts
     tw.btn_home.click()
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 0
+    assert win.tab_host.active_key() == "welcome"
 
     tw._save_settings()
     win.db.close()

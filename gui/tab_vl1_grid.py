@@ -9,15 +9,13 @@ with automatic pause-on-leave).
 from __future__ import annotations
 
 import json
-import math
 import os
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -31,9 +29,9 @@ from PySide6.QtWidgets import (
 from core.database import JobDatabase
 from core.local_media_server import LocalMediaServer, ensure_webengine_playable_file, needs_webengine_transcode
 from core.vl1_engine import MAX_PLAYER_COUNT, Vl1Engine, build_vl1_grid_html, classify_video_url
-from gui.components import FluentCard, WorkerTaskRunner, sync_theme_selector
+from gui.components import FluentCard, WorkerTaskRunner
 from gui.theme import is_dark_theme
-from gui.web_host import HostedWebViewport, build_workspace_nav_rail
+from gui.web_host import HostedWebViewport, create_compat_chrome_proxies, sync_compat_theme_widgets
 
 SETTINGS_KEY = "vl1_grid_state"
 
@@ -61,6 +59,7 @@ class Vl1GridWorkspace(QWidget):
         self._activated = False
         self._dirty_grid = False
         self._transcoding = False
+        self._disposed = False
         self._transcode_runner = WorkerTaskRunner(self)
         self._last_missing_cache_banner = False
 
@@ -68,32 +67,21 @@ class Vl1GridWorkspace(QWidget):
         self.reload_from_db()
 
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(10)
 
-        self.nav_rail, self._rail_refs = build_workspace_nav_rail(
+        self.btn_home, self.combo_theme, self.btn_theme_toggle = create_compat_chrome_proxies(
             parent=self,
-            title="MP4 Grid Player",
-            subtitle="1 – 10,000 Virtualized Grid",
-            active_pill_label="📺  MP4 Grid Player",
             on_home=lambda: self.switch_app_requested.emit("welcome"),
-            on_about=self.about_requested.emit,
             on_theme_selected=self.theme_selected.emit,
             on_theme_toggle=self.theme_toggle_requested.emit,
-            extra_sidebar_note="Local MP4/WebM + YouTube URLs • Pool cap 48 live",
         )
-        root.addWidget(self.nav_rail)
-
-        main = QWidget()
-        lay = QVBoxLayout(main)
-        lay.setContentsMargins(18, 16, 18, 16)
-        lay.setSpacing(10)
 
         hdr_eye = QLabel("VL1 MULTI-STREAM GRID  •  SQLITE PERSISTENT")
         hdr_eye.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 1.4px; color: #60CDFF;")
         hdr_title = QLabel("MP4 Grid Player (1–10,000 Players)")
-        hdr_title.setStyleSheet("font-size: 24px; font-weight: 800;")
+        hdr_title.setStyleSheet("font-size: 22px; font-weight: 800;")
         lay.addWidget(hdr_eye)
         lay.addWidget(hdr_title)
 
@@ -187,22 +175,53 @@ class Vl1GridWorkspace(QWidget):
         gl.addWidget(self.viewport)
         lay.addWidget(grid_card, 1)
 
-        root.addWidget(main, 1)
-
     def toggle_nav_rail(self) -> None:
-        self.nav_rail.toggle_collapsed()
+        """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
+        pass
 
     def set_theme(self, theme_name: str) -> None:
         self._dark = is_dark_theme(theme_name)
-        sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
-        btn_t = self._rail_refs.get("btn_theme_toggle")
-        if isinstance(btn_t, QPushButton):
-            self.nav_rail.sync_theme_button(btn_t, not self._dark)
+        sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, theme_name)
         if self._activated and self.engine.source_type != "none":
             self._load_current_source(allow_transcode=False)
 
+    def update_theme_ui(self, theme_name: str) -> None:
+        self.set_theme(theme_name)
+
+    def apply_theme(self, theme_name: str) -> None:
+        self.set_theme(theme_name)
+
     def flush_to_db(self) -> None:
         self.db.set_setting(SETTINGS_KEY, json.dumps(self.engine.to_dict(), ensure_ascii=False))
+
+    def flush_state_to_db(self) -> None:
+        self.flush_to_db()
+
+    def dispose_workspace(self) -> None:
+        self._disposed = True
+        try:
+            self.viewport.run_js("window.vl1PauseAll && window.vl1PauseAll();")
+        except Exception:
+            pass
+        self.viewport.dispose()
+
+    def open_file(self, path: str) -> None:
+        """Open a local video file or URL directly (Universal Drop without modal prompts)."""
+        if not path:
+            return
+        if os.path.isfile(path):
+            self.engine.record_source("local", path)
+            self._refresh_recent()
+            self.flush_to_db()
+            self._load_current_source(allow_transcode=True)
+            return
+        info = classify_video_url(path.strip())
+        if info:
+            self.edit_url.setText(path.strip())
+            self.engine.record_source("url", path.strip())
+            self._refresh_recent()
+            self.flush_to_db()
+            self._load_current_source(allow_transcode=False)
 
     def reload_from_db(self) -> None:
         raw = self.db.get_setting(SETTINGS_KEY)
@@ -396,11 +415,15 @@ class Vl1GridWorkspace(QWidget):
 
     def _on_transcode_done(self, result, orig_path: str) -> None:
         self._transcoding = False
+        if self._disposed:
+            return
         playable_path, _ = result
         self._render_local_media(playable_path, orig_path)
 
     def _on_transcode_failed(self, err: str, orig_path: str) -> None:
         self._transcoding = False
+        if self._disposed:
+            return
         self.lbl_status.setText(f"Cache warning ({err}); attempting direct stream...")
         self._render_local_media(orig_path, orig_path)
 

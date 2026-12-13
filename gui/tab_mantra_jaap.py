@@ -14,7 +14,6 @@ from __future__ import annotations
 import base64
 import datetime
 import os
-import sys
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal, QTimer, QBuffer, QIODevice, QByteArray, QEvent, QObject
@@ -75,13 +74,10 @@ from core.mantra_jaap_engine import (
 )
 from gui.components import (
     FluentCard,
-    CollapsibleNavRail,
-    SPACING,
-    create_theme_selector,
     get_current_theme,
-    sync_theme_selector,
 )
 from gui.theme import is_dark_theme
+from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 
 
 def _format_display_dt(iso_str: str) -> str:
@@ -479,100 +475,18 @@ class MantraJaapWorkspace(QWidget):
         super().keyPressEvent(event)
 
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
+        root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # 1. Collapsible Left Navigation Rail
-        self.nav_rail = CollapsibleNavRail(
-            expanded_width=SPACING["rail_expanded"],
-            collapsed_width=SPACING["rail_collapsed"],
+        self.btn_home, self.combo_theme, self.btn_theme_toggle = create_compat_chrome_proxies(
             parent=self,
+            on_home=self._go_home,
+            on_theme_selected=self.theme_selected.emit,
+            on_theme_toggle=self.theme_toggle_requested.emit,
         )
-        sidebar = self.nav_rail
-        s_layout = QVBoxLayout(sidebar)
-        s_layout.setContentsMargins(SPACING["sm"], SPACING["md"], SPACING["sm"], SPACING["md"])
-        s_layout.setSpacing(SPACING["xs"])
 
-        self.btn_home = QPushButton("🏠  Switch App / Home")
-        self.btn_home.setObjectName("HomeSwitchBtn")
-        self.btn_home.setCursor(Qt.PointingHandCursor)
-        self.btn_home.setToolTip("Return to Welcome Screen")
-        self.btn_home.clicked.connect(self._go_home)
-        s_layout.addWidget(self.btn_home)
-
-        brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(12, 6, 12, 4)
-        brand_row.setSpacing(10)
-
-        icon_path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "resources",
-            "icon.png",
-        )
-        if hasattr(sys, "_MEIPASS"):
-            icon_path = os.path.join(sys._MEIPASS, "resources", "icon.png")
-        if os.path.exists(icon_path):
-            lbl_icon = QLabel()
-            lbl_icon.setPixmap(QPixmap(icon_path).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            brand_row.addWidget(lbl_icon)
-
-        lbl_brand = QLabel("Mantra Jaap")
-        lbl_brand.setObjectName("SidebarTitle")
-        brand_row.addWidget(lbl_brand, 1)
-        s_layout.addLayout(brand_row)
-
-        lbl_sub = QLabel("Sacred Jaap & Mala Tracker")
-        lbl_sub.setObjectName("SidebarSub")
-        s_layout.addWidget(lbl_sub)
-
-        nav_btn = QPushButton("📿  Jaap Practice Counter")
-        nav_btn.setObjectName("NavBtn")
-        nav_btn.setCheckable(True)
-        nav_btn.setChecked(True)
-        s_layout.addWidget(nav_btn)
-
-        self.btn_sidebar_import = QPushButton("📥  Import JSON Backup...")
-        self.btn_sidebar_import.setObjectName("NavBtn")
-        self.btn_sidebar_import.setCursor(Qt.PointingHandCursor)
-        self.btn_sidebar_import.clicked.connect(self.import_backup)
-        s_layout.addWidget(self.btn_sidebar_import)
-
-        self.btn_sidebar_export = QPushButton("📤  Export JSON Backup...")
-        self.btn_sidebar_export.setObjectName("NavBtn")
-        self.btn_sidebar_export.setCursor(Qt.PointingHandCursor)
-        self.btn_sidebar_export.clicked.connect(self.export_backup)
-        s_layout.addWidget(self.btn_sidebar_export)
-
-        s_layout.addStretch()
-
-        self.lbl_sidebar_mala = QLabel("📿 0 malas • Space = +1")
-        self.lbl_sidebar_mala.setStyleSheet("color: #60CDFF; font-size: 11px; padding: 4px 12px; font-weight: 600;")
-        s_layout.addWidget(self.lbl_sidebar_mala)
-
-        self.btn_about = QPushButton("ℹ️  About & Docs")
-        self.btn_about.setObjectName("ThemeToggleBtn")
-        self.btn_about.setCursor(Qt.PointingHandCursor)
-        self.btn_about.clicked.connect(self.about_requested.emit)
-        s_layout.addWidget(self.btn_about)
-
-        self.combo_theme = create_theme_selector(self.theme_selected.emit)
-        s_layout.addWidget(self.combo_theme)
-
-        self.btn_theme_toggle = QPushButton("☀️ Light Mode")
-        self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
-        self.btn_theme_toggle.setCursor(Qt.PointingHandCursor)
-        self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
-        s_layout.addWidget(self.btn_theme_toggle)
-
-        lbl_ver = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
-        lbl_ver.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-top: 6px;")
-        s_layout.addWidget(lbl_ver)
-
-        self.nav_rail.auto_register_widgets()
-        root.addWidget(sidebar)
-
-        # 2. Main Scrollable Workspace Area
+        # Scrollable Workspace Area (no 240px duplicate nav_rail)
         scroll = QScrollArea()
         scroll.setObjectName("MantraScroll")
         scroll.setWidgetResizable(True)
@@ -611,19 +525,42 @@ class MantraJaapWorkspace(QWidget):
         self.lbl_toast.setVisible(False)
         top_hdr.addWidget(self.lbl_toast)
 
+        self.lbl_sidebar_mala = QLabel("📿 0 malas • Space = +1")
+        self.lbl_sidebar_mala.setStyleSheet("color: #60CDFF; font-size: 11px; padding: 4px 10px; font-weight: 600;")
+        top_hdr.addWidget(self.lbl_sidebar_mala)
+
+        self.btn_import_json = QPushButton("📥 Import JSON")
+        self.btn_import_json.setFocusPolicy(Qt.NoFocus)
+        self.btn_import_json.setCursor(Qt.PointingHandCursor)
+        self.btn_import_json.setToolTip("Import Android Capacitor or Desktop JSON backup")
+        self.btn_import_json.clicked.connect(self.import_backup)
+        top_hdr.addWidget(self.btn_import_json)
+        self.btn_sidebar_import = self.btn_import_json
+
+        self.btn_export_json = QPushButton("📤 Export JSON")
+        self.btn_export_json.setFocusPolicy(Qt.NoFocus)
+        self.btn_export_json.setCursor(Qt.PointingHandCursor)
+        self.btn_export_json.setToolTip("Export Android-compatible JSON backup")
+        self.btn_export_json.clicked.connect(self.export_backup)
+        top_hdr.addWidget(self.btn_export_json)
+        self.btn_sidebar_export = self.btn_export_json
+
         self.btn_options = QPushButton("⚙️ Options")
+        self.btn_options.setFocusPolicy(Qt.NoFocus)
         self.btn_options.setCursor(Qt.PointingHandCursor)
         self.btn_options.setToolTip("Delete current mantra/session or adjust mala size")
         self.btn_options.clicked.connect(self._open_manage_options)
         top_hdr.addWidget(self.btn_options)
 
         self.btn_toggle_mini = QPushButton("🪟 Mini")
+        self.btn_toggle_mini.setFocusPolicy(Qt.NoFocus)
         self.btn_toggle_mini.setCursor(Qt.PointingHandCursor)
         self.btn_toggle_mini.setToolTip("Open always-on-top compact floating Jaap counter window")
         self.btn_toggle_mini.clicked.connect(self.toggle_mini_window)
         top_hdr.addWidget(self.btn_toggle_mini)
 
         self.btn_custom_chime = QPushButton("🔔 Chime")
+        self.btn_custom_chime.setFocusPolicy(Qt.NoFocus)
         self.btn_custom_chime.setCursor(Qt.PointingHandCursor)
         self.btn_custom_chime.setToolTip("Choose custom .wav audio files for tap & 108-mala completion chimes")
         self.btn_custom_chime.clicked.connect(self._configure_custom_chimes)
@@ -968,7 +905,16 @@ class MantraJaapWorkspace(QWidget):
         )
         self._refresh_all_ui()
 
+    def flush_state_to_db(self) -> None:
+        self.save_now()
+
+    def dispose_workspace(self) -> None:
+        self._toast_timer.stop()
+        self.shutdown()
+
     def shutdown(self) -> None:
+        self._toast_timer.stop()
+        self._save_timer.stop()
         self._stop_capture_custom_key()
         if self._mini_window is not None:
             try:
@@ -1507,19 +1453,19 @@ class MantraJaapWorkspace(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "Import Failed", str(exc))
 
+    def toggle_nav_rail(self) -> None:
+        """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
+        pass
+
+    def apply_theme(self, theme_name: str) -> None:
+        self.update_theme_ui(theme_name)
+
     def update_theme_ui(self, theme_name: str) -> None:
         key = (theme_name or "dark").lower()
         dark = is_dark_theme(key)
         self._accent_hex = "#60CDFF" if dark else "#005A9E"
 
-        if hasattr(self, "combo_theme"):
-            sync_theme_selector(self.combo_theme, key)
-        if hasattr(self, "nav_rail"):
-            self.nav_rail.sync_theme_button(self.btn_theme_toggle, not dark)
-        elif not dark:
-            self.btn_theme_toggle.setText("🌙 Dark Mode")
-        else:
-            self.btn_theme_toggle.setText("☀️ Light Mode")
+        sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, key)
 
         if hasattr(self, "lbl_sidebar_mala"):
             self.lbl_sidebar_mala.setStyleSheet(

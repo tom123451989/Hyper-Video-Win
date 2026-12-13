@@ -6,6 +6,7 @@ Manages state persistence, responsive column/scroll-height geometry for 500
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,6 +14,40 @@ DEFAULT_COPY_COUNT = 500
 DEFAULT_TILE_SIZE = 30
 MAX_COPY_COUNT = 2000
 MAX_RECENT_IMAGES = 15
+MAX_CACHED_IMAGES = 16
+MAX_PIXMAP_CACHE_KB = 32768
+
+
+def build_image_pixmap_cache_key(owner_id: int, path: str, tile_size: int = 0) -> str:
+    """Return a deterministic QPixmapCache key scoped to workspace instance, path, and tile size."""
+    return f"imggrid:{owner_id}:{path}:{int(tile_size)}"
+
+
+class ImagePixmapLruCache:
+    """Bounded LRU store mapping cache key -> QPixmap / source image object."""
+
+    def __init__(self, max_items: int = MAX_CACHED_IMAGES) -> None:
+        self.max_items = max(2, int(max_items))
+        self._store: OrderedDict[str, Any] = OrderedDict()
+
+    def get(self, key: str) -> Optional[Any]:
+        val = self._store.get(key)
+        if val is not None:
+            self._store.move_to_end(key)
+        return val
+
+    def put(self, key: str, pixmap: Any) -> None:
+        if key in self._store:
+            self._store.move_to_end(key)
+        self._store[key] = pixmap
+        while len(self._store) > self.max_items:
+            self._store.popitem(last=False)
+
+    def clear(self) -> None:
+        self._store.clear()
+
+    def __len__(self) -> int:
+        return len(self._store)
 
 
 def compute_grid_geometry(

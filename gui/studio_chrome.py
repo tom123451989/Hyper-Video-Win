@@ -221,6 +221,7 @@ class StudioTopBar(QFrame):
 
     def _clear_tab_strip(self) -> None:
         for container in self._tab_containers:
+            container.hide()
             self._tab_layout.removeWidget(container)
             container.setParent(None)
             container.deleteLater()

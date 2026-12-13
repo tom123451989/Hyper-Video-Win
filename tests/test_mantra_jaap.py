@@ -207,7 +207,7 @@ def test_mantra_jaap_gui_and_welcome_integration(qapp, tmp_path):
     assert win.welcome_screen.btn_open_mantrajaap is not None
     win.welcome_screen.btn_open_mantrajaap.click()
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 5
+    assert win.tab_host.active_key() == "mantrajaap"
 
     mj = win.mantra_workspace
     mj.btn_count.click()
@@ -257,7 +257,7 @@ def test_mantra_jaap_gui_and_welcome_integration(qapp, tmp_path):
     # Switch back home & shutdown cleanly
     mj.btn_home.click()
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 0
+    assert win.tab_host.active_key() == "welcome"
 
     win.close()
 
@@ -328,7 +328,7 @@ def test_custom_key_mapping_dual_shortcut_and_persistence(qapp, tmp_path):
     # 5. Switching to another workspace prevents Mantra Jaap shortcut from firing
     win.switch_app("spreadsheet")
     qapp.processEvents()
-    assert win.app_stack.currentIndex() == 6
+    assert win.tab_host.active_key() == "spreadsheet"
     QTest.keyClick(win.spreadsheet_workspace.table, Qt.Key_J)
     qapp.processEvents()
     assert mj.lbl_count_display.text() == "4"

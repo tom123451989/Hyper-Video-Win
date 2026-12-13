@@ -15,7 +15,7 @@ import os
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QPixmap, QPixmapCache
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
     QComboBox,
@@ -36,15 +36,17 @@ from core.database import JobDatabase
 from core.pdf_thumbs_engine import (
     EAGER_INITIAL_PAGES,
     MAX_LRU_THUMBNAILS,
+    MAX_PIXMAP_CACHE_KB,
     THUMB_PRESETS,
     PdfThumbsEngine,
     ThumbnailLruCache,
+    build_pdf_pixmap_cache_key,
     compute_thumb_size,
     plan_thumbnail_render_order,
 )
-from gui.components import FluentCard, sync_theme_selector
+from gui.components import FluentCard
 from gui.theme import is_dark_theme
-from gui.web_host import build_workspace_nav_rail
+from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 
 SETTINGS_KEY = "pdfviewer4_state"
 
@@ -160,9 +162,13 @@ class PdfViewerWorkspace(QWidget):
         self.engine = PdfThumbsEngine()
         self.doc = QPdfDocument(self)
         self.cache = ThumbnailLruCache(MAX_LRU_THUMBNAILS)
+        self._qpixmap_cache_keys: set[str] = set()
+        if QPixmapCache.cacheLimit() > MAX_PIXMAP_CACHE_KB:
+            QPixmapCache.setCacheLimit(MAX_PIXMAP_CACHE_KB)
         self._tiles: Dict[int, PdfPageTile] = {}
         self._render_queue: List[int] = []
         self._dark = True
+        self._disposed = False
 
         self._pump_timer = QTimer(self)
         self._pump_timer.setInterval(12)
@@ -172,32 +178,21 @@ class PdfViewerWorkspace(QWidget):
         self.reload_from_db()
 
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(10)
 
-        self.nav_rail, self._rail_refs = build_workspace_nav_rail(
+        self.btn_home, self.combo_theme, self.btn_theme_toggle = create_compat_chrome_proxies(
             parent=self,
-            title="PDF Thumbnails",
-            subtitle="Offline Eager-5 + Lazy Grid",
-            active_pill_label="📄  PDF Thumbnail Viewer",
             on_home=lambda: self.switch_app_requested.emit("welcome"),
-            on_about=self.about_requested.emit,
             on_theme_selected=self.theme_selected.emit,
             on_theme_toggle=self.theme_toggle_requested.emit,
-            extra_sidebar_note="100% Offline via QtPdf • Click any page to inspect",
         )
-        root.addWidget(self.nav_rail)
-
-        main = QWidget()
-        lay = QVBoxLayout(main)
-        lay.setContentsMargins(18, 16, 18, 16)
-        lay.setSpacing(12)
 
         hdr_eye = QLabel("PDFVIEWER4 OFFLINE ENGINE  •  SQLITE PERSISTENT")
         hdr_eye.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 1.4px; color: #60CDFF;")
         hdr_title = QLabel("PDF Thumbnail Viewer")
-        hdr_title.setStyleSheet("font-size: 24px; font-weight: 800;")
+        hdr_title.setStyleSheet("font-size: 22px; font-weight: 800;")
         lay.addWidget(hdr_eye)
         lay.addWidget(hdr_title)
 
@@ -249,20 +244,47 @@ class PdfViewerWorkspace(QWidget):
         vl.addWidget(self.scroll)
         lay.addWidget(view_card, 1)
 
-        root.addWidget(main, 1)
-
     def toggle_nav_rail(self) -> None:
-        self.nav_rail.toggle_collapsed()
+        """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
+        pass
 
     def set_theme(self, theme_name: str) -> None:
         self._dark = is_dark_theme(theme_name)
-        sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
-        btn_t = self._rail_refs.get("btn_theme_toggle")
-        if isinstance(btn_t, QPushButton):
-            self.nav_rail.sync_theme_button(btn_t, not self._dark)
+        sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, theme_name)
+
+    def update_theme_ui(self, theme_name: str) -> None:
+        self.set_theme(theme_name)
+
+    def apply_theme(self, theme_name: str) -> None:
+        self.set_theme(theme_name)
 
     def flush_to_db(self) -> None:
         self.db.set_setting(SETTINGS_KEY, json.dumps(self.engine.to_dict(), ensure_ascii=False))
+
+    def flush_state_to_db(self) -> None:
+        self.flush_to_db()
+
+    def _clear_pixmap_caches(self) -> None:
+        self.cache.clear()
+        for cache_key in list(self._qpixmap_cache_keys):
+            QPixmapCache.remove(cache_key)
+        self._qpixmap_cache_keys.clear()
+
+    def dispose_workspace(self) -> None:
+        self._disposed = True
+        self._pump_timer.stop()
+        self._render_queue.clear()
+        try:
+            self.doc.close()
+        except Exception:
+            pass
+        self._clear_pixmap_caches()
+        self._clear_grid()
+
+    def open_file(self, path: str) -> None:
+        """Open a PDF file directly (used by Universal Drop routing without modal prompts)."""
+        if path:
+            self._load_pdf(path, persist=True, show_error_dialog=False)
 
     def reload_from_db(self) -> None:
         raw = self.db.get_setting(SETTINGS_KEY)
@@ -305,13 +327,13 @@ class PdfViewerWorkspace(QWidget):
         self.engine.thumb_width = int(self.combo_size.currentData() or 110)
         self.flush_to_db()
         if self.engine.last_pdf_path and os.path.isfile(self.engine.last_pdf_path):
-            self.cache.clear()
+            self._clear_pixmap_caches()
             self._rebuild_tiles()
 
     def _on_clear(self) -> None:
         self._pump_timer.stop()
         self.doc.close()
-        self.cache.clear()
+        self._clear_pixmap_caches()
         self.engine.last_pdf_path = ""
         self._clear_grid()
         self.lbl_meta.setText("Cleared.")
@@ -325,16 +347,18 @@ class PdfViewerWorkspace(QWidget):
             if it.widget():
                 it.widget().deleteLater()
 
-    def _load_pdf(self, path: str, persist: bool) -> None:
+    def _load_pdf(self, path: str, persist: bool, show_error_dialog: bool = True) -> None:
         self._pump_timer.stop()
-        self.cache.clear()
+        self._clear_pixmap_caches()
         self._clear_grid()
         if not os.path.isfile(path):
             self.lbl_meta.setText(f"Saved PDF not found: {path}")
             return
         err = self.doc.load(path)
         if err != QPdfDocument.Error.None_:
-            QMessageBox.warning(self, "PDF Load Error", f"Could not open PDF:\n{path}")
+            self.lbl_meta.setText(f"Could not open PDF: {os.path.basename(path)}")
+            if show_error_dialog:
+                QMessageBox.warning(self, "PDF Load Error", f"Could not open PDF:\n{path}")
             return
         if persist:
             self.engine.record_pdf_path(path)
@@ -395,10 +419,18 @@ class PdfViewerWorkspace(QWidget):
                 self._pump_timer.start()
 
     def _render_page_now(self, page_idx: int) -> None:
+        if self._disposed:
+            return
         tile = self._tiles.get(page_idx)
         if tile is None:
             return
         cached = self.cache.get(page_idx)
+        cache_key = build_pdf_pixmap_cache_key(id(self), self.engine.last_pdf_path, self.engine.thumb_width, page_idx)
+        if cached is None:
+            qpm = QPixmapCache.find(cache_key)
+            if qpm is not None and not qpm.isNull():
+                cached = qpm
+                self.cache.put(page_idx, cached)
         if cached is not None:
             tile.set_thumbnail(cached)
             return
@@ -407,10 +439,13 @@ class PdfViewerWorkspace(QWidget):
         img = self.doc.render(page_idx, QSize(tw, th))
         pm = QPixmap.fromImage(img)
         self.cache.put(page_idx, pm)
+        if not pm.isNull():
+            QPixmapCache.insert(cache_key, pm)
+            self._qpixmap_cache_keys.add(cache_key)
         tile.set_thumbnail(pm)
 
     def _pump_next_thumbnail(self) -> None:
-        if not self._render_queue:
+        if self._disposed or not self._render_queue:
             self._pump_timer.stop()
             return
         idx = self._render_queue.pop(0)
@@ -428,7 +463,7 @@ class PdfViewerWorkspace(QWidget):
             QTimer.singleShot(80, self._relayout_columns_only)
 
     def _relayout_columns_only(self) -> None:
-        if not self._tiles:
+        if self._disposed or not self._tiles:
             return
         cell_w = self.engine.thumb_width + 24
         avail = max(320, self.scroll.viewport().width() - 24)

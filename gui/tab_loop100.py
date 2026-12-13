@@ -41,9 +41,9 @@ from core.loop100_engine import (
     Loop100Engine,
     build_loop100_html,
 )
-from gui.components import FluentCard, WorkerTaskRunner, sync_theme_selector
+from gui.components import FluentCard, WorkerTaskRunner
 from gui.theme import is_dark_theme
-from gui.web_host import HostedWebViewport, build_workspace_nav_rail
+from gui.web_host import HostedWebViewport, create_compat_chrome_proxies, sync_compat_theme_widgets
 
 SETTINGS_KEY = "loop100_state"
 
@@ -71,38 +71,28 @@ class Loop100Workspace(QWidget):
         self._activated = False
         self._dirty_audio = False
         self._transcoding = False
+        self._disposed = False
         self._runner = WorkerTaskRunner(self)
 
         self._build_ui()
         self.reload_from_db()
 
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(10)
 
-        self.nav_rail, self._rail_refs = build_workspace_nav_rail(
+        self.btn_home, self.combo_theme, self.btn_theme_toggle = create_compat_chrome_proxies(
             parent=self,
-            title="100x Audio Loop",
-            subtitle="Batch Audio Multiplier",
-            active_pill_label="🎵  100x Audio Looper",
             on_home=lambda: self.switch_app_requested.emit("welcome"),
-            on_about=self.about_requested.emit,
             on_theme_selected=self.theme_selected.emit,
             on_theme_toggle=self.theme_toggle_requested.emit,
-            extra_sidebar_note="Play/Pause All + 10 Batch Ranges",
         )
-        root.addWidget(self.nav_rail)
-
-        main = QWidget()
-        lay = QVBoxLayout(main)
-        lay.setContentsMargins(18, 16, 18, 16)
-        lay.setSpacing(10)
 
         hdr_eye = QLabel("LOOP100 SYNCHRONIZED AUDIO PLAYERS  •  SQLITE PERSISTENT")
         hdr_eye.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 1.4px; color: #60CDFF;")
         hdr_title = QLabel("100x Audio Looper")
-        hdr_title.setStyleSheet("font-size: 24px; font-weight: 800;")
+        hdr_title.setStyleSheet("font-size: 22px; font-weight: 800;")
         lay.addWidget(hdr_eye)
         lay.addWidget(hdr_title)
 
@@ -203,22 +193,43 @@ class Loop100Workspace(QWidget):
         gl.addWidget(self.viewport)
         lay.addWidget(grid_card, 1)
 
-        root.addWidget(main, 1)
-
     def toggle_nav_rail(self) -> None:
-        self.nav_rail.toggle_collapsed()
+        """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
+        pass
 
     def set_theme(self, theme_name: str) -> None:
         self._dark = is_dark_theme(theme_name)
-        sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
-        btn_t = self._rail_refs.get("btn_theme_toggle")
-        if isinstance(btn_t, QPushButton):
-            self.nav_rail.sync_theme_button(btn_t, not self._dark)
+        sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, theme_name)
         if self._activated and self.engine.last_audio_path:
             self._load_audio(allow_transcode=False, autoplay=False)
 
+    def update_theme_ui(self, theme_name: str) -> None:
+        self.set_theme(theme_name)
+
+    def apply_theme(self, theme_name: str) -> None:
+        self.set_theme(theme_name)
+
     def flush_to_db(self) -> None:
         self.db.set_setting(SETTINGS_KEY, json.dumps(self.engine.to_dict(), ensure_ascii=False))
+
+    def flush_state_to_db(self) -> None:
+        self.flush_to_db()
+
+    def dispose_workspace(self) -> None:
+        self._disposed = True
+        try:
+            self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();")
+        except Exception:
+            pass
+        self.viewport.dispose()
+
+    def open_file(self, path: str) -> None:
+        """Open a dropped audio file directly without modal prompts."""
+        if path and os.path.isfile(path):
+            self.engine.record_audio_path(path)
+            self._refresh_recent()
+            self.flush_to_db()
+            self._load_audio(allow_transcode=True, autoplay=False)
 
     def reload_from_db(self) -> None:
         raw = self.db.get_setting(SETTINGS_KEY)
@@ -341,11 +352,15 @@ class Loop100Workspace(QWidget):
 
     def _on_audio_ready(self, res, orig: str, autoplay: bool) -> None:
         self._transcoding = False
+        if self._disposed:
+            return
         playable, _ = res
         self._render_audio(playable, orig, autoplay=autoplay)
 
     def _on_audio_fallback(self, orig: str, autoplay: bool) -> None:
         self._transcoding = False
+        if self._disposed:
+            return
         self._render_audio(orig, orig, autoplay=autoplay)
 
     def _render_audio(self, playable_path: str, orig_path: str, autoplay: bool) -> None:

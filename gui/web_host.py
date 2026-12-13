@@ -13,6 +13,7 @@ from typing import Callable, Dict, Optional, Tuple
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -21,7 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui.components import CollapsibleNavRail, SPACING, create_theme_selector
+from gui.components import CollapsibleNavRail, SPACING, create_theme_selector, sync_theme_selector
+from gui.theme import is_dark_theme
 
 
 def is_webengine_supported() -> bool:
@@ -129,6 +131,60 @@ class HostedWebViewport(QWidget):
             )
         elif self.fallback is not None:
             self.fallback.lbl.setText(message)
+
+    def dispose(self) -> None:
+        """Explicitly tear down QWebEngineView if initialized to free Chromium resources."""
+        view = self.web_view
+        self.web_view = None
+        if view is not None:
+            try:
+                view.stop()
+            except Exception:
+                pass
+            try:
+                self.layout_box.removeWidget(view)
+                view.hide()
+                view.setParent(None)
+                view.deleteLater()
+            except Exception:
+                pass
+
+
+def create_compat_chrome_proxies(
+    parent: QWidget,
+    on_home: Callable[[], None],
+    on_theme_selected: Callable[[str], None],
+    on_theme_toggle: Callable[[], None],
+) -> Tuple[QPushButton, QComboBox, QPushButton]:
+    """Create hidden lightweight proxies preserving legacy btn_home / theme attribute callers."""
+    btn_home = QPushButton("🏠  Switch App / Home", parent)
+    btn_home.setObjectName("HomeSwitchBtn")
+    btn_home.clicked.connect(on_home)
+    btn_home.hide()
+
+    combo_theme = create_theme_selector(on_theme_selected)
+    combo_theme.setParent(parent)
+    combo_theme.hide()
+
+    btn_theme_toggle = QPushButton("☀️ Light Mode", parent)
+    btn_theme_toggle.setObjectName("ThemeToggleBtn")
+    btn_theme_toggle.clicked.connect(on_theme_toggle)
+    btn_theme_toggle.hide()
+    return btn_home, combo_theme, btn_theme_toggle
+
+
+def sync_compat_theme_widgets(
+    combo_theme: Optional[QComboBox],
+    btn_theme_toggle: Optional[QPushButton],
+    theme_name: str,
+) -> None:
+    """Keep hidden compatibility theme widgets synchronized with active studio theme."""
+    key = (theme_name or "dark").lower()
+    if combo_theme is not None:
+        sync_theme_selector(combo_theme, key)
+    if btn_theme_toggle is not None:
+        is_light = not is_dark_theme(key)
+        btn_theme_toggle.setText("🌙 Dark Mode" if is_light else "☀️ Light Mode")
 
 
 def build_workspace_nav_rail(

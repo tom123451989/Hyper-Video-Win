@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import sys
 import time
 import uuid
 from datetime import datetime
@@ -18,13 +17,13 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QPlainTextEdit, QTextBrowser, QSplitter, QFrame, QComboBox,
     QSpinBox, QCheckBox, QLineEdit, QFileDialog, QMessageBox,
-    QProgressBar, QApplication, QToolButton, QScrollArea, QTabBar,
+    QProgressBar, QApplication, QTabBar,
     QInputDialog, QDialog
 )
 from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QObject
 from PySide6.QtGui import (
     QFont, QColor, QTextCharFormat, QSyntaxHighlighter,
-    QTextCursor, QPixmap, QKeySequence, QShortcut
+    QTextCursor, QKeySequence, QShortcut
 )
 
 from core.database import JobDatabase
@@ -39,11 +38,9 @@ from core.text_writer_engine import (
     new_color_seed,
     pick_random_color,
 )
-from gui.components import (
-    FluentCard, CollapsibleNavRail, SPACING, get_current_theme,
-    create_theme_selector, sync_theme_selector,
-)
+from gui.components import get_current_theme
 from gui.theme import is_dark_theme
+from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 
 
 DEFAULT_WELCOME_NOTE = """# Welcome to Text Writer
@@ -407,166 +404,71 @@ class TextWriterWorkspace(QWidget):
         super().hideEvent(event)
 
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        # 1. Collapsible Left Navigation Rail
-        self.nav_rail = CollapsibleNavRail(
-            expanded_width=SPACING["rail_expanded"],
-            collapsed_width=SPACING["rail_collapsed"],
-            parent=self,
-        )
-        sidebar = self.nav_rail
-        s_layout = QVBoxLayout(sidebar)
-        s_layout.setContentsMargins(SPACING["sm"], SPACING["md"], SPACING["sm"], SPACING["md"])
-        s_layout.setSpacing(SPACING["xs"])
-
-        self.btn_home = QPushButton("🏠  Switch App / Home")
-        self.btn_home.setObjectName("HomeSwitchBtn")
-        self.btn_home.setCursor(Qt.PointingHandCursor)
-        self.btn_home.setToolTip("Return to Welcome Screen to choose another tool")
-        self.btn_home.clicked.connect(self.switch_home_requested.emit)
-        s_layout.addWidget(self.btn_home)
-
-        brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(12, 6, 12, 4)
-        brand_row.setSpacing(10)
-
-        icon_path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "resources",
-            "icon.png",
-        )
-        if hasattr(sys, "_MEIPASS"):
-            icon_path = os.path.join(sys._MEIPASS, "resources", "icon.png")
-
-        if os.path.exists(icon_path):
-            lbl_icon = QLabel()
-            pix = QPixmap(icon_path).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            lbl_icon.setPixmap(pix)
-            brand_row.addWidget(lbl_icon)
-
-        lbl_brand = QLabel("Text Writer")
-        lbl_brand.setObjectName("SidebarTitle")
-        lbl_brand.setStyleSheet("padding: 0px; font-size: 16px; font-weight: 700;")
-        brand_row.addWidget(lbl_brand, 1)
-        s_layout.addLayout(brand_row)
-
-        lbl_sub = QLabel("Rolling Markdown Notebook")
-        lbl_sub.setObjectName("SidebarSub")
-        s_layout.addWidget(lbl_sub)
-
-        # Rolling Buffer Health Card in sidebar
-        buf_card = QFrame()
-        buf_card.setObjectName("NestedOptionsFrame")
-        buf_l = QVBoxLayout(buf_card)
-        buf_l.setContentsMargins(10, 10, 10, 10)
-        buf_l.setSpacing(5)
-
-        self.lbl_buf_hdr = QLabel("ROLLING BUFFER (MAX 3 PAGES)")
-        self.lbl_buf_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #3aa0ff; letter-spacing: 0.5px;")
-        buf_l.addWidget(self.lbl_buf_hdr)
-
-        self.prog_buffer = QProgressBar()
-        self.prog_buffer.setRange(0, 100)
-        self.prog_buffer.setValue(0)
-        self.prog_buffer.setTextVisible(True)
-        self.prog_buffer.setFixedHeight(16)
-        buf_l.addWidget(self.prog_buffer)
-
-        self.lbl_pages_stat = QLabel("Pages: 0.00 / 3.0")
-        self.lbl_pages_stat.setStyleSheet("font-size: 12px; font-weight: 600;")
-        buf_l.addWidget(self.lbl_pages_stat)
-
-        self.lbl_chars_stat = QLabel("Chars: 0 / 9,000")
-        self.lbl_chars_stat.setObjectName("CardSub")
-        buf_l.addWidget(self.lbl_chars_stat)
-
-        self.lbl_words_stat = QLabel("Words: 0  •  Lines: 1")
-        self.lbl_words_stat.setObjectName("CardSub")
-        buf_l.addWidget(self.lbl_words_stat)
-
-        self.lbl_purged_stat = QLabel("Auto-purged: 0 chars")
-        self.lbl_purged_stat.setStyleSheet("font-size: 11px; color: #E8A838; font-weight: 600;")
-        buf_l.addWidget(self.lbl_purged_stat)
-
-        s_layout.addWidget(buf_card)
-
-        # Quick File & Clipboard Actions
-        self.btn_new_note = QPushButton("📄  New Blank Note")
-        self.btn_new_note.setObjectName("NavBtn")
-        self.btn_new_note.setCursor(Qt.PointingHandCursor)
-        self.btn_new_note.clicked.connect(self._new_note)
-        s_layout.addWidget(self.btn_new_note)
-
-        self.btn_open_md = QPushButton("📂  Open .md / .txt...")
-        self.btn_open_md.setObjectName("NavBtn")
-        self.btn_open_md.setCursor(Qt.PointingHandCursor)
-        self.btn_open_md.clicked.connect(self._open_file)
-        s_layout.addWidget(self.btn_open_md)
-
-        self.btn_save_md = QPushButton("💾  Save As .md...")
-        self.btn_save_md.setObjectName("NavBtn")
-        self.btn_save_md.setCursor(Qt.PointingHandCursor)
-        self.btn_save_md.clicked.connect(self._save_markdown_as)
-        s_layout.addWidget(self.btn_save_md)
-
-        self.btn_export_html = QPushButton("🌐  Export HTML...")
-        self.btn_export_html.setObjectName("NavBtn")
-        self.btn_export_html.setCursor(Qt.PointingHandCursor)
-        self.btn_export_html.clicked.connect(self._export_html)
-        s_layout.addWidget(self.btn_export_html)
-
-        self.btn_copy_all = QPushButton("📋  Copy All Text")
-        self.btn_copy_all.setObjectName("NavBtn")
-        self.btn_copy_all.setCursor(Qt.PointingHandCursor)
-        self.btn_copy_all.clicked.connect(self._copy_all)
-        s_layout.addWidget(self.btn_copy_all)
-
-        s_layout.addStretch()
-
-        self.btn_about = QPushButton("ℹ️  About & Docs")
-        self.btn_about.setObjectName("ThemeToggleBtn")
-        self.btn_about.setCursor(Qt.PointingHandCursor)
-        self.btn_about.clicked.connect(self.about_requested.emit)
-        s_layout.addWidget(self.btn_about)
-
-        self.combo_theme = create_theme_selector(self.theme_selected.emit)
-        s_layout.addWidget(self.combo_theme)
-
-        self.btn_theme_toggle = QPushButton("☀️ Light Mode")
-        self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
-        self.btn_theme_toggle.setCursor(Qt.PointingHandCursor)
-        self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
-        s_layout.addWidget(self.btn_theme_toggle)
-
-        lbl_ver = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
-        lbl_ver.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-top: 2px;")
-        s_layout.addWidget(lbl_ver)
-
-        self.nav_rail.auto_register_widgets()
-        root.addWidget(sidebar)
-
-        # 2. Main Notebook Content Area
-        main_area = QWidget()
-        m_layout = QVBoxLayout(main_area)
-        m_layout.setContentsMargins(16, 12, 16, 12)
+        m_layout = QVBoxLayout(self)
+        m_layout.setContentsMargins(14, 10, 14, 10)
         m_layout.setSpacing(8)
 
-        # Top Controls Strip: Max Pages, View Mode, Text Color Mode, Font Size, Auto-Archive
+        self.btn_home, self.combo_theme, self.btn_theme_toggle = create_compat_chrome_proxies(
+            parent=self,
+            on_home=self.switch_home_requested.emit,
+            on_theme_selected=self.theme_selected.emit,
+            on_theme_toggle=self.theme_toggle_requested.emit,
+        )
+
+        # Top Controls Strip: File Actions, Max Pages, View Mode, Text Color Mode, Font Size, Auto-Archive
         ctrl_frame = QFrame()
         ctrl_frame.setObjectName("Card")
         ctrl_col = QVBoxLayout(ctrl_frame)
         ctrl_col.setContentsMargins(12, 8, 12, 8)
         ctrl_col.setSpacing(6)
 
-        ctrl_row = QHBoxLayout()
-        ctrl_row.setSpacing(10)
+        file_row = QHBoxLayout()
+        file_row.setSpacing(6)
 
         lbl_hdr = QLabel("✍️ Markdown Notebook")
         lbl_hdr.setStyleSheet("font-size: 15px; font-weight: 700; background: transparent; border: none;")
-        ctrl_row.addWidget(lbl_hdr)
+        file_row.addWidget(lbl_hdr)
+        file_row.addStretch()
+
+        self.btn_new_note = QPushButton("📄 New")
+        self.btn_new_note.setFocusPolicy(Qt.NoFocus)
+        self.btn_new_note.setCursor(Qt.PointingHandCursor)
+        self.btn_new_note.setToolTip("Start a fresh blank Markdown note")
+        self.btn_new_note.clicked.connect(self._new_note)
+        file_row.addWidget(self.btn_new_note)
+
+        self.btn_open_md = QPushButton("📂 Open...")
+        self.btn_open_md.setFocusPolicy(Qt.NoFocus)
+        self.btn_open_md.setCursor(Qt.PointingHandCursor)
+        self.btn_open_md.setToolTip("Open .md or .txt file")
+        self.btn_open_md.clicked.connect(self._open_file)
+        file_row.addWidget(self.btn_open_md)
+
+        self.btn_save_md = QPushButton("💾 Save As...")
+        self.btn_save_md.setFocusPolicy(Qt.NoFocus)
+        self.btn_save_md.setCursor(Qt.PointingHandCursor)
+        self.btn_save_md.setToolTip("Save active note as .md or .txt")
+        self.btn_save_md.clicked.connect(self._save_markdown_as)
+        file_row.addWidget(self.btn_save_md)
+
+        self.btn_export_html = QPushButton("🌐 HTML")
+        self.btn_export_html.setFocusPolicy(Qt.NoFocus)
+        self.btn_export_html.setCursor(Qt.PointingHandCursor)
+        self.btn_export_html.setToolTip("Export rendered preview to HTML")
+        self.btn_export_html.clicked.connect(self._export_html)
+        file_row.addWidget(self.btn_export_html)
+
+        self.btn_copy_all = QPushButton("📋 Copy All")
+        self.btn_copy_all.setFocusPolicy(Qt.NoFocus)
+        self.btn_copy_all.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_all.setToolTip("Copy entire active note to clipboard")
+        self.btn_copy_all.clicked.connect(self._copy_all)
+        file_row.addWidget(self.btn_copy_all)
+
+        ctrl_col.addLayout(file_row)
+
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(10)
 
         ctrl_row.addWidget(QLabel("Max Pages:"))
         self.combo_pages = QComboBox()
@@ -693,6 +595,39 @@ class TextWriterWorkspace(QWidget):
 
         paste_key_row.addStretch()
         ctrl_col.addLayout(paste_key_row)
+
+        # Compact inline Rolling Buffer Health Bar
+        buf_row = QHBoxLayout()
+        buf_row.setSpacing(10)
+
+        self.lbl_buf_hdr = QLabel("ROLLING BUFFER (MAX 3 PAGES)")
+        self.lbl_buf_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #3aa0ff; letter-spacing: 0.5px;")
+        buf_row.addWidget(self.lbl_buf_hdr)
+
+        self.prog_buffer = QProgressBar()
+        self.prog_buffer.setRange(0, 100)
+        self.prog_buffer.setValue(0)
+        self.prog_buffer.setTextVisible(True)
+        self.prog_buffer.setFixedSize(110, 14)
+        buf_row.addWidget(self.prog_buffer)
+
+        self.lbl_pages_stat = QLabel("Pages: 0.00 / 3.0")
+        self.lbl_pages_stat.setStyleSheet("font-size: 11px; font-weight: 600;")
+        buf_row.addWidget(self.lbl_pages_stat)
+
+        self.lbl_chars_stat = QLabel("Chars: 0 / 9,000")
+        self.lbl_chars_stat.setObjectName("CardSub")
+        buf_row.addWidget(self.lbl_chars_stat)
+
+        self.lbl_words_stat = QLabel("Words: 0  •  Lines: 1")
+        self.lbl_words_stat.setObjectName("CardSub")
+        buf_row.addWidget(self.lbl_words_stat)
+
+        self.lbl_purged_stat = QLabel("Auto-purged: 0 chars")
+        self.lbl_purged_stat.setStyleSheet("font-size: 11px; color: #E8A838; font-weight: 600;")
+        buf_row.addWidget(self.lbl_purged_stat)
+        buf_row.addStretch()
+        ctrl_col.addLayout(buf_row)
 
         m_layout.addWidget(ctrl_frame)
 
@@ -860,7 +795,6 @@ class TextWriterWorkspace(QWidget):
         status_row.addWidget(self.lbl_status, 1)
         m_layout.addLayout(status_row)
 
-        root.addWidget(main_area, 1)
         self._apply_editor_font()
         self.update_theme_ui(get_current_theme())
 
@@ -1579,6 +1513,11 @@ class TextWriterWorkspace(QWidget):
         self._save_draft_only()
         self.lbl_status.setText("Started a fresh blank Markdown note.")
 
+    def open_file(self, path: str) -> None:
+        """Load a Markdown or text file directly without modal file or error dialogs."""
+        if path and os.path.isfile(path):
+            self._load_file_path(path, show_error_dialog=False)
+
     def _open_file(self) -> None:
         p, _ = QFileDialog.getOpenFileName(
             self,
@@ -1586,8 +1525,10 @@ class TextWriterWorkspace(QWidget):
             os.path.dirname(self.current_file_path) if self.current_file_path else os.path.expanduser("~"),
             "Markdown & Text (*.md *.markdown *.txt);;All Files (*)",
         )
-        if not p:
-            return
+        if p:
+            self._load_file_path(p, show_error_dialog=True)
+
+    def _load_file_path(self, p: str, show_error_dialog: bool = True) -> None:
         try:
             with open(p, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
@@ -1605,7 +1546,9 @@ class TextWriterWorkspace(QWidget):
                 self.editor.setPlainText(content)
                 self.lbl_status.setText(f"Opened {os.path.basename(p)}.")
         except Exception as exc:
-            QMessageBox.warning(self, "Open Failed", f"Could not open file:\n{exc}")
+            self.lbl_status.setText(f"Could not open file: {exc}")
+            if show_error_dialog:
+                QMessageBox.warning(self, "Open Failed", f"Could not open file:\n{exc}")
 
     def _save_markdown_as(self) -> None:
         default_path = self.current_file_path or os.path.join(os.path.expanduser("~"), "TextWriter_Note.md")
@@ -1647,15 +1590,17 @@ class TextWriterWorkspace(QWidget):
         QApplication.clipboard().setText(self.editor.toPlainText())
         self.lbl_status.setText("Copied entire active note to clipboard.")
 
+    def toggle_nav_rail(self) -> None:
+        """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
+        pass
+
+    def apply_theme(self, theme_name: str) -> None:
+        self.update_theme_ui(theme_name)
+
     def update_theme_ui(self, theme_name: str) -> None:
         key = (theme_name or "dark").lower()
-        if hasattr(self, "combo_theme"):
-            sync_theme_selector(self.combo_theme, key)
+        sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, key)
         is_light_surface = not is_dark_theme(key)
-        if hasattr(self, "nav_rail"):
-            self.nav_rail.sync_theme_button(self.btn_theme_toggle, is_light_surface)
-        else:
-            self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light_surface else "☀️ Light Mode")
         if hasattr(self, "lbl_buf_hdr"):
             accent = "#005A9E" if is_light_surface else "#3aa0ff"
             self.lbl_buf_hdr.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {accent}; letter-spacing: 0.5px;")
@@ -1722,7 +1667,18 @@ class TextWriterWorkspace(QWidget):
         self.preview.setStyleSheet(pv_style)
         self._update_preview()
 
+    def flush_state_to_db(self) -> None:
+        self._save_timer.stop()
+        self._save_settings()
+
+    def dispose_workspace(self) -> None:
+        self._preview_timer.stop()
+        self._save_timer.stop()
+        self.shutdown()
+
     def shutdown(self) -> None:
+        self._preview_timer.stop()
+        self._save_timer.stop()
         self._stop_capture_paste_key()
         app = QApplication.instance()
         if app is not None:

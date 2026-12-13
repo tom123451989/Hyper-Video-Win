@@ -12,9 +12,8 @@ from __future__ import annotations
 import base64
 import csv
 import json
-import os
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from PySide6.QtCore import QBuffer, QByteArray, QDate, QEvent, QIODevice, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QKeySequence, QPixmap
@@ -48,9 +47,8 @@ from core.hyper_mantra_engine import (
     TURBO_SPEED_OPTIONS,
     HyperMantraEngine,
 )
-from gui.components import FluentCard, get_current_theme, sync_theme_selector
-from gui.theme import is_dark_theme
-from gui.web_host import build_workspace_nav_rail
+from gui.components import FluentCard
+from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 
 SETTINGS_KEY = "mc6_counter_state"
 
@@ -266,6 +264,7 @@ class HyperMantraWorkspace(QWidget):
         self._ar_timer = QTimer(self)
         self._ar_timer.setInterval(100)
         self._ar_timer.timeout.connect(self._on_ar_tick)
+        self._disposed = False
 
         self._build_ui()
         self.reload_from_db()
@@ -275,22 +274,16 @@ class HyperMantraWorkspace(QWidget):
             app_inst.installEventFilter(self)
 
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
+        root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self.nav_rail, self._rail_refs = build_workspace_nav_rail(
+        self.btn_home, self.combo_theme, self.btn_theme_toggle = create_compat_chrome_proxies(
             parent=self,
-            title="Hyper Mantra",
-            subtitle="Hyper-Ops & Googolplex",
-            active_pill_label="⚡  Hyper Counter (MC6)",
             on_home=lambda: self.switch_app_requested.emit("welcome"),
-            on_about=self.about_requested.emit,
             on_theme_selected=self.theme_selected.emit,
             on_theme_toggle=self.theme_toggle_requested.emit,
-            extra_sidebar_note="Ops 1-10 • Right-click Repeat for Lock",
         )
-        root.addWidget(self.nav_rail)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -524,14 +517,37 @@ class HyperMantraWorkspace(QWidget):
     # Lifecycle, DB Persistence & Theme
     # ------------------------------------------------------------------
     def toggle_nav_rail(self) -> None:
-        self.nav_rail.toggle_collapsed()
+        """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
+        pass
 
     def set_theme(self, theme_name: str) -> None:
-        sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
-        btn_t = self._rail_refs.get("btn_theme_toggle")
-        if isinstance(btn_t, QPushButton):
-            self.nav_rail.sync_theme_button(btn_t, not is_dark_theme(theme_name))
+        sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, theme_name)
         self._apply_local_mood()
+
+    def update_theme_ui(self, theme_name: str) -> None:
+        self.set_theme(theme_name)
+
+    def apply_theme(self, theme_name: str) -> None:
+        self.set_theme(theme_name)
+
+    def flush_state_to_db(self) -> None:
+        self._save_timer.stop()
+        self.flush_to_db()
+
+    def dispose_workspace(self) -> None:
+        self._disposed = True
+        self._save_timer.stop()
+        self._turbo_timer.stop()
+        self._hold_timer.stop()
+        self._ar_timer.stop()
+        self._turbo_active = False
+        self._turbo_boost_active = False
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            try:
+                app_inst.removeEventFilter(self)
+            except Exception:
+                pass
 
     def _apply_local_mood(self) -> None:
         mood = self.engine.local_theme
@@ -940,7 +956,7 @@ class HyperMantraWorkspace(QWidget):
         self.flush_to_db()
 
     def eventFilter(self, watched, event) -> bool:
-        if not self.isVisible():
+        if self._disposed or not self.isVisible():
             return False
         etype = event.type()
         if etype in (QEvent.KeyPress, QEvent.KeyRelease):

@@ -107,16 +107,19 @@ def test_mainwindow_11_app_integration_and_persistence(tmp_path):
 
     win = MainWindow(db_path=db_file)
     try:
-        # Stack holds Welcome (0) + 11 apps (1..11)
-        assert win.app_stack.count() == 12
+        from gui.workspace_registry import WORKSPACE_SPECS
+
+        # Aurora Studio Hub holds Welcome + 11 static registered workspaces
+        assert len(WORKSPACE_SPECS) == 11
+        assert win.tab_host.active_key() == "welcome"
         startup_keys = {k for _, k in STARTUP_CHOICES}
         for req_key in ("mc6", "vl1", "pdfviewer4", "500i", "loop100"):
             assert req_key in startup_keys
 
         # Switch across all 5 new workspaces cleanly
-        for k, expected_idx in (("mc6", 7), ("vl1", 8), ("pdfviewer4", 9), ("500i", 10), ("loop100", 11)):
+        for k in ("mc6", "vl1", "pdfviewer4", "500i", "loop100"):
             win.switch_app(k)
-            assert win.app_stack.currentIndex() == expected_idx
+            assert win.tab_host.active_key() == k
 
         # Load image inside 500i and persist
         win.image_grid_workspace._load_image_file(str(img_file), persist=True)
@@ -125,7 +128,7 @@ def test_mainwindow_11_app_integration_and_persistence(tmp_path):
         # Command palette contains all 11 apps
         pal = win.build_command_palette()
         labels = "\n".join(lbl for lbl, _, _ in pal._all_actions)
-        for token in ("MC6", "VL1", "PDF Thumbnail", "500x Image", "100x Audio"):
+        for token in ("MC6", "MP4 Grid", "PDF Thumbnail", "500x Image", "100x Audio"):
             assert token in labels
 
         # Global DB export + reload across all 11 workspaces

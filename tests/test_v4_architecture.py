@@ -669,3 +669,196 @@ def test_welcome_hub_recent_drop_routing_and_mainwindow_v4_compat(qapp, tmp_path
     reopened.close()
 
 
+def test_task5_no_duplicate_nav_rails_and_lifecycle_hooks(qapp, tmp_path):
+    """Task 5: All 9 non-spreadsheet workspaces drop 240px nav rails & support flush/dispose/apply_theme."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QWidget
+
+    from core.database import JobDatabase
+    from core.hardware import HardwareManager
+    from core.local_media_server import LocalMediaServer
+    from gui.components import CollapsibleNavRail
+    from gui.web_host import HostedWebViewport
+    from gui.tab_hyper_mantra import HyperMantraWorkspace
+    from gui.tab_image_grid import ImageGridWorkspace
+    from gui.tab_loop100 import Loop100Workspace
+    from gui.tab_mantra_jaap import MantraJaapWorkspace
+    from gui.tab_mp4auto import MP4AutoWorkspace
+    from gui.tab_pdf_viewer import PdfViewerWorkspace
+    from gui.tab_renamer import RenamerWorkspace
+    from gui.tab_text_writer import TextWriterWorkspace
+    from gui.tab_vl1_grid import Vl1GridWorkspace
+
+    db = JobDatabase(str(tmp_path / "task5_lifecycle.db"))
+    hw = HardwareManager(db=db, defer_probe=True)
+    srv = LocalMediaServer()
+
+    try:
+        workspaces = [
+            TextWriterWorkspace(db=db),
+            MantraJaapWorkspace(db=db),
+            HyperMantraWorkspace(db=db),
+            MP4AutoWorkspace(hardware_mgr=hw, db=db),
+            RenamerWorkspace(db=db),
+            Vl1GridWorkspace(db=db, media_server=srv),
+            PdfViewerWorkspace(db=db),
+            ImageGridWorkspace(db=db),
+            Loop100Workspace(db=db, media_server=srv),
+        ]
+
+        for ws in workspaces:
+            # No 240px CollapsibleNavRail inside any of the 9 workspaces
+            assert ws.findChildren(CollapsibleNavRail) == [], type(ws).__name__
+            assert getattr(ws, "nav_rail", None) is None, type(ws).__name__
+            if hasattr(ws, "toggle_nav_rail"):
+                ws.toggle_nav_rail()  # Safe no-op
+
+            # Standard v4 lifecycle hooks
+            assert hasattr(ws, "flush_state_to_db"), type(ws).__name__
+            assert hasattr(ws, "dispose_workspace"), type(ws).__name__
+            assert hasattr(ws, "apply_theme"), type(ws).__name__
+
+            ws.apply_theme("light")
+            ws.apply_theme("dark")
+            ws.flush_state_to_db()
+            ws.dispose_workspace()
+
+            # Zero active repeating/pending QTimers left after dispose_workspace()
+            active_timers = [t for t in ws.findChildren(QTimer) if t.isActive()]
+            assert active_timers == [], f"{type(ws).__name__} leaked active timers: {active_timers}"
+            ws.deleteLater()
+
+        # HostedWebViewport.dispose() safely removes and clears an initialized web_view
+        vp = HostedWebViewport("Test VP")
+
+        class _FakeWebView(QWidget):
+            def __init__(self, parent=None):
+                super().__init__(parent)
+                self.stopped = False
+                self.deleted = False
+
+            def stop(self):
+                self.stopped = True
+
+            def deleteLater(self):
+                self.deleted = True
+                super().deleteLater()
+
+        fake_view = _FakeWebView(vp)
+        vp.web_view = fake_view
+        vp.layout_box.addWidget(fake_view)
+        vp.dispose()
+        assert vp.web_view is None
+        assert fake_view.stopped is True
+        assert fake_view.deleted is True
+        vp.deleteLater()
+    finally:
+        srv.shutdown()
+        db.close()
+
+
+def test_task5_open_file_universal_drop_and_bounded_caches(qapp, tmp_path):
+    """Task 5: open_file() routes cleanly without blocking dialogs & pixmap caches stay bounded/cleared."""
+    from PIL import Image
+    from PySide6.QtGui import QPainter, QPdfWriter, QPixmap, QPixmapCache
+
+    from core.database import JobDatabase
+    from core.image_grid_engine import ImagePixmapLruCache
+    from core.local_media_server import LocalMediaServer
+    from core.pdf_thumbs_engine import ThumbnailLruCache
+    from gui.tab_image_grid import ImageGridWorkspace
+    from gui.tab_loop100 import Loop100Workspace
+    from gui.tab_pdf_viewer import PdfViewerWorkspace
+    from gui.tab_renamer import RenamerWorkspace
+    from gui.tab_text_writer import TextWriterWorkspace
+    from gui.tab_vl1_grid import Vl1GridWorkspace
+
+    # Create real test assets
+    md_file = tmp_path / "dropped_note.md"
+    md_file.write_text("# Dropped Heading\nBody line", encoding="utf-8")
+
+    img_file = tmp_path / "dropped_tile.png"
+    Image.new("RGBA", (80, 80), (64, 156, 255, 255)).save(img_file)
+
+    pdf_file = tmp_path / "dropped_sample.pdf"
+    pdf_writer = QPdfWriter(str(pdf_file))
+    painter = QPainter(pdf_writer)
+    painter.drawText(100, 100, "Page 1")
+    painter.end()
+
+    audio_file = tmp_path / "dropped_audio.wav"
+    audio_file.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x00\x00\x00\x00")
+
+    video_file = tmp_path / "dropped_video.webm"
+    video_file.write_bytes(b"\x1a\x45\xdf\xa3")
+
+    rename_file = tmp_path / "rename_me.txt"
+    rename_file.write_text("hi", encoding="utf-8")
+
+    db = JobDatabase(str(tmp_path / "task5_open_file.db"))
+    srv = LocalMediaServer()
+    try:
+        # TextWriter open_file
+        tw = TextWriterWorkspace(db=db)
+        tw.open_file(str(md_file))
+        assert "# Dropped Heading" in tw.editor.toPlainText()
+        assert tw.current_file_path == str(md_file)
+        tw.dispose_workspace()
+
+        # PdfViewer open_file + bounded QPixmapCache / LRU cleanup
+        pv = PdfViewerWorkspace(db=db)
+        pv.open_file(str(pdf_file))
+        assert pv.engine.last_pdf_path == str(pdf_file)
+        assert pv.doc.pageCount() >= 1
+        assert len(pv.cache) >= 1
+        assert len(pv._qpixmap_cache_keys) >= 1
+        pv.dispose_workspace()
+        assert len(pv.cache) == 0
+        assert len(pv._qpixmap_cache_keys) == 0
+
+        # ImageGrid open_file + bounded ImagePixmapLruCache + cleanup
+        ig = ImageGridWorkspace(db=db)
+        ig.open_file(str(img_file))
+        assert ig.engine.last_image_path == str(img_file)
+        assert ig._src_pixmap is not None and not ig._src_pixmap.isNull()
+        assert len(ig.pixmap_cache) >= 1
+        ig.dispose_workspace()
+        assert ig._src_pixmap is None
+        assert len(ig.pixmap_cache) == 0
+        assert len(ig._qpixmap_cache_keys) == 0
+
+        # Bounded ImagePixmapLruCache eviction
+        img_lru = ImagePixmapLruCache(max_items=4)
+        for i in range(6):
+            pm = QPixmap(16, 16)
+            img_lru.put(f"k{i}", pm)
+        assert len(img_lru) == 4
+        assert img_lru.get("k0") is None
+        assert img_lru.get("k5") is not None
+
+        # VL1 open_file (local + URL)
+        vl1 = Vl1GridWorkspace(db=db, media_server=srv)
+        vl1.open_file(str(video_file))
+        assert vl1.engine.source_type == "local"
+        assert vl1.engine.source_value == str(video_file)
+        vl1.dispose_workspace()
+
+        # Loop100 open_file
+        l100 = Loop100Workspace(db=db, media_server=srv)
+        l100.open_file(str(audio_file))
+        assert l100.engine.last_audio_path == str(audio_file)
+        l100.dispose_workspace()
+
+        # Renamer open_file
+        rn = RenamerWorkspace(db=db)
+        rn.open_file(str(rename_file))
+        assert str(rename_file) in rn.files
+        rn.dispose_workspace()
+
+        # ThumbnailLruCache respects configured QPixmapCache bound helper
+        assert QPixmapCache.cacheLimit() <= 32768
+        assert isinstance(ThumbnailLruCache(max_items=8), ThumbnailLruCache)
+    finally:
+        srv.shutdown()
+        db.close()
+

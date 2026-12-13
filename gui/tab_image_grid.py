@@ -12,7 +12,7 @@ import os
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPixmapCache
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -33,13 +33,17 @@ from core.image_grid_engine import (
     DEFAULT_COPY_COUNT,
     DEFAULT_TILE_SIZE,
     ImageGridEngine,
+    ImagePixmapLruCache,
+    MAX_CACHED_IMAGES,
     MAX_COPY_COUNT,
+    MAX_PIXMAP_CACHE_KB,
+    build_image_pixmap_cache_key,
     compute_cover_crop_rect,
     compute_grid_geometry,
 )
-from gui.components import FluentCard, sync_theme_selector
+from gui.components import FluentCard
 from gui.theme import is_dark_theme
-from gui.web_host import build_workspace_nav_rail
+from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 
 SETTINGS_KEY = "imagegrid500_state"
 
@@ -126,38 +130,32 @@ class ImageGridWorkspace(QWidget):
         super().__init__(parent)
         self.db = db
         self.engine = ImageGridEngine()
+        self.pixmap_cache = ImagePixmapLruCache(MAX_CACHED_IMAGES)
+        self._qpixmap_cache_keys: set[str] = set()
+        if QPixmapCache.cacheLimit() > MAX_PIXMAP_CACHE_KB:
+            QPixmapCache.setCacheLimit(MAX_PIXMAP_CACHE_KB)
         self._src_pixmap: Optional[QPixmap] = None
         self._dark = True
+        self._disposed = False
         self._build_ui()
         self.reload_from_db()
 
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(10)
 
-        self.nav_rail, self._rail_refs = build_workspace_nav_rail(
+        self.btn_home, self.combo_theme, self.btn_theme_toggle = create_compat_chrome_proxies(
             parent=self,
-            title="500x Image Grid",
-            subtitle="Fast Cached Tile Duplicator",
-            active_pill_label="🖼️  500x Image Grid",
             on_home=lambda: self.switch_app_requested.emit("welcome"),
-            on_about=self.about_requested.emit,
             on_theme_selected=self.theme_selected.emit,
             on_theme_toggle=self.theme_toggle_requested.emit,
-            extra_sidebar_note="Default: 500 bordered 30×30px tiles",
         )
-        root.addWidget(self.nav_rail)
-
-        main = QWidget()
-        lay = QVBoxLayout(main)
-        lay.setContentsMargins(18, 16, 18, 16)
-        lay.setSpacing(12)
 
         hdr_eye = QLabel("500I HIGH-SPEED RENDERER  •  SQLITE PERSISTENT")
         hdr_eye.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 1.4px; color: #60CDFF;")
         hdr_title = QLabel("500x Image Grid Viewer")
-        hdr_title.setStyleSheet("font-size: 24px; font-weight: 800;")
+        hdr_title.setStyleSheet("font-size: 22px; font-weight: 800;")
         lay.addWidget(hdr_eye)
         lay.addWidget(hdr_title)
 
@@ -216,21 +214,49 @@ class ImageGridWorkspace(QWidget):
         vl.addWidget(self.scroll)
         lay.addWidget(view_card, 1)
 
-        root.addWidget(main, 1)
-
     def toggle_nav_rail(self) -> None:
-        self.nav_rail.toggle_collapsed()
+        """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
+        pass
 
     def set_theme(self, theme_name: str) -> None:
         self._dark = is_dark_theme(theme_name)
-        sync_theme_selector(self._rail_refs["combo_theme"], theme_name)
-        btn_t = self._rail_refs.get("btn_theme_toggle")
-        if isinstance(btn_t, QPushButton):
-            self.nav_rail.sync_theme_button(btn_t, not self._dark)
+        sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, theme_name)
         self._repaint_canvas()
+
+    def update_theme_ui(self, theme_name: str) -> None:
+        self.set_theme(theme_name)
+
+    def apply_theme(self, theme_name: str) -> None:
+        self.set_theme(theme_name)
 
     def flush_to_db(self) -> None:
         self.db.set_setting(SETTINGS_KEY, json.dumps(self.engine.to_dict(), ensure_ascii=False))
+
+    def flush_state_to_db(self) -> None:
+        self.flush_to_db()
+
+    def _clear_pixmap_caches(self) -> None:
+        self.pixmap_cache.clear()
+        for cache_key in list(self._qpixmap_cache_keys):
+            QPixmapCache.remove(cache_key)
+        self._qpixmap_cache_keys.clear()
+
+    def dispose_workspace(self) -> None:
+        self._disposed = True
+        self._src_pixmap = None
+        self.canvas.configure(
+            None,
+            copy_count=self.engine.copy_count,
+            tile_size=self.engine.tile_size,
+            show_border=self.engine.show_border,
+            dark=self._dark,
+        )
+        self._clear_pixmap_caches()
+
+    def open_file(self, path: str) -> None:
+        """Open an image file directly (used by Universal Drop routing without modal prompts)."""
+        if path:
+            self._load_image_file(path, persist=True, show_error_dialog=False)
 
     def reload_from_db(self) -> None:
         raw = self.db.get_setting(SETTINGS_KEY)
@@ -277,16 +303,28 @@ class ImageGridWorkspace(QWidget):
         if p:
             self._load_image_file(p, persist=True)
 
-    def _load_image_file(self, path: str, persist: bool) -> None:
+    def _load_image_file(self, path: str, persist: bool, show_error_dialog: bool = True) -> None:
         if not os.path.isfile(path):
             self._src_pixmap = None
             self.lbl_meta.setText(f"Saved file not found: {path}")
             self._repaint_canvas()
             return
-        pm = QPixmap(path)
+        cache_key = build_image_pixmap_cache_key(id(self), path, 0)
+        pm = self.pixmap_cache.get(cache_key)
+        if pm is None:
+            qpm = QPixmapCache.find(cache_key)
+            if qpm is not None and not qpm.isNull():
+                pm = qpm
+        if pm is None:
+            pm = QPixmap(path)
         if pm.isNull():
-            QMessageBox.warning(self, "Invalid Image", f"Could not decode image:\n{path}")
+            self.lbl_meta.setText(f"Could not decode image: {os.path.basename(path)}")
+            if show_error_dialog:
+                QMessageBox.warning(self, "Invalid Image", f"Could not decode image:\n{path}")
             return
+        self.pixmap_cache.put(cache_key, pm)
+        QPixmapCache.insert(cache_key, pm)
+        self._qpixmap_cache_keys.add(cache_key)
         self._src_pixmap = pm
         self.lbl_meta.setText(
             f"Loaded: {os.path.basename(path)} ({pm.width()}×{pm.height()}px) — showing {self.engine.copy_count} copies ({self.engine.tile_size}×{self.engine.tile_size}px)"
@@ -312,6 +350,7 @@ class ImageGridWorkspace(QWidget):
     def _on_clear(self) -> None:
         self.engine.last_image_path = ""
         self._src_pixmap = None
+        self._clear_pixmap_caches()
         self.lbl_meta.setText("Cleared.")
         self._repaint_canvas()
         self.flush_to_db()

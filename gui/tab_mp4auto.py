@@ -4,10 +4,8 @@ Native Windows 11 Fluent UI implementation of Cumulative Prefix MP4 Merging.
 
 from __future__ import annotations
 import os
-import sys
-import time
 import threading
-from typing import Optional, List
+from typing import Optional, List, Tuple
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QFileDialog, QSpinBox, QDoubleSpinBox, QComboBox,
@@ -15,17 +13,14 @@ from PySide6.QtWidgets import (
     QFrame, QProgressBar, QPlainTextEdit, QMessageBox, QCheckBox
 )
 from PySide6.QtCore import Qt, Signal, QObject, QTimer
-from PySide6.QtGui import QPixmap
 
 from core.hardware import HardwareManager
 from core.database import JobDatabase
 from core.ffmpeg_engine import JobProgress, FFmpegProcessController
 from core.mp4auto_engine import MP4AutoEngine, MP4ScanResult, MP4CycleResult, match_mp4_files
 from core.process_utils import open_path
-from gui.components import (
-    FluentCard, StatusBadge, BannerAlert, CollapsibleNavRail, SPACING,
-    get_current_theme, create_theme_selector, sync_theme_selector,
-)
+from gui.components import FluentCard, StatusBadge, BannerAlert
+from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 
 
 class MP4AutoBridge(QObject):
@@ -77,127 +72,67 @@ class MP4AutoWorkspace(QWidget):
         self._watch_timer.timeout.connect(self._watch_tick)
         self._watch_last_signature: Tuple[str, ...] = ()
         self._watch_ignored_outputs: set[str] = set()
+        self._disposed = False
 
         self._build_ui()
         self._load_saved_settings()
 
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        r_layout = QVBoxLayout(self)
+        r_layout.setContentsMargins(0, 0, 0, 0)
+        r_layout.setSpacing(0)
 
-        # 1. Collapsible Left Navigation Rail
-        self.nav_rail = CollapsibleNavRail(
-            expanded_width=SPACING["rail_expanded"],
-            collapsed_width=SPACING["rail_collapsed"],
+        self.btn_home, self.combo_theme, self.btn_theme_toggle = create_compat_chrome_proxies(
             parent=self,
+            on_home=self.switch_home_requested.emit,
+            on_theme_selected=self.theme_selected.emit,
+            on_theme_toggle=self.theme_toggle_requested.emit,
         )
-        sidebar = self.nav_rail
-        s_layout = QVBoxLayout(sidebar)
-        s_layout.setContentsMargins(SPACING["sm"], SPACING["md"], SPACING["sm"], SPACING["md"])
-        s_layout.setSpacing(SPACING["xs"])
 
-        # Switch App / Home Button
-        self.btn_home = QPushButton("🏠  Switch App / Home")
-        self.btn_home.setObjectName("HomeSwitchBtn")
-        self.btn_home.setCursor(Qt.PointingHandCursor)
-        self.btn_home.setToolTip("Return to Welcome Screen to choose HyperVideo Win or MP4Auto Processor")
-        self.btn_home.clicked.connect(self.switch_home_requested.emit)
-        s_layout.addWidget(self.btn_home)
+        # Compact single-row inline header strip (replaces 240px CollapsibleNavRail)
+        hdr_strip = QFrame()
+        hdr_strip.setObjectName("Card")
+        hdr_l = QHBoxLayout(hdr_strip)
+        hdr_l.setContentsMargins(16, 8, 16, 8)
+        hdr_l.setSpacing(10)
 
-        brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(12, 6, 12, 4)
-        brand_row.setSpacing(10)
+        lbl_brand = QLabel("MP4Auto • Cumulative Prefix Merger")
+        lbl_brand.setStyleSheet("font-size: 14px; font-weight: 800;")
+        hdr_l.addWidget(lbl_brand)
 
-        icon_path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "resources",
-            "icon.png",
-        )
-        if hasattr(sys, "_MEIPASS"):
-            icon_path = os.path.join(sys._MEIPASS, "resources", "icon.png")
-
-        if os.path.exists(icon_path):
-            lbl_icon = QLabel()
-            pix = QPixmap(icon_path).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            lbl_icon.setPixmap(pix)
-            brand_row.addWidget(lbl_icon)
-
-        lbl_brand = QLabel("MP4Auto")
-        lbl_brand.setObjectName("SidebarTitle")
-        brand_row.addWidget(lbl_brand, 1)
-        s_layout.addLayout(brand_row)
-
-        lbl_sub = QLabel("Cumulative Prefix Merger")
-        lbl_sub.setObjectName("SidebarSub")
-        s_layout.addWidget(lbl_sub)
-
-        # Quick Section Jump Buttons (informational / scroll jumps)
-        self.nav_setup = QPushButton("📂  Folder & Settings")
+        self.nav_setup = QPushButton("📂 Folder & Settings")
         self.nav_setup.setObjectName("NavBtn")
         self.nav_setup.setCheckable(True)
         self.nav_setup.setChecked(True)
         self.nav_setup.clicked.connect(lambda: self._scroll_to(0))
-        s_layout.addWidget(self.nav_setup)
+        hdr_l.addWidget(self.nav_setup)
 
-        self.nav_logs = QPushButton("🎬  Progress & Outputs")
+        self.nav_logs = QPushButton("🎬 Progress & Outputs")
         self.nav_logs.setObjectName("NavBtn")
         self.nav_logs.setCheckable(True)
         self.nav_logs.clicked.connect(lambda: self._scroll_to(1))
-        s_layout.addWidget(self.nav_logs)
+        hdr_l.addWidget(self.nav_logs)
 
-        s_layout.addStretch()
+        hdr_l.addStretch(1)
 
-        # Detected CPU/GPU info badge
-        lbl_cores = QLabel(f"🧠 {self.engine.cpu_cores} Logical CPU Cores Ready")
-        lbl_cores.setStyleSheet("color: #60CDFF; font-size: 11px; padding: 4px 12px; font-weight: 600;")
-        s_layout.addWidget(lbl_cores)
-
-        self.btn_about = QPushButton("ℹ️  About & Docs")
-        self.btn_about.setObjectName("ThemeToggleBtn")
-        self.btn_about.setCursor(Qt.PointingHandCursor)
-        self.btn_about.clicked.connect(self.about_requested.emit)
-        s_layout.addWidget(self.btn_about)
-
-        self.combo_theme = create_theme_selector(self.theme_selected.emit)
-        s_layout.addWidget(self.combo_theme)
-
-        self.btn_theme_toggle = QPushButton("☀️ Light Mode")
-        self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
-        self.btn_theme_toggle.setCursor(Qt.PointingHandCursor)
-        self.btn_theme_toggle.clicked.connect(self.theme_toggle_requested.emit)
-        s_layout.addWidget(self.btn_theme_toggle)
+        lbl_cores = QLabel(f"🧠 {self.engine.cpu_cores} Cores")
+        lbl_cores.setStyleSheet("color: #60CDFF; font-size: 11px; font-weight: 600;")
+        hdr_l.addWidget(lbl_cores)
 
         best = self.hardware_mgr.select_best_device()
         if best.vendor == "NVIDIA":
-            hw_txt = f"🚀 NVENC GPU: {best.name[:20]}"
-            hw_color = "#76B900"
+            hw_txt, hw_color = f"🚀 NVENC: {best.name[:18]}", "#76B900"
         elif best.vendor == "AMD":
-            hw_txt = f"🚀 AMD AMF: {best.name[:20]}"
-            hw_color = "#ED1C24"
+            hw_txt, hw_color = f"🚀 AMF: {best.name[:18]}", "#ED1C24"
         elif best.vendor == "Intel":
-            hw_txt = f"🚀 Intel QSV: {best.name[:20]}"
-            hw_color = "#0071C5"
+            hw_txt, hw_color = f"🚀 QSV: {best.name[:18]}", "#0071C5"
         else:
-            hw_txt = "💻 CPU Multi-Threaded Engine"
-            hw_color = "#A6A6A6"
-
+            hw_txt, hw_color = "💻 CPU Multi-Threaded", "#A6A6A6"
         lbl_hw_badge = QLabel(hw_txt)
-        lbl_hw_badge.setStyleSheet(f"color: {hw_color}; font-size: 11px; padding: 6px 12px; font-weight: 600;")
-        s_layout.addWidget(lbl_hw_badge)
+        lbl_hw_badge.setStyleSheet(f"color: {hw_color}; font-size: 11px; font-weight: 600;")
+        hdr_l.addWidget(lbl_hw_badge)
 
-        lbl_version = QLabel("v2.4 • Hyper Set Tools • By Chotu TPP")
-        lbl_version.setStyleSheet("color: #666666; font-size: 10px; padding-left: 12px; padding-bottom: 4px;")
-        s_layout.addWidget(lbl_version)
-
-        self.nav_rail.auto_register_widgets()
-        root.addWidget(sidebar)
-
-        # 2. Right Content Container
-        right_container = QWidget()
-        r_layout = QVBoxLayout(right_container)
-        r_layout.setContentsMargins(0, 0, 0, 0)
-        r_layout.setSpacing(0)
+        r_layout.addWidget(hdr_strip)
 
         self.banner_area = QVBoxLayout()
         self.banner_area.setContentsMargins(20, 12, 20, 0)
@@ -504,7 +439,6 @@ class MP4AutoWorkspace(QWidget):
 
         self.scroll.setWidget(content)
         r_layout.addWidget(self.scroll, 1)
-        root.addWidget(right_container, 1)
 
     def _load_saved_settings(self) -> None:
         if not self.db:
@@ -662,15 +596,40 @@ class MP4AutoWorkspace(QWidget):
         else:
             bar.setValue(bar.maximum())
 
+    def toggle_nav_rail(self) -> None:
+        """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
+        pass
+
     def update_theme_ui(self, theme_name: str) -> None:
-        key = (theme_name or "dark").lower()
-        if hasattr(self, "combo_theme"):
-            sync_theme_selector(self.combo_theme, key)
-        is_light = key in ("light", "neumorphism")
-        if hasattr(self, "nav_rail"):
-            self.nav_rail.sync_theme_button(self.btn_theme_toggle, is_light)
-        else:
-            self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light else "☀️ Light Mode")
+        sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, theme_name)
+
+    def apply_theme(self, theme_name: str) -> None:
+        self.update_theme_ui(theme_name)
+
+    def flush_state_to_db(self) -> None:
+        self._save_settings()
+
+    def dispose_workspace(self) -> None:
+        self._disposed = True
+        self._elapsed_timer.stop()
+        self._watch_timer.stop()
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        ctrl = self._process_holder[0] if self._process_holder else None
+        if ctrl is not None:
+            try:
+                ctrl.kill()
+            except Exception:
+                pass
+
+    def open_file(self, path: str) -> None:
+        """Set target folder from a dropped directory or video file."""
+        if not path:
+            return
+        folder = path if os.path.isdir(path) else (os.path.dirname(path) if os.path.isfile(path) else "")
+        if folder and os.path.isdir(folder):
+            self.folder_edit.setText(folder)
+            self._save_settings()
 
     def _browse_folder(self) -> None:
         start_dir = self.folder_edit.text().strip()
