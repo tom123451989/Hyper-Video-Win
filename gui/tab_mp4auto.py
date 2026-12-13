@@ -5,6 +5,7 @@ Native Windows 11 Fluent UI implementation of Cumulative Prefix MP4 Merging.
 from __future__ import annotations
 import os
 import threading
+import time
 from typing import Optional, List, Tuple
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -514,7 +515,7 @@ class MP4AutoWorkspace(QWidget):
             self._watch_timer.stop()
 
     def _watch_tick(self) -> None:
-        if self._is_running:
+        if getattr(self, "_disposed", False) or self._is_running:
             return
         folder = self.folder_edit.text().strip()
         prefix = self.prefix_edit.text().strip()
@@ -538,7 +539,7 @@ class MP4AutoWorkspace(QWidget):
         threading.Thread(target=_stability_probe, daemon=True).start()
 
     def _on_watch_trigger_ready(self, sig: tuple) -> None:
-        if self._is_running or sig == self._watch_last_signature:
+        if getattr(self, "_disposed", False) or self._is_running or sig == self._watch_last_signature:
             return
         self._watch_last_signature = sig
         self._start_processing()
@@ -671,6 +672,8 @@ class MP4AutoWorkspace(QWidget):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_scan_finished(self, res: MP4ScanResult) -> None:
+        if getattr(self, "_disposed", False):
+            return
         self.btn_scan.setEnabled(True)
         self.btn_scan.setText("🔍 Scan MP4 Files")
         self.lbl_scan_status.setText(res.status_message)
@@ -683,13 +686,15 @@ class MP4AutoWorkspace(QWidget):
             self.table_scan.setItem(row_idx, 2, QTableWidgetItem(str(row[2])))
 
     def _on_scan_failed(self, err: str) -> None:
+        if getattr(self, "_disposed", False):
+            return
         self.btn_scan.setEnabled(True)
         self.btn_scan.setText("🔍 Scan MP4 Files")
         self.lbl_scan_status.setText(f"❌ Scan error: {err}")
         self.table_scan.setRowCount(0)
 
     def _start_processing(self) -> None:
-        if self._is_running:
+        if getattr(self, "_disposed", False) or self._is_running:
             return
 
         folder = self.folder_edit.text().strip()
@@ -769,11 +774,15 @@ class MP4AutoWorkspace(QWidget):
         self.lbl_cycle_status.setText("Cancelling active cycle...")
 
     def _append_log(self, line: str) -> None:
+        if getattr(self, "_disposed", False):
+            return
         self.txt_log.appendPlainText(line)
         sb = self.txt_log.verticalScrollBar()
         sb.setValue(sb.maximum())
 
     def _on_progress_updated(self, cycle: int, total_cycles: int, prog: JobProgress) -> None:
+        if getattr(self, "_disposed", False):
+            return
         overall = (((cycle - 1) + (prog.percent / 100.0)) / max(1, total_cycles)) * 100.0
         self.prog_bar.setValue(int(min(100, max(0, overall))))
         self.lbl_cycle_status.setText(
@@ -788,6 +797,8 @@ class MP4AutoWorkspace(QWidget):
         self.lbl_eta.setText(f"{eh:02d}:{em:02d}:{es:02d}" if eh > 0 else f"{em:02d}:{es:02d}")
 
     def _tick_elapsed(self) -> None:
+        if getattr(self, "_disposed", False):
+            return
         if self._start_time is not None and self._is_running:
             el = int(time.time() - self._start_time)
             em, es = divmod(el, 60)
@@ -795,6 +806,8 @@ class MP4AutoWorkspace(QWidget):
             self.lbl_elapsed.setText(f"{eh:02d}:{em:02d}:{es:02d}" if eh > 0 else f"{em:02d}:{es:02d}")
 
     def _on_cycle_completed(self, res: MP4CycleResult) -> None:
+        if getattr(self, "_disposed", False):
+            return
         if res.output_filename:
             self._watch_ignored_outputs.add(res.output_filename)
         row_idx = self.table_results.rowCount()
@@ -834,6 +847,8 @@ class MP4AutoWorkspace(QWidget):
             open_path(os.path.dirname(path))
 
     def _on_run_finished(self, results: List[MP4CycleResult]) -> None:
+        if getattr(self, "_disposed", False):
+            return
         self._is_running = False
         self._elapsed_timer.stop()
         self.btn_start.setEnabled(True)
@@ -852,6 +867,8 @@ class MP4AutoWorkspace(QWidget):
         self.banner_area.addWidget(banner)
 
     def _on_run_failed(self, err: str) -> None:
+        if getattr(self, "_disposed", False):
+            return
         self._is_running = False
         self._elapsed_timer.stop()
         self.btn_start.setEnabled(True)

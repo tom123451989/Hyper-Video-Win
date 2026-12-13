@@ -862,3 +862,94 @@ def test_task5_open_file_universal_drop_and_bounded_caches(qapp, tmp_path):
         srv.shutdown()
         db.close()
 
+
+def test_task5_mp4auto_time_and_disposed_bridge_guards(qapp, tmp_path, monkeypatch):
+    """Task 5 Fix Round 1: MP4Auto time.time() usage & _disposed guards on all MP4AutoBridge slots."""
+    from core.database import JobDatabase
+    from core.ffmpeg_engine import JobProgress
+    from core.hardware import HardwareManager
+    from core.mp4auto_engine import MP4CycleResult, MP4ScanResult
+    from gui.tab_mp4auto import MP4AutoWorkspace
+
+    db = JobDatabase(str(tmp_path / "mp4_guards.db"))
+    hw = HardwareManager(db=db, defer_probe=True)
+    work_dir = tmp_path / "mp4_src"
+    work_dir.mkdir()
+
+    ws = MP4AutoWorkspace(hardware_mgr=hw, db=db)
+    try:
+        ws.folder_edit.setText(str(work_dir))
+        ws.prefix_edit.setText("CLIP")
+
+        # Exercise _start_processing() and _tick_elapsed() -> requires `import time`
+        monkeypatch.setattr(ws.engine, "run_cumulative_processing", lambda *a, **kw: [])
+        ws._start_processing()
+        assert isinstance(ws._start_time, float)
+        ws._start_time -= 65.0
+        ws._tick_elapsed()
+        assert ws.lbl_elapsed.text() == "01:05"
+        qapp.processEvents()
+
+        # Snapshot widget state right before dispose_workspace()
+        ws.dispose_workspace()
+        assert ws._disposed is True
+        ws._is_running = False
+        log_before = ws.txt_log.toPlainText()
+        scan_rows_before = ws.table_scan.rowCount()
+        res_rows_before = ws.table_results.rowCount()
+        status_before = ws.lbl_scan_status.text()
+
+        start_calls = []
+        monkeypatch.setattr(ws, "_start_processing", lambda: start_calls.append(True))
+
+        # All MP4AutoBridge slots must no-op cleanly when _disposed is True
+        ws._on_watch_trigger_ready(("CLIP1.mp4", "CLIP2.mp4"))
+        assert start_calls == []
+        ws._on_scan_finished(
+            MP4ScanResult(
+                rows=[["CLIP1.mp4", 1.0, 1]],
+                valid_paths=[],
+                skipped_files=[],
+                total_duration=1.0,
+                status_message="Found 1",
+            )
+        )
+        ws._on_scan_failed("boom")
+        ws._append_log("should not append")
+        ws._on_progress_updated(
+            1,
+            2,
+            JobProgress(
+                job_id="j1",
+                round_idx=1,
+                step="speedup",
+                percent=50.0,
+                fps=30.0,
+                speed="2.0x",
+                eta_sec=10.0,
+                current_time_sec=5.0,
+                target_duration_sec=10.0,
+            ),
+        )
+        ws._on_cycle_completed(
+            MP4CycleResult(
+                cycle=1,
+                files_merged=2,
+                output_filename="out.mp4",
+                output_path=str(work_dir / "out.mp4"),
+                actual_duration=1.0,
+                speed_multiplier=1.0,
+            )
+        )
+        ws._on_run_finished([])
+        ws._on_run_failed("cancelled")
+
+        assert ws.txt_log.toPlainText() == log_before
+        assert ws.table_scan.rowCount() == scan_rows_before
+        assert ws.table_results.rowCount() == res_rows_before
+        assert ws.lbl_scan_status.text() == status_before
+    finally:
+        ws.dispose_workspace()
+        ws.deleteLater()
+        db.close()
+
