@@ -533,3 +533,139 @@ def test_studio_chrome_dock_topbar_split_toast_and_drawer_behaviors(qapp):
         overlay.update_theme_ui(theme_name)
         drawer.update_theme_ui(theme_name)
 
+
+def test_mainwindow_v4_lazy_boot_tabs_split_and_focus(qapp, tmp_path):
+    from gui.main_window import MainWindow
+
+    db_path = str(tmp_path / "v4_shell.db")
+    win = MainWindow(db_path=db_path)
+    # Only Hub booted -> zero heavy workspaces instantiated yet
+    assert len(win.tab_host.mounted_keys()) == 0
+    assert win.header_bar.height() == 44
+
+    # Search filtering & category tabs on Welcome Hub
+    win.welcome_screen.set_category_filter("docs")
+    assert win.welcome_screen.visible_card_count() >= 2
+    win.welcome_screen.set_search_query("hypersheets")
+    assert win.welcome_screen.visible_card_count() == 1
+
+    # Lazy mount via switch_app + Split View + Focus Mode F11 + close unmount
+    win.switch_app("textwriter")
+    win.switch_app("renamer")
+    assert set(win.tab_host.mounted_keys()) == {"textwriter", "renamer"}
+    win.toggle_split_view()
+    assert win.tab_host.is_split_active()
+    win.toggle_focus_mode()
+    assert win.dock.isHidden()
+    win.toggle_focus_mode()
+    assert not win.dock.isHidden()
+
+    win.close_workspace_tab("renamer")
+    assert "renamer" not in win.tab_host.mounted_keys()
+    win.close()
+
+
+def test_welcome_hub_recent_drop_routing_and_mainwindow_v4_compat(qapp, tmp_path):
+    from core.spreadsheet_engine import save_workbook_to_db
+    from gui.main_window import MainWindow
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+    db_path = str(tmp_path / "v4_hub_compat.db")
+    win = MainWindow(db_path=db_path)
+
+    # Seed recent workbook, video preset, and video job
+    save_workbook_to_db(
+        win.db,
+        {
+            "id": "wb_recent_1",
+            "name": "Aurora Budget",
+            "sheets": [{"id": "s1", "name": "Sheet1", "rows": 5, "cols": 5, "cells": {}}],
+            "activeSheetId": "s1",
+        },
+    )
+    win.db.save_video_preset(None, "Ultra Fast 10x", {"speed_factor": 10.0, "crf": 24})
+    win.db.create_job(
+        {
+            "id": "job_recent_1",
+            "name": "Demo Clip",
+            "input_file": str(tmp_path / "demo.mp4"),
+            "status": "completed",
+        }
+    )
+
+    win.welcome_screen.refresh_recent_strip(win.db)
+    assert not win.welcome_screen.recent_strip.isHidden()
+    assert win.welcome_screen.recent_strip.isVisibleTo(win.welcome_screen)
+    assert win.welcome_screen.recent_item_count() >= 2
+
+    # Category filtering returns all 11 cards under "all" with balanced 6-col layout (no orphan hole)
+    win.welcome_screen.set_search_query("")
+    win.welcome_screen.set_category_filter("all")
+    assert win.welcome_screen.visible_card_count() == 11
+    grid = win.welcome_screen.cards_grid
+    row_spans = {}
+    for i in range(grid.count()):
+        r, _c, _rs, cs = grid.getItemPosition(i)
+        row_spans[r] = row_spans.get(r, 0) + cs
+    assert all(span == 6 for span in row_spans.values()), row_spans
+
+    # Subprocess check: booting MainWindow imports zero heavy gui.tab_* modules
+    import subprocess
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os, sys, tempfile; os.environ['QT_QPA_PLATFORM']='offscreen'; "
+            "from PySide6.QtWidgets import QApplication; app = QApplication([]); "
+            "from gui.main_window import MainWindow; "
+            "d = tempfile.mkdtemp(); w = MainWindow(db_path=os.path.join(d, 'boot.db')); "
+            "heavy = [m for m in sys.modules if m.startswith('gui.tab_')]; "
+            "w.close(); assert not heavy, heavy",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+    # Universal Drop Zone routes .pdf -> pdfviewer4 cleanly
+    pdf_file = tmp_path / "manual.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4\n")
+    routed = []
+    win.welcome_screen.file_routed.connect(lambda k, p: routed.append((k, p)))
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(pdf_file))])
+    enter_ev = QDragEnterEvent(QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    win.welcome_screen.drop_zone.dragEnterEvent(enter_ev)
+    assert enter_ev.isAccepted()
+    drop_ev = QDropEvent(QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    win.welcome_screen.drop_zone.dropEvent(drop_ev)
+    assert routed == [("pdfviewer4", str(pdf_file))]
+    assert "pdfviewer4" in win.tab_host.mounted_keys()
+
+    # Lazy HyperVideo property proxy mounts on demand with segmented 5-tab stack
+    assert not win.tab_host.is_mounted("hypervideo")
+    assert win.stack.count() == 5
+    win._navigate_to(2)
+    assert win.stack.currentIndex() == 2
+    assert win.tab_host.is_mounted("hypervideo")
+
+    # Command palette includes workspaces, presets, recent workbooks, and split pairs
+    dlg = win.build_command_palette()
+    labels = [dlg.list_actions.item(i).text() for i in range(dlg.list_actions.count())]
+    assert any("Aurora Budget" in lbl for lbl in labels)
+    assert any("Ultra Fast 10x" in lbl for lbl in labels)
+    assert any("Split View" in lbl for lbl in labels)
+    dlg.close()
+
+    # Debounced setting flushed on closeEvent
+    win.db.set_setting_debounced("shutdown_flush_probe", "persisted_ok", delay_ms=10000)
+    win.close()
+
+    from core.database import JobDatabase
+    reopened = JobDatabase(db_path)
+    assert reopened.get_setting("shutdown_flush_probe") == "persisted_ok"
+    reopened.close()
+
+

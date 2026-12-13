@@ -1,50 +1,73 @@
-"""Windows 11 Fluent Main Window for Hyper Video Win."""
+"""Aurora Studio v4 Main Window shell for Hyper Set Tools.
+
+Bootstraps only core DB/scheduler/hardware (deferred probe) and lightweight studio
+chrome (`StudioTopBar`, `StudioAppDock`, `WorkspaceTabHost`, `ToastOverlay`,
+`ActivityDrawer`, `WelcomeScreen`). All 11 heavy workspaces load lazily on demand
+and unmount cleanly with full DB flush on tab close or shutdown.
+"""
 
 from __future__ import annotations
-import os
-import sys
+
 import datetime
-from typing import Optional, List, Tuple, Callable
+import json
+import os
+from typing import Any, Callable, List, Optional, Tuple
+
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QPushButton,
-    QLabel, QStackedWidget, QFrame, QMessageBox, QApplication, QFileDialog,
-    QDialog, QLineEdit, QListWidget, QListWidgetItem
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
 )
-from PySide6.QtCore import Qt, QTimer, QObject, Signal, QEvent
-from PySide6.QtGui import QIcon, QFont, QPixmap, QKeySequence, QShortcut
 
 from core.database import JobDatabase
+from core.ffmpeg_engine import JobProgress, VideoEngine
 from core.hardware import HardwareManager
 from core.local_media_server import LocalMediaServer
 from core.scheduler import JobScheduler
-from core.ffmpeg_engine import JobProgress, VideoEngine
-
-from gui.theme import get_theme_stylesheet, apply_theme_effects
-from gui.components import (
-    BannerAlert, StatusBadge, TopHeaderBar, CollapsibleNavRail, WorkerTaskRunner,
-    SPACING, set_current_theme, get_current_theme,
-    create_theme_selector, sync_theme_selector,
-)
-from gui.tab_queue import TabQueue
-from gui.tab_active import TabActive
-from gui.tab_hardware import TabHardware
-from gui.tab_history import TabHistory
-from gui.tab_settings import TabSettings
-from gui.welcome_screen import WelcomeScreen
-from gui.tab_mp4auto import MP4AutoWorkspace
-from gui.tab_renamer import RenamerWorkspace
-from gui.tab_text_writer import TextWriterWorkspace
-from gui.tab_mantra_jaap import MantraJaapWorkspace
-from gui.tab_spreadsheet import SpreadsheetWorkspace
-from gui.tab_hyper_mantra import HyperMantraWorkspace
-from gui.tab_vl1_grid import Vl1GridWorkspace
-from gui.tab_pdf_viewer import PdfViewerWorkspace
-from gui.tab_image_grid import ImageGridWorkspace
-from gui.tab_loop100 import Loop100Workspace
 from gui.about_dialog import AboutDialog
+from gui.components import (
+    SPACING,
+    BannerAlert,
+    WorkerTaskRunner,
+    set_current_theme,
+    sync_theme_selector,
+)
+from gui.icons import get_svg_icon
+from gui.studio_chrome import (
+    ActivityDrawer,
+    StudioAppDock,
+    StudioTopBar,
+    ToastOverlay,
+    WorkspaceTabHost,
+)
+from gui.theme import apply_theme_effects, get_theme_stylesheet, get_theme_tokens, is_dark_theme
+from gui.welcome_screen import WelcomeScreen
+from gui.workspace_registry import (
+    WORKSPACE_SPECS,
+    WorkspaceSpec,
+    get_workspace_spec,
+    load_workspace_class,
+    resolve_workspace_key,
+)
+
 
 class SchedulerBridge(QObject):
     """Thread-safe Qt signal bridge to marshal callbacks from background workers to the GUI thread."""
+
     job_started = Signal(str)
     job_progress = Signal(object)
     job_completed = Signal(str, str)
@@ -53,24 +76,24 @@ class SchedulerBridge(QObject):
 
 
 class CommandPaletteDialog(QDialog):
-    """Quick keyboard launcher (Ctrl+K) to switch workspaces, themes, or Global DB actions."""
+    """Quick keyboard launcher (Ctrl+K) to switch workspaces, workbooks, presets, split pairs, and themes."""
 
     def __init__(self, actions: List[Tuple[str, str, Callable[[], None]]], parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setWindowTitle("Quick Switcher & Command Palette (Ctrl+K)")
-        self.resize(540, 380)
+        self.resize(560, 400)
         self._all_actions = list(actions)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 14)
         layout.setSpacing(10)
 
-        lbl = QLabel("⌨️ Jump to App, Theme, or Command")
-        lbl.setStyleSheet("font-size: 14px; font-weight: 700;")
+        lbl = QLabel("Jump to Workspace, Workbook, Preset, Split View, or Command")
+        lbl.setStyleSheet("font-size: 14px; font-weight: 700; background: transparent; border: none;")
         layout.addWidget(lbl)
 
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Type to filter (e.g. HyperSheets, Mantra, Light, Global DB)...")
+        self.search_edit.setPlaceholderText("Type to filter (e.g. HyperSheets, Preset, Split, Light, Cloud)...")
         self.search_edit.textChanged.connect(self._populate_list)
         self.search_edit.returnPressed.connect(self.trigger_selected)
         self.search_edit.installEventFilter(self)
@@ -87,7 +110,11 @@ class CommandPaletteDialog(QDialog):
         if obj is self.search_edit and event.type() == QEvent.KeyPress:
             if event.key() in (Qt.Key_Down, Qt.Key_Up) and self.list_actions.count() > 0:
                 row = self.list_actions.currentRow()
-                nxt = (row + 1) % self.list_actions.count() if event.key() == Qt.Key_Down else (row - 1) % self.list_actions.count()
+                nxt = (
+                    (row + 1) % self.list_actions.count()
+                    if event.key() == Qt.Key_Down
+                    else (row - 1) % self.list_actions.count()
+                )
                 self.list_actions.setCurrentRow(nxt)
                 return True
         return super().eventFilter(obj, event)
@@ -115,47 +142,149 @@ class CommandPaletteDialog(QDialog):
         if callable(cb):
             cb()
 
+
 class MainWindow(QMainWindow):
+    """Aurora Studio lazy-loading shell hosting all 11 workspaces inside `WorkspaceTabHost`."""
+
     def __init__(self, db_path: Optional[str] = None):
         super().__init__()
         self.setWindowTitle("Hyper Set Tools - Production Edition")
-        self.resize(1180, 780)
+        self.resize(1240, 800)
         self.setMinimumSize(960, 640)
+        self._closing = False
+        self._focus_mode = False
+        self._telemetry_busy = False
 
-        # Initialize core managers
+        # Core managers (deferred hardware probe for <300ms boot)
         self.db = JobDatabase(db_path)
         self.local_media_server = LocalMediaServer()
         saved_ff = (self.db.get_setting("ffmpeg_path", "") or "").strip() or None
         saved_fp = (self.db.get_setting("ffprobe_path", "") or "").strip() or None
-        self.hardware_mgr = HardwareManager(ffmpeg_bin=saved_ff)
-        self.video_engine = VideoEngine(ffmpeg_bin=saved_ff, ffprobe_bin=saved_fp)
+        self.hardware_mgr = HardwareManager(ffmpeg_bin=saved_ff, db=self.db, defer_probe=True)
+        self.video_engine = VideoEngine(ffmpeg_bin=saved_ff, ffprobe_bin=saved_fp, db=self.db)
         concurrency = int(self.db.get_setting("max_concurrent_jobs", "2") or "2")
         self.scheduler = JobScheduler(self.db, self.hardware_mgr, self.video_engine, max_concurrent_jobs=concurrency)
 
         self.current_theme = (self.db.get_setting("theme", "dark") or "dark").lower()
 
-        # Build UI layout with unified 56px TopHeaderBar + App Switcher Stack
-        central_widget = QWidget()
+        # Lazy HyperVideo internal state (allocated only when "hypervideo" is mounted)
+        self._hypervideo_mounted = False
+        self._hv_container: Optional[QWidget] = None
+        self._hv_stack: Optional[QStackedWidget] = None
+        self._hv_banner_area: Optional[QVBoxLayout] = None
+        self._hv_sub_buttons: List[QPushButton] = []
+        self._hv_tab_queue: Any = None
+        self._hv_tab_active: Any = None
+        self._hv_tab_hardware: Any = None
+        self._hv_tab_history: Any = None
+        self._hv_tab_settings: Any = None
+
+        # Hidden compatibility theme button synced with current theme
+        self._legacy_theme_btn = QPushButton("☀️ Light Mode", self)
+        self._legacy_theme_btn.hide()
+        self._legacy_theme_btn.clicked.connect(self._toggle_theme)
+
+        self.worker_runner = WorkerTaskRunner(self)
+
+        # Build Aurora Studio Shell Chrome (Zero heavy workspace imports/constructions)
+        central_widget = QWidget(self)
         self.setCentralWidget(central_widget)
         outer_layout = QVBoxLayout(central_widget)
         outer_layout.setContentsMargins(0, 0, 0, 0)
         outer_layout.setSpacing(0)
 
-        self.worker_runner = WorkerTaskRunner(self)
-        self.header_bar = TopHeaderBar(self)
-        self.worker_runner.active_count_changed.connect(self.header_bar.set_worker_count)
-        self.header_bar.rail_toggle_requested.connect(lambda: self.toggle_nav_rail(animate=True))
-        self.header_bar.command_palette_requested.connect(self.open_command_palette)
-        self.header_bar.theme_toggle_requested.connect(self._toggle_theme)
-        self.header_bar.about_requested.connect(lambda: self.show_about_dialog(self.header_bar.lbl_title.text()))
+        self.header_bar = StudioTopBar(self)
         outer_layout.addWidget(self.header_bar)
 
-        self.app_stack = QStackedWidget()
-        outer_layout.addWidget(self.app_stack, 1)
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(0)
 
-        # Page 0: Welcome Screen
-        self.welcome_screen = WelcomeScreen(self.hardware_mgr)
+        self.dock = StudioAppDock(collapsed=True, parent=self)
+        self._load_dock_pins()
+        body_row.addWidget(self.dock)
+
+        self.welcome_screen = WelcomeScreen(self.hardware_mgr, db=self.db, parent=self)
+        self.tab_host = WorkspaceTabHost(self.welcome_screen, parent=self)
+        body_row.addWidget(self.tab_host, 1)
+
+        self.activity_drawer = ActivityDrawer(width=320, parent=self)
+        body_row.addWidget(self.activity_drawer)
+
+        outer_layout.addLayout(body_row, 1)
+
+        # Compact 28px Studio Status Bar
+        self.status_bar = QFrame(self)
+        self.status_bar.setObjectName("StudioStatusBar")
+        self.status_bar.setFixedHeight(SPACING["studio_statusbar_height"])
+        sb_lay = QHBoxLayout(self.status_bar)
+        sb_lay.setContentsMargins(12, 0, 12, 0)
+        sb_lay.setSpacing(12)
+        self.lbl_status_context = QLabel("Aurora Studio Hub • 11 Local Desktop Suites")
+        self.lbl_status_context.setStyleSheet("background: transparent; border: none;")
+        sb_lay.addWidget(self.lbl_status_context, 1)
+        self.lbl_status_hint = QLabel("Ctrl+K Palette  •  F11 Focus Mode  •  Ctrl+B Toggle Dock")
+        self.lbl_status_hint.setStyleSheet("background: transparent; border: none;")
+        sb_lay.addWidget(self.lbl_status_hint)
+        outer_layout.addWidget(self.status_bar)
+
+        # Non-blocking bottom-right toast overlay
+        self.toast_overlay = ToastOverlay(self.tab_host)
+
+        self._wire_shell_signals()
+        self._wire_scheduler_callbacks()
+
+        # Global Shortcuts (Ctrl+K Palette, Ctrl+B Dock Toggle, F11 Focus Mode)
+        self.shortcut_palette = QShortcut(QKeySequence("Ctrl+K"), self)
+        self.shortcut_palette.activated.connect(self.open_command_palette)
+        self.shortcut_rail = QShortcut(QKeySequence("Ctrl+B"), self)
+        self.shortcut_rail.activated.connect(lambda: self.dock.toggle_collapsed(animate=True))
+        self.shortcut_focus = QShortcut(QKeySequence("F11"), self)
+        self.shortcut_focus.activated.connect(self.toggle_focus_mode)
+
+        # Startup target & theme
+        self._apply_startup_target()
+        self.set_theme(self.current_theme)
+        self._sync_chrome_state()
+        self._update_active_jobs_ui()
+
+        # Async background hardware probe (50ms after boot) + telemetry + crash recovery
+        self._hw_boot_timer = QTimer(self)
+        self._hw_boot_timer.setSingleShot(True)
+        self._hw_boot_timer.timeout.connect(self._refresh_hardware_async)
+        self._hw_boot_timer.start(50)
+
+        self.telemetry_timer = QTimer(self)
+        self.telemetry_timer.setInterval(2000)
+        self.telemetry_timer.timeout.connect(self._poll_telemetry_async)
+        self.telemetry_timer.start()
+
+        self._recovery_timer = QTimer(self)
+        self._recovery_timer.setSingleShot(True)
+        self._recovery_timer.timeout.connect(self._check_crash_recovery)
+        self._recovery_timer.start(500)
+
+    # ------------------------------------------------------------------
+    # Shell Signal Wiring & Chrome Synchronization
+    # ------------------------------------------------------------------
+
+    def _wire_shell_signals(self) -> None:
+        self.header_bar.home_requested.connect(lambda: self.switch_app("welcome"))
+        self.header_bar.tab_selected.connect(self.switch_app)
+        self.header_bar.tab_closed.connect(self.close_workspace_tab)
+        self.header_bar.split_toggled.connect(self.toggle_split_view)
+        self.header_bar.focus_toggled.connect(self.toggle_focus_mode)
+        self.header_bar.command_palette_requested.connect(self.open_command_palette)
+        self.header_bar.theme_selected.connect(self.set_theme)
+        self.header_bar.theme_toggle_requested.connect(self._toggle_theme)
+        self.header_bar.about_requested.connect(self._open_context_about)
+        self.header_bar.drawer_toggled.connect(self._toggle_activity_drawer)
+
+        self.dock.app_requested.connect(self.switch_app)
+        self.dock.pin_toggled.connect(lambda _k: self._save_dock_pins())
+
         self.welcome_screen.app_selected.connect(self.switch_app)
+        self.welcome_screen.file_routed.connect(self._handle_routed_file)
         self.welcome_screen.theme_toggle_requested.connect(self._toggle_theme)
         self.welcome_screen.theme_selected.connect(self.set_theme)
         self.welcome_screen.about_requested.connect(lambda: self.show_about_dialog("Hyper Set Tools"))
@@ -164,295 +293,437 @@ class MainWindow(QMainWindow):
         self.welcome_screen.global_db_export_json_requested.connect(lambda: self.prompt_export_global_database("json"))
         self.welcome_screen.global_db_open_dir_requested.connect(self._open_db_directory)
         self.welcome_screen.cloud_backup_requested.connect(self.open_cloud_backup_dialog)
-        self.app_stack.addWidget(self.welcome_screen)
 
-        # Page 1: HyperVideo Win Workspace
-        self.hypervideo_container = QWidget()
-        self.root_layout = QHBoxLayout(self.hypervideo_container)
-        self.root_layout.setContentsMargins(0, 0, 0, 0)
-        self.root_layout.setSpacing(0)
+        self.tab_host.active_changed.connect(lambda _k: self._sync_chrome_state())
+        self.tab_host.tabs_changed.connect(lambda _ks: self._sync_chrome_state())
+        self.tab_host.split_changed.connect(lambda _on, _pair: self._sync_chrome_state())
 
-        self._build_sidebar()
-        self._build_content_area()
-        self.app_stack.addWidget(self.hypervideo_container)
+        self.activity_drawer.close_requested.connect(lambda: self.header_bar.set_drawer_open(False))
+        self.activity_drawer.cloud_backup_requested.connect(self.open_cloud_backup_dialog)
+        self.worker_runner.active_count_changed.connect(self._update_active_jobs_ui)
 
-        # Page 2: MP4Auto Processor Workspace
-        self.mp4auto_workspace = MP4AutoWorkspace(self.hardware_mgr, db=self.db)
-        self.mp4auto_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
-        self.mp4auto_workspace.theme_toggle_requested.connect(self._toggle_theme)
-        self.mp4auto_workspace.theme_selected.connect(self.set_theme)
-        self.mp4auto_workspace.about_requested.connect(lambda: self.show_about_dialog("MP4Auto Processor"))
-        self.app_stack.addWidget(self.mp4auto_workspace)
+    def _load_dock_pins(self) -> None:
+        raw = (self.db.get_setting("studio_pinned_apps", "") or "").strip()
+        if not raw:
+            return
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                self.dock.set_pinned_keys([str(k) for k in parsed])
+                return
+        except Exception:
+            pass
+        self.dock.set_pinned_keys([p.strip() for p in raw.split(",") if p.strip()])
 
-        # Page 3: HyperBatch Renamer Workspace
-        self.renamer_workspace = RenamerWorkspace(db=self.db)
-        self.renamer_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
-        self.renamer_workspace.theme_toggle_requested.connect(self._toggle_theme)
-        self.renamer_workspace.theme_selected.connect(self.set_theme)
-        self.renamer_workspace.about_requested.connect(lambda: self.show_about_dialog("HyperBatch Renamer"))
-        self.app_stack.addWidget(self.renamer_workspace)
+    def _save_dock_pins(self) -> None:
+        self.db.set_setting_debounced("studio_pinned_apps", json.dumps(self.dock.pinned_keys()), delay_ms=200)
 
-        # Page 4: Text Writer Workspace
-        self.textwriter_workspace = TextWriterWorkspace(db=self.db)
-        self.textwriter_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
-        self.textwriter_workspace.theme_toggle_requested.connect(self._toggle_theme)
-        self.textwriter_workspace.theme_selected.connect(self.set_theme)
-        self.textwriter_workspace.about_requested.connect(lambda: self.show_about_dialog("Text Writer"))
-        self.app_stack.addWidget(self.textwriter_workspace)
-
-        # Page 5: Mantra Jaap Workspace
-        self.mantra_workspace = MantraJaapWorkspace(db=self.db)
-        self.mantra_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
-        self.mantra_workspace.theme_toggle_requested.connect(self._toggle_theme)
-        self.mantra_workspace.theme_selected.connect(self.set_theme)
-        self.mantra_workspace.about_requested.connect(lambda: self.show_about_dialog("Mantra Jaap"))
-        self.app_stack.addWidget(self.mantra_workspace)
-
-        # Page 6: HyperSheets Grid Workspace
-        self.spreadsheet_workspace = SpreadsheetWorkspace(db=self.db)
-        self.spreadsheet_workspace.switch_home_requested.connect(lambda: self.switch_app("welcome"))
-        self.spreadsheet_workspace.theme_toggle_requested.connect(self._toggle_theme)
-        self.spreadsheet_workspace.theme_selected.connect(self.set_theme)
-        self.spreadsheet_workspace.about_requested.connect(lambda: self.show_about_dialog("HyperSheets Grid"))
-        self.app_stack.addWidget(self.spreadsheet_workspace)
-
-        # Page 7: Hyper Mantra Counter Workspace (mc6)
-        self.hyper_mantra_workspace = HyperMantraWorkspace(db=self.db)
-        self.hyper_mantra_workspace.switch_app_requested.connect(self.switch_app)
-        self.hyper_mantra_workspace.theme_toggle_requested.connect(self._toggle_theme)
-        self.hyper_mantra_workspace.theme_selected.connect(self.set_theme)
-        self.hyper_mantra_workspace.about_requested.connect(lambda: self.show_about_dialog("Hyper Mantra Counter"))
-        self.app_stack.addWidget(self.hyper_mantra_workspace)
-
-        # Page 8: MP4 Grid Player Workspace (vl1)
-        self.vl1_workspace = Vl1GridWorkspace(db=self.db, media_server=self.local_media_server)
-        self.vl1_workspace.switch_app_requested.connect(self.switch_app)
-        self.vl1_workspace.theme_toggle_requested.connect(self._toggle_theme)
-        self.vl1_workspace.theme_selected.connect(self.set_theme)
-        self.vl1_workspace.about_requested.connect(lambda: self.show_about_dialog("MP4 Grid Player (1–10K)"))
-        self.app_stack.addWidget(self.vl1_workspace)
-
-        # Page 9: PDF Thumbnail Viewer Workspace (pdfviewer4)
-        self.pdf_workspace = PdfViewerWorkspace(db=self.db)
-        self.pdf_workspace.switch_app_requested.connect(self.switch_app)
-        self.pdf_workspace.theme_toggle_requested.connect(self._toggle_theme)
-        self.pdf_workspace.theme_selected.connect(self.set_theme)
-        self.pdf_workspace.about_requested.connect(lambda: self.show_about_dialog("PDF Thumbnail Viewer"))
-        self.app_stack.addWidget(self.pdf_workspace)
-
-        # Page 10: 500x Image Grid Workspace (500i)
-        self.image_grid_workspace = ImageGridWorkspace(db=self.db)
-        self.image_grid_workspace.switch_app_requested.connect(self.switch_app)
-        self.image_grid_workspace.theme_toggle_requested.connect(self._toggle_theme)
-        self.image_grid_workspace.theme_selected.connect(self.set_theme)
-        self.image_grid_workspace.about_requested.connect(lambda: self.show_about_dialog("500x Image Grid"))
-        self.app_stack.addWidget(self.image_grid_workspace)
-
-        # Page 11: 100x Audio Looper Workspace (loop100)
-        self.loop100_workspace = Loop100Workspace(db=self.db, media_server=self.local_media_server)
-        self.loop100_workspace.switch_app_requested.connect(self.switch_app)
-        self.loop100_workspace.theme_toggle_requested.connect(self._toggle_theme)
-        self.loop100_workspace.theme_selected.connect(self.set_theme)
-        self.loop100_workspace.about_requested.connect(lambda: self.show_about_dialog("100x Audio Looper"))
-        self.app_stack.addWidget(self.loop100_workspace)
-
-        # Apply startup workspace preference (defaults to Welcome Screen)
-        self._apply_startup_target()
-
-        # Apply initial theme
-        self.set_theme(self.current_theme)
-
-        # Global Command Palette shortcut (Ctrl+K) & Nav Rail collapse shortcut (Ctrl+B)
-        self.shortcut_palette = QShortcut(QKeySequence("Ctrl+K"), self)
-        self.shortcut_palette.activated.connect(self.open_command_palette)
-        self.shortcut_rail = QShortcut(QKeySequence("Ctrl+B"), self)
-        self.shortcut_rail.activated.connect(lambda: self.toggle_nav_rail(animate=True))
-
-        # Connect scheduler callbacks to Qt thread-safe triggers
-        self._wire_scheduler_callbacks()
-
-        # Async background telemetry polling timer (silent: does not flash Ready pill)
-        self._telemetry_busy = False
-        self.telemetry_timer = QTimer(self)
-        self.telemetry_timer.setInterval(2000)
-        self.telemetry_timer.timeout.connect(self._poll_telemetry_async)
-        self.telemetry_timer.start()
-
-        # Connect hardware re-scan off-thread
-        if hasattr(self, "tab_hardware"):
-            self.tab_hardware.set_worker_runner(self.worker_runner)
-
-        # Sync initial header context
-        self._sync_header_context()
-
-        # Check for crash recovery / interrupted jobs
-        QTimer.singleShot(500, self._check_crash_recovery)
-
-    def _build_sidebar(self) -> None:
-        self.nav_rail = CollapsibleNavRail(
-            expanded_width=SPACING["rail_expanded"],
-            collapsed_width=SPACING["rail_collapsed"],
-            parent=self,
-        )
-        sidebar = self.nav_rail
-        s_layout = QVBoxLayout(sidebar)
-        s_layout.setContentsMargins(SPACING["sm"], SPACING["md"], SPACING["sm"], SPACING["md"])
-        s_layout.setSpacing(SPACING["xs"])
-
-        # Switch App / Home Button
-        self.btn_home = QPushButton("🏠  Switch App / Home")
-        self.btn_home.setObjectName("HomeSwitchBtn")
-        self.btn_home.setCursor(Qt.PointingHandCursor)
-        self.btn_home.setToolTip("Return to Welcome Screen to choose HyperVideo Win or MP4Auto Processor")
-        self.btn_home.clicked.connect(lambda: self.switch_app("welcome"))
-        s_layout.addWidget(self.btn_home)
-        self.nav_rail.register_button(self.btn_home, "🏠", "🏠  Switch App / Home")
-
-        # Title / Branding with Icon
-        brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(SPACING["sm"], SPACING["xs"], SPACING["sm"], SPACING["xs"])
-        brand_row.setSpacing(SPACING["sm"])
-
-        # Locate icon
-        icon_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resources", "icon.png")
-        if hasattr(sys, "_MEIPASS"):
-            icon_path = os.path.join(sys._MEIPASS, "resources", "icon.png")
-
-        if os.path.exists(icon_path):
-            lbl_icon = QLabel()
-            pix = QPixmap(icon_path).scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            lbl_icon.setPixmap(pix)
-            brand_row.addWidget(lbl_icon)
-
-        lbl_brand = QLabel("Hyper Video")
-        lbl_brand.setObjectName("SidebarTitle")
-        lbl_brand.setStyleSheet("padding: 0px; font-size: 16px; font-weight: 700;")
-        brand_row.addWidget(lbl_brand, 1)
-        s_layout.addLayout(brand_row)
-
-        lbl_sub = QLabel("Multi-Round Speed & Concat")
-        lbl_sub.setObjectName("SidebarSub")
-        s_layout.addWidget(lbl_sub)
-
-        # Navigation Buttons
-        self.nav_buttons: List[QPushButton] = []
-        nav_items = [
-            ("⚡", "⚡  Queue & New Job", 0),
-            ("🎬", "🎬  Active Processing", 1),
-            ("🎛️", "🎛️  Multi-GPU & Hardware", 2),
-            ("📜", "📜  History & Analytics", 3),
-            ("⚙️", "⚙️  Settings & Diagnostics", 4),
+    def _sync_chrome_state(self) -> None:
+        open_specs = [
+            get_workspace_spec(k) or k
+            for k in self.tab_host.mounted_keys()
         ]
+        active_key = self.tab_host.active_key()
+        split_keys = self.tab_host.split_keys()
 
-        for icon_glyph, text, index in nav_items:
-            btn = QPushButton(text)
-            btn.setObjectName("NavBtn")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.clicked.connect(lambda _, idx=index: self._navigate_to(idx))
-            self.nav_buttons.append(btn)
-            self.nav_rail.register_button(btn, icon_glyph, text)
-            s_layout.addWidget(btn)
+        self.header_bar.sync_open_tabs(open_specs, active_key=active_key, split_keys=split_keys)
+        self.header_bar.set_split_active(self.tab_host.is_split_active())
+        self.dock.set_active_app(active_key)
 
-        self.nav_buttons[0].setChecked(True)
-
-        s_layout.addStretch()
-
-        # About & Docs button
-        self.btn_about = QPushButton("ℹ️  About & Docs")
-        self.btn_about.setObjectName("ThemeToggleBtn")
-        self.btn_about.setCursor(Qt.PointingHandCursor)
-        self.btn_about.clicked.connect(lambda: self.show_about_dialog("HyperVideo Win"))
-        self.nav_rail.register_button(self.btn_about, "ℹ️", "ℹ️  About & Docs")
-        s_layout.addWidget(self.btn_about)
-
-        # Theme style selector + Dark/Light quick toggle
-        self.combo_theme = create_theme_selector(self.set_theme)
-        s_layout.addWidget(self.combo_theme)
-
-        self.btn_theme_toggle = QPushButton("☀️ Light Mode")
-        self.btn_theme_toggle.setObjectName("ThemeToggleBtn")
-        self.btn_theme_toggle.setCursor(Qt.PointingHandCursor)
-        self.btn_theme_toggle.clicked.connect(self._toggle_theme)
-        self.nav_rail.register_button(self.btn_theme_toggle, "☀️", "☀️ Light Mode")
-        s_layout.addWidget(self.btn_theme_toggle)
-
-        # Hardware acceleration badge at bottom of sidebar
-        lbl_hw_badge = QLabel("Engine: Multi-GPU Ready")
-        best = self.hardware_mgr.select_best_device()
-        if best.vendor == "NVIDIA":
-            lbl_hw_badge.setText(f"🚀 NVENC GPU: {best.name[:20]}")
-            lbl_hw_badge.setStyleSheet("color: #76B900; font-size: 11px; padding: 6px 12px; font-weight: 600;")
-        elif best.vendor == "AMD":
-            lbl_hw_badge.setText(f"🚀 AMD AMF: {best.name[:20]}")
-            lbl_hw_badge.setStyleSheet("color: #ED1C24; font-size: 11px; padding: 6px 12px; font-weight: 600;")
-        elif best.vendor == "Intel":
-            lbl_hw_badge.setText(f"🚀 Intel QSV: {best.name[:20]}")
-            lbl_hw_badge.setStyleSheet("color: #0071C5; font-size: 11px; padding: 6px 12px; font-weight: 600;")
+        if self.tab_host.is_split_active() and len(split_keys) == 2:
+            left_s = get_workspace_spec(split_keys[0])
+            right_s = get_workspace_spec(split_keys[1])
+            l_name = left_s.short_title if left_s else split_keys[0]
+            r_name = right_s.short_title if right_s else split_keys[1]
+            self.lbl_status_context.setText(f"Split View: {l_name}  |  {r_name}")
+        elif active_key == "welcome":
+            self.lbl_status_context.setText("Aurora Studio Hub • Choose a workspace or drop a file")
         else:
-            lbl_hw_badge.setText("💻 CPU Multi-Threaded Engine")
-            lbl_hw_badge.setStyleSheet("color: #A6A6A6; font-size: 11px; padding: 6px 12px; font-weight: 600;")
+            spec = get_workspace_spec(active_key)
+            self.lbl_status_context.setText(
+                f"{spec.title} — {spec.subtitle}" if spec else active_key
+            )
 
-        s_layout.addWidget(lbl_hw_badge)
+    def _open_context_about(self) -> None:
+        active = self.tab_host.active_key()
+        spec = get_workspace_spec(active)
+        self.show_about_dialog(spec.title if spec else "Hyper Set Tools")
 
-        lbl_version = QLabel("v3.0 • Hyper Set Tools • By Chotu TPP")
-        lbl_version.setStyleSheet("color: #747E91; font-size: 10px; padding-left: 12px; padding-bottom: 4px;")
-        s_layout.addWidget(lbl_version)
+    def _toggle_activity_drawer(self) -> None:
+        opened = self.activity_drawer.toggle_open(animate=True)
+        self.header_bar.set_drawer_open(opened)
 
-        self.nav_rail.register_hide_on_collapse(lbl_brand, lbl_sub, self.combo_theme, lbl_hw_badge, lbl_version)
-        self.root_layout.addWidget(sidebar)
+    # ------------------------------------------------------------------
+    # Lazy Workspace Mounting & Compatibility @property Proxies
+    # ------------------------------------------------------------------
 
-    def _build_content_area(self) -> None:
-        self.content_container = QWidget()
-        c_layout = QVBoxLayout(self.content_container)
-        c_layout.setContentsMargins(0, 0, 0, 0)
-        c_layout.setSpacing(0)
+    def _ensure_workspace(self, app_key: str) -> QWidget:
+        key = resolve_workspace_key(app_key)
+        existing = self.tab_host.get_mounted(key)
+        if existing is not None:
+            return existing
 
-        # Notification / Banner Alert Area (Top)
-        self.banner_area = QVBoxLayout()
-        self.banner_area.setContentsMargins(16, 12, 16, 0)
-        self.banner_area.setSpacing(8)
-        c_layout.addLayout(self.banner_area)
+        if key == "hypervideo":
+            return self.tab_host.mount_singleton("hypervideo", self._build_hypervideo_workspace)
 
-        # Stacked Views
-        self.stack = QStackedWidget()
-        self.tab_queue = TabQueue(self.db, self.hardware_mgr)
-        self.tab_active = TabActive(self.db)
-        self.tab_hardware = TabHardware(self.hardware_mgr, self.db)
-        self.tab_history = TabHistory(self.db)
-        self.tab_settings = TabSettings(self.db)
+        spec = get_workspace_spec(key)
+        if spec is None:
+            raise KeyError(f"Unknown workspace key: {app_key}")
 
-        self.stack.addWidget(self.tab_queue)      # Index 0
-        self.stack.addWidget(self.tab_active)     # Index 1
-        self.stack.addWidget(self.tab_hardware)   # Index 2
-        self.stack.addWidget(self.tab_history)    # Index 3
-        self.stack.addWidget(self.tab_settings)   # Index 4
+        def _factory() -> QWidget:
+            cls = load_workspace_class(key)
+            if cls is None:
+                raise RuntimeError(f"Failed to load workspace class for {key}")
+            if key == "mp4auto":
+                widget = cls(self.hardware_mgr, db=self.db)
+            elif key in ("vl1", "loop100"):
+                widget = cls(db=self.db, media_server=self.local_media_server)
+            else:
+                widget = cls(db=self.db)
+            self._wire_workspace_signals(key, widget, spec)
+            return widget
 
-        c_layout.addWidget(self.stack, 1)
-        self.root_layout.addWidget(self.content_container, 1)
+        return self.tab_host.mount_singleton(key, _factory)
 
-        # Connect UI signals
-        self.tab_queue.job_created.connect(self._on_job_created)
-        self.tab_queue.pause_requested.connect(self.scheduler.pause_job)
-        self.tab_queue.resume_requested.connect(self.scheduler.resume_job)
-        self.tab_queue.cancel_requested.connect(self.scheduler.cancel_job)
-        self.tab_queue.retry_requested.connect(self._retry_job)
-        self.tab_queue.delete_requested.connect(self._delete_job)
-        self.tab_queue.inspect_requested.connect(self._inspect_job)
+    def _wire_workspace_signals(self, _key: str, widget: QWidget, spec: WorkspaceSpec) -> None:
+        if hasattr(widget, "switch_home_requested"):
+            widget.switch_home_requested.connect(lambda: self.switch_app("welcome"))
+        if hasattr(widget, "switch_app_requested"):
+            widget.switch_app_requested.connect(self.switch_app)
+        if hasattr(widget, "theme_toggle_requested"):
+            widget.theme_toggle_requested.connect(self._toggle_theme)
+        if hasattr(widget, "theme_selected"):
+            widget.theme_selected.connect(self.set_theme)
+        if hasattr(widget, "about_requested"):
+            widget.about_requested.connect(lambda t=spec.title: self.show_about_dialog(t))
 
-        self.tab_active.pause_clicked.connect(self.scheduler.pause_job)
-        self.tab_active.resume_clicked.connect(self.scheduler.resume_job)
-        self.tab_active.cancel_clicked.connect(self.scheduler.cancel_job)
-        self.tab_active.new_job_clicked.connect(lambda: self._navigate_to(0))
-        self.tab_active.retry_clicked.connect(self._retry_job)
+        if hasattr(widget, "update_theme_ui"):
+            widget.update_theme_ui(self.current_theme)
+        elif hasattr(widget, "set_theme"):
+            widget.set_theme(self.current_theme)
 
-        self.tab_history.job_deleted.connect(self._on_history_job_deleted)
-        self.tab_history.history_cleared.connect(self._on_history_cleared)
+    def _build_hypervideo_workspace(self) -> QWidget:
+        from gui.tab_active import TabActive
+        from gui.tab_hardware import TabHardware
+        from gui.tab_history import TabHistory
+        from gui.tab_queue import TabQueue
+        from gui.tab_settings import TabSettings
 
-        self.tab_settings.theme_changed.connect(self.set_theme)
-        self.tab_settings.settings_saved.connect(self._apply_saved_settings)
-        self.tab_settings.global_db_import_requested.connect(self.prompt_import_global_database)
-        self.tab_settings.global_db_export_requested.connect(lambda: self.prompt_export_global_database("db"))
+        container = QWidget()
+        root = QVBoxLayout(container)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # Compact segmented top pill bar (replaces v3 240px sidebar)
+        seg_bar = QFrame(container)
+        seg_bar.setObjectName("StudioTopBar")
+        seg_bar.setFixedHeight(40)
+        seg_lay = QHBoxLayout(seg_bar)
+        seg_lay.setContentsMargins(12, 4, 12, 4)
+        seg_lay.setSpacing(6)
+
+        sub_items = [
+            ("Queue & New Job", "hypervideo", 0),
+            ("Active Processing", "check", 1),
+            ("Multi-GPU & Hardware", "settings", 2),
+            ("History & Analytics", "folder", 3),
+            ("Settings & Diagnostics", "settings", 4),
+        ]
+        self._hv_sub_buttons.clear()
+        tokens = get_theme_tokens(self.current_theme)
+        for label, icon_name, idx in sub_items:
+            btn = QPushButton(label, seg_bar)
+            btn.setObjectName("CategoryPill")
+            btn.setCheckable(True)
+            btn.setChecked(idx == 0)
+            btn.setProperty("active", idx == 0)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setIcon(get_svg_icon(icon_name, tokens.accent if idx == 0 else tokens.text_muted, 14))
+            btn.setIconSize(QSize(14, 14))
+            btn.clicked.connect(lambda _=False, i=idx: self._navigate_to(i))
+            self._hv_sub_buttons.append(btn)
+            seg_lay.addWidget(btn)
+        seg_lay.addStretch(1)
+        root.addWidget(seg_bar)
+
+        self._hv_banner_area = QVBoxLayout()
+        self._hv_banner_area.setContentsMargins(16, 10, 16, 0)
+        self._hv_banner_area.setSpacing(8)
+        root.addLayout(self._hv_banner_area)
+
+        self._hv_stack = QStackedWidget(container)
+        self._hv_tab_queue = TabQueue(self.db, self.hardware_mgr)
+        self._hv_tab_active = TabActive(self.db)
+        self._hv_tab_hardware = TabHardware(self.hardware_mgr, self.db)
+        self._hv_tab_history = TabHistory(self.db)
+        self._hv_tab_settings = TabSettings(self.db)
+
+        self._hv_stack.addWidget(self._hv_tab_queue)
+        self._hv_stack.addWidget(self._hv_tab_active)
+        self._hv_stack.addWidget(self._hv_tab_hardware)
+        self._hv_stack.addWidget(self._hv_tab_history)
+        self._hv_stack.addWidget(self._hv_tab_settings)
+        root.addWidget(self._hv_stack, 1)
+
+        # Wire HyperVideo tab signals
+        self._hv_tab_queue.job_created.connect(self._on_job_created)
+        self._hv_tab_queue.pause_requested.connect(self.scheduler.pause_job)
+        self._hv_tab_queue.resume_requested.connect(self.scheduler.resume_job)
+        self._hv_tab_queue.cancel_requested.connect(self.scheduler.cancel_job)
+        self._hv_tab_queue.retry_requested.connect(self._retry_job)
+        self._hv_tab_queue.delete_requested.connect(self._delete_job)
+        self._hv_tab_queue.inspect_requested.connect(self._inspect_job)
+
+        self._hv_tab_active.pause_clicked.connect(self.scheduler.pause_job)
+        self._hv_tab_active.resume_clicked.connect(self.scheduler.resume_job)
+        self._hv_tab_active.cancel_clicked.connect(self.scheduler.cancel_job)
+        self._hv_tab_active.new_job_clicked.connect(lambda: self._navigate_to(0))
+        self._hv_tab_active.retry_clicked.connect(self._retry_job)
+
+        self._hv_tab_history.job_deleted.connect(self._on_history_job_deleted)
+        self._hv_tab_history.history_cleared.connect(self._on_history_cleared)
+
+        self._hv_tab_settings.theme_changed.connect(self.set_theme)
+        self._hv_tab_settings.settings_saved.connect(self._apply_saved_settings)
+        self._hv_tab_settings.global_db_import_requested.connect(self.prompt_import_global_database)
+        self._hv_tab_settings.global_db_export_requested.connect(lambda: self.prompt_export_global_database("db"))
+
+        self._hv_tab_hardware.set_worker_runner(self.worker_runner)
+
+        self._hv_container = container
+        self._hypervideo_mounted = True
+        self._sync_hypervideo_theme()
+        return container
+
+    def _sync_hypervideo_theme(self) -> None:
+        if not self._hypervideo_mounted:
+            return
+        tokens = get_theme_tokens(self.current_theme)
+        icon_names = ("hypervideo", "check", "settings", "folder", "settings")
+        active_idx = self._hv_stack.currentIndex() if self._hv_stack is not None else 0
+        for idx, btn in enumerate(self._hv_sub_buttons):
+            active = idx == active_idx
+            btn.setChecked(active)
+            btn.setProperty("active", active)
+            btn.setIcon(get_svg_icon(icon_names[idx], tokens.accent if active else tokens.text_muted, 14))
+            st = btn.style()
+            if st is not None:
+                st.unpolish(btn)
+                st.polish(btn)
+
+        if self._hv_tab_settings is not None and hasattr(self._hv_tab_settings, "combo_theme"):
+            sync_theme_selector(self._hv_tab_settings.combo_theme, self.current_theme)
+        if self._hv_tab_queue is not None:
+            self._hv_tab_queue.reload_from_db()
+            self._hv_tab_queue._update_forecast()
+        if self._hv_tab_hardware is not None:
+            for g in (
+                self._hv_tab_hardware.gauge_enc,
+                self._hv_tab_hardware.gauge_gpu,
+                self._hv_tab_hardware.gauge_vram,
+                self._hv_tab_hardware.gauge_cpu,
+                self._hv_tab_hardware.gauge_ram,
+            ):
+                g.apply_theme(self.current_theme)
+            self._hv_tab_hardware.refresh_devices_table()
+        if self._hv_tab_history is not None:
+            self._hv_tab_history.refresh_history()
+
+    # Legacy compatibility lazy properties
+    @property
+    def hypervideo_container(self) -> QWidget:
+        return self._ensure_workspace("hypervideo")
+
+    @property
+    def stack(self) -> QStackedWidget:
+        self._ensure_workspace("hypervideo")
+        return self._hv_stack
+
+    @property
+    def banner_area(self) -> QVBoxLayout:
+        self._ensure_workspace("hypervideo")
+        return self._hv_banner_area
+
+    @property
+    def tab_queue(self):
+        self._ensure_workspace("hypervideo")
+        return self._hv_tab_queue
+
+    @property
+    def tab_active(self):
+        self._ensure_workspace("hypervideo")
+        return self._hv_tab_active
+
+    @property
+    def tab_hardware(self):
+        self._ensure_workspace("hypervideo")
+        return self._hv_tab_hardware
+
+    @property
+    def tab_history(self):
+        self._ensure_workspace("hypervideo")
+        return self._hv_tab_history
+
+    @property
+    def tab_settings(self):
+        self._ensure_workspace("hypervideo")
+        return self._hv_tab_settings
+
+    @property
+    def mp4auto_workspace(self):
+        return self._ensure_workspace("mp4auto")
+
+    @property
+    def renamer_workspace(self):
+        return self._ensure_workspace("renamer")
+
+    @property
+    def textwriter_workspace(self):
+        return self._ensure_workspace("textwriter")
+
+    @property
+    def mantra_workspace(self):
+        return self._ensure_workspace("mantrajaap")
+
+    @property
+    def spreadsheet_workspace(self):
+        return self._ensure_workspace("spreadsheet")
+
+    @property
+    def hyper_mantra_workspace(self):
+        return self._ensure_workspace("mc6")
+
+    @property
+    def vl1_workspace(self):
+        return self._ensure_workspace("vl1")
+
+    @property
+    def pdf_workspace(self):
+        return self._ensure_workspace("pdfviewer4")
+
+    @property
+    def image_grid_workspace(self):
+        return self._ensure_workspace("500i")
+
+    @property
+    def loop100_workspace(self):
+        return self._ensure_workspace("loop100")
+
+    @property
+    def btn_theme_toggle(self) -> QPushButton:
+        return self._legacy_theme_btn
+
+    # ------------------------------------------------------------------
+    # Navigation, Split View, Focus Mode & Drop Routing
+    # ------------------------------------------------------------------
+
+    def switch_app(self, app_key: str, initial_file: str = "") -> Optional[QWidget]:
+        key = resolve_workspace_key(app_key) or "welcome"
+        if key in ("welcome", "home"):
+            w = self.tab_host.activate("welcome")
+            self.welcome_screen.refresh_recent_strip(self.db)
+            self._sync_chrome_state()
+            return w
+
+        if get_workspace_spec(key) is None:
+            return None
+
+        widget = self._ensure_workspace(key)
+        self.tab_host.activate(key)
+        if initial_file and hasattr(widget, "open_file"):
+            widget.open_file(initial_file)
+        self.db.set_setting("last_active_app", key)
+        self._sync_chrome_state()
+        return widget
+
+    def _handle_routed_file(self, app_key: str, file_path: str) -> None:
+        w = self.switch_app(app_key, initial_file=file_path)
+        if w is not None:
+            spec = get_workspace_spec(app_key)
+            name = os.path.basename(file_path) if file_path else (spec.short_title if spec else app_key)
+            self.toast_overlay.show_toast(
+                f"Opened in {spec.short_title if spec else app_key}",
+                name,
+                level="info",
+                duration_ms=2600,
+            )
+
+    def close_workspace_tab(self, app_key: str) -> bool:
+        key = resolve_workspace_key(app_key)
+        widget = self.tab_host.get_mounted(key)
+        if widget is None:
+            return False
+        self._cleanup_mounted_legacy_workspace(key, widget)
+        closed = self.tab_host.close_tab(key)
+        if closed and key == "hypervideo":
+            self._hypervideo_mounted = False
+            self._hv_container = None
+            self._hv_stack = None
+            self._hv_banner_area = None
+            self._hv_sub_buttons.clear()
+            self._hv_tab_queue = None
+            self._hv_tab_active = None
+            self._hv_tab_hardware = None
+            self._hv_tab_history = None
+            self._hv_tab_settings = None
+        self._sync_chrome_state()
+        return closed
+
+    def toggle_split_view(self) -> bool:
+        if self.tab_host.is_split_active():
+            self.tab_host.disable_split()
+            self.header_bar.set_split_active(False)
+            self._sync_chrome_state()
+            return False
+
+        mounted = self.tab_host.mounted_keys()
+        if len(mounted) < 2:
+            self.header_bar.set_split_active(False)
+            self.toast_overlay.show_toast(
+                "Split View",
+                "Open at least two workspaces to view them side-by-side.",
+                level="info",
+                duration_ms=3000,
+            )
+            return False
+
+        active = self.tab_host.active_key()
+        right = active if active in mounted else mounted[-1]
+        left = next((k for k in reversed(mounted) if k != right), mounted[0])
+        ok = self.tab_host.enable_split(left, right)
+        self.header_bar.set_split_active(ok)
+        self._sync_chrome_state()
+        return ok
+
+    def open_split_pair(self, left_key: str, right_key: str) -> bool:
+        l_key = resolve_workspace_key(left_key)
+        r_key = resolve_workspace_key(right_key)
+        self._ensure_workspace(l_key)
+        self._ensure_workspace(r_key)
+        ok = self.tab_host.enable_split(l_key, r_key)
+        self.header_bar.set_split_active(ok)
+        self._sync_chrome_state()
+        return ok
+
+    def toggle_focus_mode(self) -> bool:
+        self._focus_mode = not self._focus_mode
+        if self._focus_mode:
+            self.dock.hide()
+            self.status_bar.hide()
+            if self.activity_drawer.is_open():
+                self.activity_drawer.set_open(False, animate=False)
+                self.header_bar.set_drawer_open(False)
+        else:
+            self.dock.show()
+            self.status_bar.show()
+        self.header_bar.set_focus_active(self._focus_mode)
+        return self._focus_mode
+
+    def _navigate_to(self, index: int) -> None:
+        self.switch_app("hypervideo")
+        if self._hv_stack is not None:
+            self._hv_stack.setCurrentIndex(index)
+        self._sync_hypervideo_theme()
 
     # ------------------------------------------------------------------
     # Global Database Backup, Import & Live Multi-App Reload
@@ -460,58 +731,83 @@ class MainWindow(QMainWindow):
 
     def _open_db_directory(self) -> None:
         from core.process_utils import open_path
+
         db_dir = os.path.dirname(self.db.db_path)
         if os.path.exists(db_dir):
             open_path(db_dir)
 
+    def _cleanup_mounted_legacy_workspace(self, key: str, widget: QWidget) -> None:
+        """Stop timers and persist settings safely for mounted workspaces lacking `dispose_workspace`."""
+        try:
+            if key == "mp4auto":
+                if hasattr(widget, "_elapsed_timer"):
+                    widget._elapsed_timer.stop()
+                if hasattr(widget, "_watch_timer"):
+                    widget._watch_timer.stop()
+                if hasattr(widget, "_save_settings"):
+                    widget._save_settings()
+                if getattr(widget, "_cancel_event", None):
+                    widget._cancel_event.set()
+                holder = getattr(widget, "_process_holder", None)
+                ctrl = holder[0] if holder else None
+                if ctrl:
+                    ctrl.kill()
+            elif key == "renamer" and hasattr(widget, "_save_settings"):
+                widget._save_settings()
+            elif key in ("textwriter", "mantrajaap", "spreadsheet") and hasattr(widget, "shutdown"):
+                widget.shutdown()
+            else:
+                if hasattr(widget, "flush_state_to_db"):
+                    widget.flush_state_to_db()
+                elif hasattr(widget, "flush_to_db"):
+                    widget.flush_to_db()
+                if hasattr(widget, "save_now"):
+                    widget.save_now()
+        except Exception:
+            pass
+
     def flush_all_workspaces_to_db(self) -> None:
-        """Persist any pending edits across all 11 apps into SQLite before backup/export."""
-        if hasattr(self, "mp4auto_workspace"):
-            self.mp4auto_workspace._save_settings()
-        if hasattr(self, "renamer_workspace"):
-            self.renamer_workspace._save_settings()
-        if hasattr(self, "textwriter_workspace"):
-            self.textwriter_workspace._save_settings()
-        if hasattr(self, "mantra_workspace"):
-            self.mantra_workspace.save_now()
-        if hasattr(self, "spreadsheet_workspace"):
-            self.spreadsheet_workspace.save_now()
-        for attr in ("hyper_mantra_workspace", "vl1_workspace", "pdf_workspace", "image_grid_workspace", "loop100_workspace"):
-            w = getattr(self, attr, None)
-            if w is not None and hasattr(w, "flush_to_db"):
-                w.flush_to_db()
-        if hasattr(self, "db") and hasattr(self.db, "flush_pending_settings"):
+        """Persist pending edits for currently mounted workspaces + debounced DB writes."""
+        for key in list(self.tab_host.mounted_keys()):
+            w = self.tab_host.get_mounted(key)
+            if w is None:
+                continue
+            try:
+                if key in ("mp4auto", "renamer", "textwriter") and hasattr(w, "_save_settings"):
+                    w._save_settings()
+                elif key in ("mantrajaap", "spreadsheet") and hasattr(w, "save_now"):
+                    w.save_now()
+                elif hasattr(w, "flush_state_to_db"):
+                    w.flush_state_to_db()
+                elif hasattr(w, "flush_to_db"):
+                    w.flush_to_db()
+            except Exception:
+                pass
+        if hasattr(self, "db"):
             self.db.flush_pending_settings()
 
     def reload_all_from_db(self) -> None:
-        """Reload theme, settings, queues, history, and all 11 app workspaces live from DB."""
+        """Reload theme, settings, and currently mounted workspaces live from DB."""
         self._apply_saved_settings()
         saved_theme = (self.db.get_setting("theme", "dark") or "dark").lower()
         self.set_theme(saved_theme)
-        if hasattr(self, "tab_settings"):
-            self.tab_settings.reload_from_db()
-        if hasattr(self, "tab_queue"):
-            self.tab_queue.reload_from_db()
-        if hasattr(self, "tab_history"):
-            self.tab_history.refresh_history()
-        for attr in (
-            "mp4auto_workspace",
-            "renamer_workspace",
-            "textwriter_workspace",
-            "mantra_workspace",
-            "spreadsheet_workspace",
-            "hyper_mantra_workspace",
-            "vl1_workspace",
-            "pdf_workspace",
-            "image_grid_workspace",
-            "loop100_workspace",
-        ):
-            w = getattr(self, attr, None)
+        if self._hypervideo_mounted:
+            if self._hv_tab_settings is not None:
+                self._hv_tab_settings.reload_from_db()
+            if self._hv_tab_queue is not None:
+                self._hv_tab_queue.reload_from_db()
+            if self._hv_tab_history is not None:
+                self._hv_tab_history.refresh_history()
+        for key in list(self.tab_host.mounted_keys()):
+            if key == "hypervideo":
+                continue
+            w = self.tab_host.get_mounted(key)
             if w is not None and hasattr(w, "reload_from_db"):
                 w.reload_from_db()
+        self.welcome_screen.refresh_recent_strip(self.db)
+        self._update_active_jobs_ui()
 
     def export_global_database_file(self, dest_path: str) -> dict:
-        """Flush all workspaces and export full SQLite .db or Global .json backup."""
         self.flush_all_workspaces_to_db()
         if dest_path.lower().endswith(".json"):
             self.db.export_global_json(dest_path)
@@ -519,9 +815,8 @@ class MainWindow(QMainWindow):
         return self.db.export_global_db(dest_path)
 
     def import_global_database_file(self, src_path: str, merge_mode: str = "replace") -> dict:
-        """Stop pending debounce saves, import DB/JSON atomically, and live-reload all 6 apps."""
-        for attr in ("textwriter_workspace", "mantra_workspace", "spreadsheet_workspace", "hyper_mantra_workspace"):
-            w = getattr(self, attr, None)
+        for key in ("textwriter", "mantrajaap", "spreadsheet", "mc6"):
+            w = self.tab_host.get_mounted(key)
             if w is not None and hasattr(w, "_save_timer"):
                 w._save_timer.stop()
         res = self.db.import_global_database(src_path, merge_mode=merge_mode)
@@ -534,7 +829,9 @@ class MainWindow(QMainWindow):
         default_name = f"HyperSetTools_GlobalBackup_{stamp}.{ext}"
         flt = "SQLite Database (*.db);;Global JSON Backup (*.json)"
         sel_default = "Global JSON Backup (*.json)" if ext == "json" else "SQLite Database (*.db)"
-        path, sel_flt = QFileDialog.getSaveFileName(self, "Export Global Database (All 11 Apps)", default_name, flt, sel_default)
+        path, sel_flt = QFileDialog.getSaveFileName(
+            self, "Export Global Database (All 11 Apps)", default_name, flt, sel_default
+        )
         if not path:
             return
         if "JSON" in sel_flt and not path.lower().endswith(".json"):
@@ -549,7 +846,7 @@ class MainWindow(QMainWindow):
                 f"Exported complete backup for all 11 apps to:\n{path}\n\n"
                 f"• Video Jobs: {counts.get('jobs', 0)}\n"
                 f"• Spreadsheets: {counts.get('spreadsheets', 0)}\n"
-                f"• App Settings / Drafts / Mantra & Viewer States: {counts.get('app_settings', 0)}",
+                f"• App Settings / Drafts / States: {counts.get('app_settings', 0)}",
             )
         except Exception as exc:
             QMessageBox.warning(self, "Export Failed", str(exc))
@@ -559,7 +856,8 @@ class MainWindow(QMainWindow):
             self,
             "Import Global Database Backup (All 11 Apps)",
             "",
-            "Hyper Set Tools Backups (*.db *.sqlite *.sqlite3 *.json);;SQLite Database (*.db *.sqlite *.sqlite3);;Global JSON Backup (*.json);;All Files (*.*)",
+            "Hyper Set Tools Backups (*.db *.sqlite *.sqlite3 *.json);;"
+            "SQLite Database (*.db *.sqlite *.sqlite3);;Global JSON Backup (*.json);;All Files (*.*)",
         )
         if not path:
             return
@@ -607,8 +905,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Import Failed", str(exc))
 
     def _apply_saved_settings(self) -> None:
-        """Apply updated settings dynamically across scheduler, engines, and UI."""
         from core.process_utils import find_ffmpeg_binary
+
         ff = (self.db.get_setting("ffmpeg_path", "") or "").strip() or find_ffmpeg_binary("ffmpeg")
         fp = (self.db.get_setting("ffprobe_path", "") or "").strip() or find_ffmpeg_binary("ffprobe")
         conc = int(self.db.get_setting("max_concurrent_jobs", "2") or "2")
@@ -621,16 +919,27 @@ class MainWindow(QMainWindow):
         self.hardware_mgr.ffmpeg_bin = ff
         self.scheduler.set_max_concurrent_jobs(conc)
 
-        if hasattr(self, "mp4auto_workspace"):
-            self.mp4auto_workspace.engine.ffmpeg_bin = ff
-            self.mp4auto_workspace.engine.ffprobe_bin = fp
-            self.mp4auto_workspace.engine.video_engine.ffmpeg_bin = ff
-            self.mp4auto_workspace.engine.video_engine.ffprobe_bin = fp
-            self.mp4auto_workspace.engine.video_engine.verifier.ffmpeg_bin = ff
-            self.mp4auto_workspace.engine.video_engine.verifier.ffprobe_bin = fp
+        mp4 = self.tab_host.get_mounted("mp4auto")
+        if mp4 is not None and hasattr(mp4, "engine"):
+            mp4.engine.ffmpeg_bin = ff
+            mp4.engine.ffprobe_bin = fp
+            mp4.engine.video_engine.ffmpeg_bin = ff
+            mp4.engine.video_engine.ffprobe_bin = fp
+            mp4.engine.video_engine.verifier.ffmpeg_bin = ff
+            mp4.engine.video_engine.verifier.ffprobe_bin = fp
 
-        if def_out and os.path.isdir(def_out) and not self.tab_queue.output_edit.text().strip():
-            self.tab_queue.output_edit.setText(def_out)
+        if (
+            self._hypervideo_mounted
+            and self._hv_tab_queue is not None
+            and def_out
+            and os.path.isdir(def_out)
+            and not self._hv_tab_queue.output_edit.text().strip()
+        ):
+            self._hv_tab_queue.output_edit.setText(def_out)
+
+    # ------------------------------------------------------------------
+    # Theme Management
+    # ------------------------------------------------------------------
 
     def _toggle_theme(self) -> None:
         new_theme = "dark" if self.current_theme in ("light", "neumorphism") else "light"
@@ -643,98 +952,135 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(get_theme_stylesheet(self.current_theme))
         apply_theme_effects(self, self.current_theme)
 
-        # Update sidebar toggle button & combo selectors cleanly
-        is_light = self.current_theme in ("light", "neumorphism")
-        if hasattr(self, "nav_rail"):
-            self.nav_rail.sync_theme_button(self.btn_theme_toggle, is_light)
-        else:
-            self.btn_theme_toggle.setText("🌙 Dark Mode" if is_light else "☀️ Light Mode")
+        light = not is_dark_theme(self.current_theme)
+        self._legacy_theme_btn.setText("🌙 Dark Mode" if light else "☀️ Light Mode")
 
-        if hasattr(self, "header_bar"):
-            self.header_bar.update_theme_ui(self.current_theme)
+        self.header_bar.update_theme_ui(self.current_theme)
+        self.dock.update_theme_ui(self.current_theme)
+        self.toast_overlay.update_theme_ui(self.current_theme)
+        self.activity_drawer.update_theme_ui(self.current_theme)
+        self.welcome_screen.update_theme_ui(self.current_theme)
 
-        if hasattr(self, "combo_theme"):
-            sync_theme_selector(self.combo_theme, self.current_theme)
-        if hasattr(self, "tab_settings") and hasattr(self.tab_settings, "combo_theme"):
-            sync_theme_selector(self.tab_settings.combo_theme, self.current_theme)
-
-        # Update badges and gauges
-        if hasattr(self, "welcome_screen"):
-            self.welcome_screen.update_theme_ui(self.current_theme)
-        if hasattr(self, "mp4auto_workspace"):
-            self.mp4auto_workspace.update_theme_ui(self.current_theme)
-        if hasattr(self, "renamer_workspace"):
-            self.renamer_workspace.update_theme_ui(self.current_theme)
-        if hasattr(self, "textwriter_workspace"):
-            self.textwriter_workspace.update_theme_ui(self.current_theme)
-        if hasattr(self, "mantra_workspace"):
-            self.mantra_workspace.update_theme_ui(self.current_theme)
-        if hasattr(self, "spreadsheet_workspace"):
-            self.spreadsheet_workspace.update_theme_ui(self.current_theme)
-        for attr in (
-            "hyper_mantra_workspace",
-            "vl1_workspace",
-            "pdf_workspace",
-            "image_grid_workspace",
-            "loop100_workspace",
-        ):
-            w = getattr(self, attr, None)
-            if w is not None and hasattr(w, "set_theme"):
+        for key in list(self.tab_host.mounted_keys()):
+            if key == "hypervideo":
+                self._sync_hypervideo_theme()
+                continue
+            w = self.tab_host.get_mounted(key)
+            if w is None:
+                continue
+            if hasattr(w, "update_theme_ui"):
+                w.update_theme_ui(self.current_theme)
+            elif hasattr(w, "set_theme"):
                 w.set_theme(self.current_theme)
-        if hasattr(self, "tab_queue"):
-            self.tab_queue.reload_from_db()
-            self.tab_queue._update_forecast()
-        if hasattr(self, "tab_hardware"):
-            self.tab_hardware.gauge_enc.apply_theme(self.current_theme)
-            self.tab_hardware.gauge_gpu.apply_theme(self.current_theme)
-            self.tab_hardware.gauge_vram.apply_theme(self.current_theme)
-            self.tab_hardware.gauge_cpu.apply_theme(self.current_theme)
-            self.tab_hardware.gauge_ram.apply_theme(self.current_theme)
-            self.tab_hardware.refresh_devices_table()
-        if hasattr(self, "tab_history"):
-            self.tab_history.refresh_history()
 
     def _apply_startup_target(self) -> None:
         target = (self.db.get_setting("startup_target", "welcome") or "welcome").lower()
         if target == "last":
             target = (self.db.get_setting("last_active_app", "welcome") or "welcome").lower()
-        if target in (
-            "hypervideo", "mp4auto", "renamer", "textwriter", "mantrajaap", "mantra",
-            "spreadsheet", "hypersheets", "sheets", "excel",
-            "mc6", "hypermantra", "vl1", "mp4grid", "pdfviewer4", "pdf", "500i", "imagegrid", "loop100", "audioloop",
-        ):
-            self.switch_app(target)
+        norm = resolve_workspace_key(target)
+        if get_workspace_spec(norm) is not None:
+            self.switch_app(norm)
         else:
-            self.app_stack.setCurrentIndex(0)
+            self.tab_host.activate("welcome")
+
+    # ------------------------------------------------------------------
+    # Command Palette, About & Cloud Backup Dialogs
+    # ------------------------------------------------------------------
 
     def build_command_palette(self) -> CommandPaletteDialog:
         actions: List[Tuple[str, str, Callable[[], None]]] = [
-            ("🏠 Welcome Screen / Home Portal", "home welcome switch", lambda: self.switch_app("welcome")),
-            ("⚡ HyperVideo Win (Speed & Concat)", "video speedup gpu ffmpeg", lambda: self.switch_app("hypervideo")),
-            ("🎬 MP4Auto Processor", "mp4 auto cumulative merge", lambda: self.switch_app("mp4auto")),
-            ("📝 HyperBatch Renamer", "batch rename files undo", lambda: self.switch_app("renamer")),
-            ("✍️ Text Writer (Rolling Markdown)", "notes markdown paste", lambda: self.switch_app("textwriter")),
-            ("ॐ Mantra Jaap Counter", "mantra jaap mala", lambda: self.switch_app("mantrajaap")),
-            ("📊 HyperSheets Grid", "spreadsheet excel sheets calc", lambda: self.switch_app("spreadsheet")),
-            ("⚡ Hyper Mantra Counter (MC6)", "mc6 googolplex turbo tetration decation", lambda: self.switch_app("mc6")),
-            ("📺 MP4 Grid Player (VL1 1–10K)", "vl1 grid video youtube 10000 players", lambda: self.switch_app("vl1")),
-            ("📄 PDF Thumbnail Viewer", "pdf thumbnails offline viewer", lambda: self.switch_app("pdfviewer4")),
-            ("🖼️ 500x Image Grid", "500i image grid 500 copies", lambda: self.switch_app("500i")),
-            ("🎵 100x Audio Looper", "loop100 mp3 audio 100 players batch", lambda: self.switch_app("loop100")),
-            ("⚙️ Settings & Diagnostics", "settings preferences config", lambda: self._navigate_to(4)),
-            ("🎨 Theme: Dark Fluent", "theme dark fluent", lambda: self.set_theme("dark")),
-            ("☀️ Theme: Light Fluent", "theme light fluent", lambda: self.set_theme("light")),
-            ("💎 Theme: Liquid Glass", "theme glass aero", lambda: self.set_theme("liquid_glass")),
-            ("🫧 Theme: Neumorphism Soft-UI", "theme neumorphism soft", lambda: self.set_theme("neumorphism")),
-            ("📤 Global DB: Export SQLite Backup (.db)", "backup export db global", lambda: self.prompt_export_global_database("db")),
-            ("📄 Global DB: Export JSON Backup (.json)", "backup export json global", lambda: self.prompt_export_global_database("json")),
-            ("📥 Global DB: Import Backup...", "restore import merge replace", self.prompt_import_global_database),
-            ("☁️ Cloud Backup & Retrieve (Google Drive / Dropbox / OneDrive)", "cloud sync google drive dropbox onedrive webdav backup retrieve", self.open_cloud_backup_dialog),
-            ("ℹ️ About, Docs & Check Updates", "about help docs update", lambda: self.show_about_dialog("Hyper Set Tools")),
+            ("Welcome Hub (All 11 Apps)", "home welcome hub portal", lambda: self.switch_app("welcome")),
         ]
+        for spec in WORKSPACE_SPECS:
+            actions.append(
+                (
+                    f"{spec.title} ({spec.short_title})",
+                    f"{spec.key} {spec.category} {spec.subtitle} {' '.join(spec.extensions)}",
+                    lambda k=spec.key: self.switch_app(k),
+                )
+            )
+
+        # Recent spreadsheets / workbooks
+        try:
+            from core.spreadsheet_engine import list_workbooks_from_db
+
+            for wb in list_workbooks_from_db(self.db)[:8]:
+                wb_name = wb.get("name", "Workbook")
+                wb_id = wb.get("id", "")
+                actions.append(
+                    (
+                        f"Workbook: {wb_name}",
+                        f"spreadsheet hypersheets workbook recent {wb_name}",
+                        lambda wid=wb_id: self._open_workbook_from_palette(wid),
+                    )
+                )
+        except Exception:
+            pass
+
+        # Saved HyperVideo encoding presets
+        try:
+            for preset in self.db.list_video_presets()[:8]:
+                p_name = preset.get("name", "Preset")
+                p_id = preset.get("id", "")
+                actions.append(
+                    (
+                        f"Video Preset: {p_name}",
+                        f"hypervideo preset encoding speedup {p_name}",
+                        lambda pid=p_id: self._apply_preset_from_palette(pid),
+                    )
+                )
+        except Exception:
+            pass
+
+        # Split View pairs & Studio actions
+        actions.extend(
+            [
+                ("Toggle Split View (Active Tabs)", "split dual side by side", self.toggle_split_view),
+                (
+                    "Split View: HyperSheets + Text Writer",
+                    "split pair sheets notes markdown",
+                    lambda: self.open_split_pair("spreadsheet", "textwriter"),
+                ),
+                (
+                    "Split View: HyperVideo + MP4Auto",
+                    "split pair video ffmpeg mp4auto",
+                    lambda: self.open_split_pair("hypervideo", "mp4auto"),
+                ),
+                (
+                    "Split View: MP4 Grid + 100x Audio",
+                    "split pair vl1 loop100 media",
+                    lambda: self.open_split_pair("vl1", "loop100"),
+                ),
+                ("Toggle Focus Mode (F11)", "focus zen distraction free dock", self.toggle_focus_mode),
+                ("HyperVideo Settings & Diagnostics", "settings preferences config", lambda: self._navigate_to(4)),
+                ("Theme: Dark Fluent", "theme dark fluent", lambda: self.set_theme("dark")),
+                ("Theme: Light Fluent", "theme light fluent", lambda: self.set_theme("light")),
+                ("Theme: Liquid Glass", "theme glass aero", lambda: self.set_theme("liquid_glass")),
+                ("Theme: Neumorphism Soft-UI", "theme neumorphism soft", lambda: self.set_theme("neumorphism")),
+                ("Global DB: Export SQLite Backup (.db)", "backup export db global", lambda: self.prompt_export_global_database("db")),
+                ("Global DB: Export JSON Backup (.json)", "backup export json global", lambda: self.prompt_export_global_database("json")),
+                ("Global DB: Import Backup...", "restore import merge replace", self.prompt_import_global_database),
+                (
+                    "Cloud Backup & Retrieve (Google Drive / Dropbox / OneDrive)",
+                    "cloud sync google drive dropbox onedrive webdav backup retrieve",
+                    self.open_cloud_backup_dialog,
+                ),
+                ("About, Docs & Check Updates", "about help docs update", lambda: self.show_about_dialog("Hyper Set Tools")),
+            ]
+        )
         dlg = CommandPaletteDialog(actions, parent=self)
         dlg.setStyleSheet(self.styleSheet())
         return dlg
+
+    def _open_workbook_from_palette(self, workbook_id: str) -> None:
+        ws = self.switch_app("spreadsheet")
+        if ws is not None and workbook_id and hasattr(ws, "open_workbook_by_id"):
+            ws.open_workbook_by_id(workbook_id)
+
+    def _apply_preset_from_palette(self, preset_id: str) -> None:
+        self._navigate_to(0)
+        if self._hv_tab_queue is not None and preset_id:
+            self._hv_tab_queue.apply_preset_by_id(preset_id)
 
     def open_command_palette(self) -> None:
         dlg = self.build_command_palette()
@@ -769,103 +1115,17 @@ class MainWindow(QMainWindow):
         dlg = self.build_cloud_backup_dialog()
         dlg.exec()
 
-    def toggle_nav_rail(self, animate: bool = True) -> None:
-        """Toggle collapsed/expanded state on the active workspace navigation rail."""
-        cur_widget = self.app_stack.currentWidget() if hasattr(self, "app_stack") else None
-        rail = getattr(cur_widget, "nav_rail", None)
-        if rail is None and self.app_stack.currentIndex() == 1 and hasattr(self, "nav_rail"):
-            rail = self.nav_rail
-        if isinstance(rail, CollapsibleNavRail):
-            rail.toggle_collapsed(animate=animate)
-
-    def _sync_header_context(self) -> None:
-        if not hasattr(self, "header_bar") or not hasattr(self, "app_stack"):
-            return
-        idx = self.app_stack.currentIndex()
-        ctx_map = {
-            0: ("Hyper Set Tools", "Welcome Portal • Choose any of 11 local desktop workspaces", False),
-            1: ("HyperVideo Win", "Multi-round GPU speedup, lossless concat & hardware scheduling", True),
-            2: ("MP4Auto Processor", "Cumulative folder suffix merger, Auto-Watch & retention", True),
-            3: ("HyperBatch Renamer", "Regex & template batch renaming with atomic two-phase undo", True),
-            4: ("Text Writer", "Multi-tab rolling Markdown notebook with async archival", True),
-            5: ("Mantra Jaap", "Daily Sankalp counter, streak analytics & custom shortcuts", True),
-            6: ("HyperSheets Grid", "Formulas, Auto-Fill, 4-quadrant Freeze Panes & SQLite workbooks", True),
-            7: ("Hyper Mantra Counter (MC6)", "Hyper-ops 1–10, Googolplex Turbo, Boost lock & daily analytics", True),
-            8: ("MP4 Grid Player (1–10K)", "Local video & YouTube/Shorts virtualized grid up to 10,000 tiles", True),
-            9: ("PDF Thumbnail Viewer", "Offline QtPdf eager-5 & lazy viewport thumbnail grid", True),
-            10: ("500x Image Grid", "60 FPS cached tile canvas rendering 500 bordered copies", True),
-            11: ("100x Audio Looper", "100 looping audio players with 10x batch range controls", True),
-        }
-        title, sub, has_rail = ctx_map.get(idx, ("Hyper Set Tools", "", True))
-        self.header_bar.set_context(title, sub, rail_enabled=has_rail, show_docs=(idx != 0))
-
-    def switch_app(self, app_key: str) -> None:
-        prev_widget = self.app_stack.currentWidget() if hasattr(self, "app_stack") else None
-        key = (app_key or "").lower()
-        target_idx = 0
-        persist_key = ""
-        if key in ("welcome", "home"):
-            target_idx = 0
-        elif key == "hypervideo":
-            target_idx = 1
-            persist_key = "hypervideo"
-        elif key == "mp4auto":
-            target_idx = 2
-            persist_key = "mp4auto"
-        elif key == "renamer":
-            target_idx = 3
-            persist_key = "renamer"
-        elif key == "textwriter":
-            target_idx = 4
-            persist_key = "textwriter"
-        elif key in ("mantrajaap", "mantra"):
-            target_idx = 5
-            persist_key = "mantrajaap"
-        elif key in ("spreadsheet", "hypersheets", "sheets", "excel"):
-            target_idx = 6
-            persist_key = "spreadsheet"
-        elif key in ("mc6", "hypermantra"):
-            target_idx = 7
-            persist_key = "mc6"
-        elif key in ("vl1", "mp4grid"):
-            target_idx = 8
-            persist_key = "vl1"
-        elif key in ("pdfviewer4", "pdf"):
-            target_idx = 9
-            persist_key = "pdfviewer4"
-        elif key in ("500i", "imagegrid"):
-            target_idx = 10
-            persist_key = "500i"
-        elif key in ("loop100", "audioloop"):
-            target_idx = 11
-            persist_key = "loop100"
-
-        new_widget = self.app_stack.widget(target_idx)
-        if prev_widget is not None and prev_widget is not new_widget and hasattr(prev_widget, "on_workspace_deactivated"):
-            prev_widget.on_workspace_deactivated()
-        self.app_stack.setCurrentIndex(target_idx)
-        if new_widget is not None and new_widget is not prev_widget and hasattr(new_widget, "on_workspace_activated"):
-            new_widget.on_workspace_activated()
-        if persist_key and hasattr(self, "db"):
-            self.db.set_setting("last_active_app", persist_key)
-        self._sync_header_context()
-
-    def _navigate_to(self, index: int) -> None:
-        if hasattr(self, "app_stack"):
-            self.app_stack.setCurrentIndex(1)
-        for idx, btn in enumerate(self.nav_buttons):
-            btn.setChecked(idx == index)
-        self.stack.setCurrentIndex(index)
-        self._sync_header_context()
+    # ------------------------------------------------------------------
+    # Scheduler Callbacks, Active Jobs & Telemetry
+    # ------------------------------------------------------------------
 
     def _wire_scheduler_callbacks(self) -> None:
-        """Connect scheduler thread callbacks to GUI via Qt Signals for guaranteed thread-safe dispatch."""
         self.bridge = SchedulerBridge(self)
         self.bridge.job_started.connect(self._handle_job_start)
         self.bridge.job_progress.connect(self._handle_job_progress)
         self.bridge.job_completed.connect(self._handle_job_done)
         self.bridge.job_failed.connect(self._handle_job_fail)
-        self.bridge.job_log.connect(self.tab_active.append_log)
+        self.bridge.job_log.connect(self._handle_job_log)
 
         self.scheduler.on_job_started = self.bridge.job_started.emit
         self.scheduler.on_job_progress = self.bridge.job_progress.emit
@@ -873,33 +1133,77 @@ class MainWindow(QMainWindow):
         self.scheduler.on_job_failed = self.bridge.job_failed.emit
         self.scheduler.on_log = self.bridge.job_log.emit
 
+    def _update_active_jobs_ui(self, worker_count: Optional[int] = None) -> None:
+        try:
+            jobs = [
+                j
+                for j in self.db.get_all_jobs()
+                if j.get("status") in ("queued", "running", "speeding_up", "joining")
+            ]
+        except Exception:
+            jobs = []
+        w_cnt = self.worker_runner.active_count if worker_count is None else worker_count
+        self.header_bar.set_active_jobs(len(jobs) + max(0, int(w_cnt)))
+        self.activity_drawer.set_active_jobs(jobs)
+
+    def _handle_job_log(self, job_id: str, line: str) -> None:
+        if self._hypervideo_mounted and self._hv_tab_active is not None:
+            self._hv_tab_active.append_log(job_id, line)
+
     def _on_job_created(self, job_id: str, start_immediately: bool) -> None:
         self.scheduler.queue_job(job_id)
+        self._update_active_jobs_ui()
+        if not self._hypervideo_mounted:
+            return
         if start_immediately:
-            self._navigate_to(1)  # Switch to Active tab
-            self.tab_active.set_active_job(job_id)
+            self._navigate_to(1)
+            self._hv_tab_active.set_active_job(job_id)
         else:
-            self.tab_queue.refresh_queue()
+            self._hv_tab_queue.refresh_queue()
 
     def _handle_job_start(self, job_id: str) -> None:
-        self.tab_queue.refresh_queue()
-        self.tab_active.set_active_job(job_id)
+        self._update_active_jobs_ui()
+        if self._hypervideo_mounted:
+            self._hv_tab_queue.refresh_queue()
+            self._hv_tab_active.set_active_job(job_id)
 
     def _handle_job_progress(self, prog: JobProgress) -> None:
-        self.tab_active.update_progress(prog)
-        self.tab_queue.refresh_queue()
+        if self._hypervideo_mounted:
+            self._hv_tab_active.update_progress(prog)
+            self._hv_tab_queue.refresh_queue()
 
     def _handle_job_done(self, job_id: str, out_file: str) -> None:
-        self.tab_queue.refresh_queue()
-        self.tab_active.set_job_completed(job_id, out_file)
-        self.tab_history.refresh_history()
+        self._update_active_jobs_ui()
+        base_name = os.path.basename(out_file) if out_file else job_id
+        self.activity_drawer.add_notification("Video Completed", f"Saved {base_name}", level="success")
 
-        banner = BannerAlert(
-            title="Video Processing Completed!",
-            message=f"Output verified and saved: {os.path.basename(out_file)}",
-            level="info"
+        def _open_out_folder() -> None:
+            if out_file:
+                from core.process_utils import open_path
+
+                folder = os.path.dirname(out_file)
+                if os.path.isdir(folder):
+                    open_path(folder)
+
+        self.toast_overlay.show_toast(
+            "Video Processing Completed",
+            f"Verified output: {base_name}",
+            level="success",
+            action_label="Open Folder" if out_file else "",
+            on_action=_open_out_folder if out_file else None,
         )
-        self.banner_area.addWidget(banner)
+        self.welcome_screen.refresh_recent_strip(self.db)
+
+        if self._hypervideo_mounted:
+            self._hv_tab_queue.refresh_queue()
+            self._hv_tab_active.set_job_completed(job_id, out_file)
+            self._hv_tab_history.refresh_history()
+            banner = BannerAlert(
+                title="Video Processing Completed!",
+                message=f"Output verified and saved: {base_name}",
+                level="info",
+            )
+            self._hv_banner_area.addWidget(banner)
 
         pending = any(j.get("status") in ("queued", "running") for j in self.db.get_all_jobs())
         if not pending:
@@ -907,76 +1211,97 @@ class MainWindow(QMainWindow):
             if post_action == "notify":
                 QApplication.beep()
             elif post_action == "open_folder" and out_file:
-                from core.process_utils import open_path
-                folder = os.path.dirname(out_file)
-                if os.path.isdir(folder):
-                    open_path(folder)
+                _open_out_folder()
 
     def _handle_job_fail(self, job_id: str, error_msg: str) -> None:
-        self.tab_queue.refresh_queue()
-        self.tab_active.set_job_failed(job_id, error_msg)
-        self.tab_history.refresh_history()
+        self._update_active_jobs_ui()
+        snippet = (error_msg or "")[:140]
+        self.activity_drawer.add_notification("Job Failed", snippet, level="error")
+        self.toast_overlay.show_toast("Job Failed", snippet, level="error")
 
-        banner = BannerAlert(
-            title="Job Failed",
-            message=f"Transcoding error: {error_msg[:140]}",
-            level="error"
-        )
-        self.banner_area.addWidget(banner)
+        if self._hypervideo_mounted:
+            self._hv_tab_queue.refresh_queue()
+            self._hv_tab_active.set_job_failed(job_id, error_msg)
+            self._hv_tab_history.refresh_history()
+            banner = BannerAlert(
+                title="Job Failed",
+                message=f"Transcoding error: {snippet}",
+                level="error",
+            )
+            self._hv_banner_area.addWidget(banner)
 
     def _retry_job(self, job_id: str) -> None:
         self.scheduler.retry_job(job_id)
-        self._navigate_to(1)
-        self.tab_active.set_active_job(job_id)
-        self.tab_queue.refresh_queue()
+        self._update_active_jobs_ui()
+        if self._hypervideo_mounted:
+            self._navigate_to(1)
+            self._hv_tab_active.set_active_job(job_id)
+            self._hv_tab_queue.refresh_queue()
 
     def _delete_job(self, job_id: str) -> None:
         self.db.delete_job(job_id)
-        if self.tab_active.active_job_id == job_id:
-            self.tab_active.active_job_id = None
-            self.tab_active.lbl_job_name.setText("No active job currently running")
-            self.tab_active.badge_status.set_status("idle")
-            self.tab_active.prog_bar.setValue(0)
-            self.tab_active.lbl_round_info.setText("Rounds: 0/0 | Multiplier: 0x")
-            self.tab_active._update_action_buttons("idle")
-        self.tab_queue.refresh_queue()
-        self.tab_history.refresh_history()
+        self._update_active_jobs_ui()
+        if not self._hypervideo_mounted:
+            return
+        if self._hv_tab_active.active_job_id == job_id:
+            self._reset_active_tab_idle()
+        self._hv_tab_queue.refresh_queue()
+        self._hv_tab_history.refresh_history()
+
+    def _reset_active_tab_idle(self) -> None:
+        if not self._hypervideo_mounted or self._hv_tab_active is None:
+            return
+        self._hv_tab_active.active_job_id = None
+        self._hv_tab_active.lbl_job_name.setText("No active job currently running")
+        self._hv_tab_active.badge_status.set_status("idle")
+        self._hv_tab_active.prog_bar.setValue(0)
+        self._hv_tab_active.lbl_round_info.setText("Rounds: 0/0 | Multiplier: 0x")
+        self._hv_tab_active._update_action_buttons("idle")
 
     def _on_history_job_deleted(self, job_id: str) -> None:
-        if self.tab_active.active_job_id == job_id:
-            self.tab_active.active_job_id = None
-            self.tab_active.lbl_job_name.setText("No active job currently running")
-            self.tab_active.badge_status.set_status("idle")
-            self.tab_active.prog_bar.setValue(0)
-            self.tab_active.lbl_round_info.setText("Rounds: 0/0 | Multiplier: 0x")
-            self.tab_active._update_action_buttons("idle")
-        self.tab_queue.refresh_queue()
+        if self._hypervideo_mounted:
+            if self._hv_tab_active.active_job_id == job_id:
+                self._reset_active_tab_idle()
+            self._hv_tab_queue.refresh_queue()
 
     def _on_history_cleared(self) -> None:
-        if self.tab_active.active_job_id:
-            j = self.db.get_job(self.tab_active.active_job_id)
-            if not j:
-                self.tab_active.active_job_id = None
-                self.tab_active.lbl_job_name.setText("No active job currently running")
-                self.tab_active.badge_status.set_status("idle")
-                self.tab_active.prog_bar.setValue(0)
-                self.tab_active.lbl_round_info.setText("Rounds: 0/0 | Multiplier: 0x")
-                self.tab_active._update_action_buttons("idle")
-        self.tab_queue.refresh_queue()
+        if self._hypervideo_mounted:
+            if self._hv_tab_active.active_job_id:
+                if not self.db.get_job(self._hv_tab_active.active_job_id):
+                    self._reset_active_tab_idle()
+            self._hv_tab_queue.refresh_queue()
 
     def _inspect_job(self, job_id: str) -> None:
         self._navigate_to(1)
-        self.tab_active.set_active_job(job_id)
+        if self._hv_tab_active is not None:
+            self._hv_tab_active.set_active_job(job_id)
+
+    def _refresh_hardware_async(self) -> None:
+        if self._closing:
+            return
+        self.worker_runner.submit(
+            self.hardware_mgr.refresh_devices,
+            on_result=lambda _devs: self._on_hardware_refreshed(),
+            on_error=lambda _msg: None,
+            track_activity=False,
+        )
+
+    def _on_hardware_refreshed(self) -> None:
+        if self._closing:
+            return
+        self.welcome_screen.refresh_hardware_badge()
+        if self._hypervideo_mounted and self._hv_tab_hardware is not None:
+            self._hv_tab_hardware.refresh_devices_table()
 
     def _poll_telemetry_async(self) -> None:
-        """Sample hardware telemetry in a background worker thread without blocking UI rendering."""
-        if getattr(self, "_telemetry_busy", False) or not hasattr(self, "worker_runner"):
+        if self._closing or self._telemetry_busy:
             return
         self._telemetry_busy = True
 
         def _done(telem) -> None:
             self._telemetry_busy = False
-            self._apply_telemetry_snapshot(telem)
+            if not self._closing:
+                self._apply_telemetry_snapshot(telem)
 
         def _err(_msg: str) -> None:
             self._telemetry_busy = False
@@ -993,17 +1318,18 @@ class MainWindow(QMainWindow):
         self._apply_telemetry_snapshot(telem)
 
     def _apply_telemetry_snapshot(self, telem) -> None:
-        self.tab_hardware.update_telemetry(telem)
+        gpu_part = ""
+        if telem.gpu_devices:
+            gpu_u0 = telem.gpu_devices[0].get("gpu_util", 0.0)
+            gpu_part = f" • GPU {gpu_u0:.0f}%"
+        self.header_bar.set_telemetry(f"CPU {telem.cpu_util:.0f}% • RAM {telem.ram_percent:.0f}%{gpu_part}")
 
-        # Log metric to DB
+        if self._hypervideo_mounted and self._hv_tab_hardware is not None:
+            self._hv_tab_hardware.update_telemetry(telem)
+
         dev_id = "0"
         dev_name = "System"
-        enc_u = 0.0
-        gpu_u = 0.0
-        vram_u = 0.0
-        vram_t = 0.0
-        temp = 0.0
-
+        enc_u = gpu_u = vram_u = vram_t = temp = 0.0
         if telem.gpu_devices:
             first_gpu = telem.gpu_devices[0]
             dev_id = first_gpu.get("device_id", "0")
@@ -1014,41 +1340,67 @@ class MainWindow(QMainWindow):
             vram_t = first_gpu.get("vram_total_mb", 0.0)
             temp = first_gpu.get("temp_c", 0.0)
 
-        self.db.log_hardware_metric({
-            "device_id": dev_id,
-            "device_name": dev_name,
-            "gpu_util": gpu_u,
-            "enc_util": enc_u,
-            "vram_used_mb": vram_u,
-            "vram_total_mb": vram_t,
-            "temp_c": temp,
-            "cpu_util": telem.cpu_util,
-            "ram_used_mb": telem.ram_used_mb,
-            "ram_total_mb": telem.ram_total_mb
-        })
+        self.db.log_hardware_metric(
+            {
+                "device_id": dev_id,
+                "device_name": dev_name,
+                "gpu_util": gpu_u,
+                "enc_util": enc_u,
+                "vram_used_mb": vram_u,
+                "vram_total_mb": vram_t,
+                "temp_c": temp,
+                "cpu_util": telem.cpu_util,
+                "ram_used_mb": telem.ram_used_mb,
+                "ram_total_mb": telem.ram_total_mb,
+            }
+        )
 
     def _check_crash_recovery(self) -> None:
+        if self._closing:
+            return
         recovered = self.scheduler.recover_interrupted_jobs()
-        if recovered:
-            first_id = recovered[0]
-            job = self.db.get_job(first_id)
-            name = job["name"] if job else first_id
+        if not recovered:
+            return
+        first_id = recovered[0]
+        job = self.db.get_job(first_id)
+        name = job["name"] if job else first_id
 
+        self.activity_drawer.add_notification(
+            "Crash Recovery Detected",
+            f"Interrupted job '{name}' can be resumed from its last checkpoint.",
+            level="warning",
+        )
+        self.toast_overlay.show_toast(
+            "Interrupted Job Detected",
+            f"Resume '{name}' from last checkpoint?",
+            level="warning",
+            action_label="Resume Job",
+            on_action=lambda: self._resume_recovered_job(first_id, None),
+            duration_ms=8000,
+        )
+
+        if self._hypervideo_mounted:
             banner = BannerAlert(
                 title="Crash Recovery Checkpoint Detected",
                 message=f"Found interrupted job '{name}' from a prior session. Click Resume to continue from the last round.",
                 level="warning",
-                action_text="Resume Job"
+                action_text="Resume Job",
             )
             banner.action_clicked.connect(lambda: self._resume_recovered_job(first_id, banner))
-            self.banner_area.addWidget(banner)
-            self.tab_queue.refresh_queue()
+            self._hv_banner_area.addWidget(banner)
+            self._hv_tab_queue.refresh_queue()
 
-    def _resume_recovered_job(self, job_id: str, banner: BannerAlert) -> None:
-        banner.setVisible(False)
+    def _resume_recovered_job(self, job_id: str, banner: Optional[BannerAlert]) -> None:
+        if banner is not None:
+            banner.setVisible(False)
         self.scheduler.resume_job(job_id)
         self._navigate_to(1)
-        self.tab_active.set_active_job(job_id)
+        if self._hv_tab_active is not None:
+            self._hv_tab_active.set_active_job(job_id)
+
+    # ------------------------------------------------------------------
+    # Lifecycle Events
+    # ------------------------------------------------------------------
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -1058,44 +1410,28 @@ class MainWindow(QMainWindow):
             pass
 
     def closeEvent(self, event) -> None:
+        self._closing = True
         try:
-            if hasattr(self, "telemetry_timer"):
-                self.telemetry_timer.stop()
-            if hasattr(self, "mp4auto_workspace"):
-                self.mp4auto_workspace._elapsed_timer.stop()
-                if hasattr(self.mp4auto_workspace, "_watch_timer"):
-                    self.mp4auto_workspace._watch_timer.stop()
-                self.mp4auto_workspace._save_settings()
-                if self.mp4auto_workspace._cancel_event:
-                    self.mp4auto_workspace._cancel_event.set()
-                ctrl = (
-                    self.mp4auto_workspace._process_holder[0]
-                    if self.mp4auto_workspace._process_holder
-                    else None
-                )
-                if ctrl:
-                    ctrl.kill()
-            if hasattr(self, "renamer_workspace"):
-                self.renamer_workspace._save_settings()
-            if hasattr(self, "textwriter_workspace"):
-                self.textwriter_workspace.shutdown()
-            if hasattr(self, "mantra_workspace"):
-                self.mantra_workspace.shutdown()
-            if hasattr(self, "spreadsheet_workspace"):
-                self.spreadsheet_workspace.shutdown()
-            for attr in ("hyper_mantra_workspace", "vl1_workspace", "loop100_workspace"):
-                w = getattr(self, attr, None)
-                if w is not None and hasattr(w, "on_workspace_deactivated"):
-                    w.on_workspace_deactivated()
-            for attr in ("pdf_workspace", "image_grid_workspace"):
-                w = getattr(self, attr, None)
-                if w is not None and hasattr(w, "flush_to_db"):
-                    w.flush_to_db()
+            for timer_attr in ("telemetry_timer", "_hw_boot_timer", "_recovery_timer"):
+                tmr = getattr(self, timer_attr, None)
+                if tmr is not None:
+                    tmr.stop()
+
+            for key in list(self.tab_host.mounted_keys()):
+                w = self.tab_host.get_mounted(key)
+                if w is not None:
+                    self._cleanup_mounted_legacy_workspace(key, w)
+
+            self.tab_host.flush_all_mounted()
+            self.tab_host.dispose_all_mounted()
+
             if hasattr(self, "local_media_server"):
                 self.local_media_server.shutdown()
             if hasattr(self, "scheduler"):
                 self.scheduler.shutdown()
+            QThreadPool.globalInstance().waitForDone(1500)
             if hasattr(self, "db"):
+                self.db.flush_pending_settings()
                 self.db.close()
         except Exception:
             pass
