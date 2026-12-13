@@ -495,6 +495,13 @@ class JobScheduler:
                     preset = item
                     break
 
+        has_inline_override = any(
+            cfg.get(k) not in (None, "")
+            for k in ("template", "prefix", "suffix", "regex_pattern", "case_mode", "mode")
+        )
+        if preset_name and not preset and not has_inline_override:
+            raise ValueError(f"Renamer preset '{preset_name}' not found.")
+
         def _pick(key: str, default: str = "") -> str:
             val = cfg.get(key)
             return str(val if val is not None else preset.get(key, default))
@@ -558,14 +565,15 @@ class JobScheduler:
         completed = RenamerEngine.execute_rename([(row.old_path, row.new_path)])
         new_path = completed[0][1] if completed else row.new_path
 
-        history = RenamerEngine.load_history(self.db)
-        history.append(
-            {
-                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "pairs": completed,
-            }
-        )
-        RenamerEngine.save_history(history, self.db)
+        with self._lock:
+            history = RenamerEngine.load_history(self.db)
+            history.append(
+                {
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "pairs": completed,
+                }
+            )
+            RenamerEngine.save_history(history, self.db)
 
         if job_id and self.db.get_job(job_id) is not None:
             self.db.update_job(job_id, final_file=new_path)
@@ -613,7 +621,7 @@ class JobScheduler:
 
         base_name = os.path.basename(final_file)
         dest_path = os.path.join(target_folder, base_name)
-        if os.path.abspath(dest_path) != os.path.abspath(final_file):
+        if os.path.normcase(os.path.abspath(dest_path)) != os.path.normcase(os.path.abspath(final_file)):
             if os.path.exists(dest_path):
                 stem, ext = os.path.splitext(base_name)
                 counter = 1
@@ -634,7 +642,10 @@ class JobScheduler:
             target_duration = cfg.get("target_duration") or self.db.get_setting("mp4auto_target", "") or "60"
             audio_boost = float(cfg.get("audio_boost") or self.db.get_setting("mp4auto_audio_boost", "") or 1.0)
             encoder_choice = str(cfg.get("encoder") or self.db.get_setting("mp4auto_encoder", "") or "Auto")
-            crf = int(cfg.get("crf") or self.db.get_setting("mp4auto_crf", "") or 23)
+            raw_crf = cfg.get("crf")
+            if raw_crf is None:
+                raw_crf = self.db.get_setting("mp4auto_crf", "")
+            crf = int(raw_crf) if raw_crf not in (None, "") else 23
             preset = str(cfg.get("preset") or self.db.get_setting("mp4auto_preset", "") or "fast")
 
             mp4_engine = MP4AutoEngine(hardware_mgr=self.hardware_mgr, video_engine=self.video_engine)

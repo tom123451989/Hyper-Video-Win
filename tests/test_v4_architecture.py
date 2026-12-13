@@ -1334,3 +1334,65 @@ def test_task7_tab_queue_chain_persistence_and_mainwindow_toast_drawer(qapp, tmp
     finally:
         win.close()
 
+
+def test_task7_fix1_chain_mode_isolation_and_missing_preset_guard(qapp, tmp_path):
+    """Task 7 Fix Round 1: per-mode edit_chain_param isolation and missing Renamer preset error safety."""
+    from core.database import JobDatabase
+    from core.hardware import HardwareManager
+    from core.scheduler import JobScheduler
+    from gui.tab_queue import TabQueue
+
+    db = JobDatabase(str(tmp_path / "task7_fix1.db"))
+    hw = HardwareManager(db=db, defer_probe=True)
+    sched = JobScheduler(db, hw, max_concurrent_jobs=1)
+    tq = TabQueue(db, hw)
+
+    try:
+        # 1. Switching mp4auto_drop -> renamer_preset -> mp4auto_drop must NOT leak folder path into template
+        mp4_folder = str(tmp_path / "MP4AutoDrop")
+        idx_mp4 = tq.combo_chain_action.findData("mp4auto_drop")
+        idx_ren = tq.combo_chain_action.findData("renamer_preset")
+        assert idx_mp4 >= 0 and idx_ren >= 0
+
+        tq.combo_chain_action.setCurrentIndex(idx_mp4)
+        tq.edit_chain_param.setText(mp4_folder)
+        assert tq.get_chain_config() == ("mp4auto_drop", {"target_folder": mp4_folder})
+
+        # Switch to renamer_preset -> folder path must NOT appear in edit_chain_param or template
+        tq.combo_chain_action.setCurrentIndex(idx_ren)
+        assert tq.edit_chain_param.text() == ""
+        act_ren, cfg_ren = tq.get_chain_config()
+        assert act_ren == "renamer_preset"
+        assert "template" not in cfg_ren
+
+        # Set a custom renamer template, switch back to mp4auto_drop, verify both preserved
+        tq.edit_chain_param.setText("CLEAN_{name}")
+        tq.combo_chain_action.setCurrentIndex(idx_mp4)
+        assert tq.edit_chain_param.text() == mp4_folder
+        assert tq.get_chain_config() == ("mp4auto_drop", {"target_folder": mp4_folder})
+
+        tq.combo_chain_action.setCurrentIndex(idx_ren)
+        assert tq.edit_chain_param.text() == "CLEAN_{name}"
+        assert tq.get_chain_config() == ("renamer_preset", {"template": "CLEAN_{name}"})
+
+        # 2. Missing Renamer preset without inline overrides leaves source file untouched & returns error
+        src_file = tmp_path / "keep_me_intact.mp4"
+        src_file.write_bytes(b"video_data")
+        res = sched.execute_post_chain(
+            {
+                "id": "j_missing_preset",
+                "chain_action": "renamer_preset",
+                "chain_config_json": json.dumps({"preset_name": "DeletedPresetXYZ"}),
+            },
+            str(src_file),
+        )
+        assert res is not None
+        assert res["action"] == "renamer_preset"
+        assert "DeletedPresetXYZ" in res.get("error", "")
+        assert src_file.exists()
+        assert not (tmp_path / "0001.mp4").exists()
+    finally:
+        tq.close()
+        sched.shutdown()
+        db.close()
+

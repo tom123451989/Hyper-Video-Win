@@ -79,6 +79,9 @@ class TabQueue(QWidget):
         self.hardware_mgr = hardware_mgr
         self._selected_files: List[str] = []
         self._presets_cache: List[Dict[str, Any]] = []
+        self._active_chain_action: str = "none"
+        self._chain_renamer_template: str = ""
+        self._chain_mp4auto_folder: str = ""
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(20, 20, 20, 20)
@@ -324,6 +327,7 @@ class TabQueue(QWidget):
         self.combo_chain_preset.setToolTip("Select a saved HyperBatch Renamer preset (or Custom Template)")
 
         self.edit_chain_param = QLineEdit()
+        self.edit_chain_param.textChanged.connect(self._on_chain_param_text_changed)
         self.btn_chain_browse = QPushButton("📂")
         self.btn_chain_browse.setToolTip("Browse MP4Auto target folder")
         self.btn_chain_browse.setFixedWidth(34)
@@ -479,25 +483,43 @@ class TabQueue(QWidget):
                 self.combo_chain_preset.setCurrentIndex(idx)
         self.combo_chain_preset.blockSignals(False)
 
+    def _on_chain_param_text_changed(self, text: str) -> None:
+        if self._active_chain_action == "renamer_preset":
+            self._chain_renamer_template = text.strip()
+        elif self._active_chain_action == "mp4auto_drop":
+            self._chain_mp4auto_folder = text.strip()
+
     def _on_chain_action_changed(self) -> None:
+        prev_action = self._active_chain_action
+        if prev_action == "renamer_preset":
+            self._chain_renamer_template = self.edit_chain_param.text().strip()
+        elif prev_action == "mp4auto_drop":
+            self._chain_mp4auto_folder = self.edit_chain_param.text().strip()
+
         action = str(self.combo_chain_action.currentData() or "none")
+        self._active_chain_action = action
         is_renamer = action == "renamer_preset"
         is_mp4auto = action == "mp4auto_drop"
         self.combo_chain_preset.setVisible(is_renamer)
         self.edit_chain_param.setVisible(is_renamer or is_mp4auto)
         self.btn_chain_browse.setVisible(is_mp4auto)
         self.chk_chain_trigger.setVisible(is_mp4auto)
+
+        self.edit_chain_param.blockSignals(True)
         if is_renamer:
             self.edit_chain_param.setPlaceholderText("Optional template override (e.g. {prefix}{name})")
+            self.edit_chain_param.setText(self._chain_renamer_template)
         elif is_mp4auto:
             self.edit_chain_param.setPlaceholderText("Target MP4Auto folder (defaults to MP4Auto setting)...")
-            if not self.edit_chain_param.text().strip():
-                fallback_dir = (
+            if not self._chain_mp4auto_folder:
+                self._chain_mp4auto_folder = (
                     self.db.get_setting("mp4auto_source_folder", "")
                     or self.db.get_setting("mp4auto_folder", "")
                 ).strip()
-                if fallback_dir:
-                    self.edit_chain_param.setText(fallback_dir)
+            self.edit_chain_param.setText(self._chain_mp4auto_folder)
+        else:
+            self.edit_chain_param.clear()
+        self.edit_chain_param.blockSignals(False)
 
     def _browse_chain_folder(self) -> None:
         start_dir = self.edit_chain_param.text().strip()
@@ -512,7 +534,7 @@ class TabQueue(QWidget):
         if action == "renamer_preset":
             cfg: Dict[str, Any] = {}
             preset_name = str(self.combo_chain_preset.currentData() or "").strip()
-            param_text = self.edit_chain_param.text().strip()
+            param_text = self._chain_renamer_template if self._active_chain_action != "renamer_preset" else self.edit_chain_param.text().strip()
             if preset_name:
                 cfg["preset_name"] = preset_name
             if param_text:
@@ -520,7 +542,7 @@ class TabQueue(QWidget):
             return action, cfg
         if action == "mp4auto_drop":
             cfg = {}
-            target_dir = self.edit_chain_param.text().strip()
+            target_dir = self._chain_mp4auto_folder if self._active_chain_action != "mp4auto_drop" else self.edit_chain_param.text().strip()
             if target_dir:
                 cfg["target_folder"] = target_dir
             if self.chk_chain_trigger.isChecked():
