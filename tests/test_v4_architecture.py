@@ -361,3 +361,175 @@ def test_icons_fallback_and_components_theme_tokens(qapp, monkeypatch):
     assert child.graphicsEffect() is not None
     apply_theme_effects(host, "liquid_glass")
     assert child.graphicsEffect() is None
+
+
+def test_workspace_tab_host_singleton_split_and_unmount_frees_widget(qapp):
+    from gui.workspace_registry import WORKSPACE_SPECS, route_path_to_workspaces
+    from gui.studio_chrome import WorkspaceTabHost, StudioTopBar, StudioAppDock, ToastOverlay
+    from PySide6.QtWidgets import QLabel
+
+    assert len(WORKSPACE_SPECS) == 11
+    assert any(s.key == "vl1" for s in route_path_to_workspaces("clip.mp4"))
+    assert route_path_to_workspaces("notes.pdf")[0].key == "pdfviewer4"
+    assert route_path_to_workspaces("unknown.bin") == []  # Review Focus #5
+
+    flushed, disposed = [], []
+
+    class DummyWs(QLabel):
+        def flush_state_to_db(self):
+            flushed.append(self.text())
+
+        def dispose_workspace(self):
+            disposed.append(self.text())
+
+    host = WorkspaceTabHost(QLabel("Hub"))
+    w1 = host.ensure_mounted("hypervideo", lambda: DummyWs("HV"))
+    w2 = host.ensure_mounted("textwriter", lambda: DummyWs("TW"))
+    assert w2 is not None
+    assert host.ensure_mounted("hypervideo", lambda: DummyWs("DUP")) is w1  # Singleton
+    host.activate("hypervideo")
+    host.enable_split("hypervideo", "textwriter")
+    assert host.is_split_active() and host.split_keys() == ("hypervideo", "textwriter")
+    # Review Focus #4: closing right split tab exits split cleanly without leaving blank pane
+    host.close_tab("textwriter")
+    assert flushed == ["TW"] and disposed == ["TW"]
+    assert not host.is_split_active() and "textwriter" not in host.mounted_keys()
+
+    bar = StudioTopBar()
+    assert bar.height() == 44
+    dock = StudioAppDock()
+    assert dock.collapsed_width == 52
+    toast = ToastOverlay(host)
+    toast.show_toast("Done", "Exported cleanly", level="success")
+    assert toast.active_toast_count() == 1
+
+
+def test_studio_chrome_dock_topbar_split_toast_and_drawer_behaviors(qapp):
+    import subprocess
+    from gui.workspace_registry import WORKSPACE_SPECS, get_workspace_spec
+    from gui.studio_chrome import (
+        ActivityDrawer,
+        StudioAppDock,
+        StudioTopBar,
+        ToastOverlay,
+        WorkspaceTabHost,
+    )
+    from PySide6.QtWidgets import QLabel
+
+    # Registry stays 100% static metadata: importing gui.workspace_registry must not import heavy tabs
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, gui.workspace_registry; "
+            "heavy = [m for m in sys.modules if m.startswith('gui.tab_')]; "
+            "assert not heavy, heavy",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+    expected_keys = {
+        "hypervideo", "mp4auto", "renamer", "textwriter", "mantrajaap",
+        "spreadsheet", "mc6", "vl1", "pdfviewer4", "500i", "loop100",
+    }
+    assert {s.key for s in WORKSPACE_SPECS} == expected_keys
+    assert get_workspace_spec("hypersheets").key == "spreadsheet"
+    assert get_workspace_spec("unknown_key_xyz") is None
+
+    # WorkspaceTabHost: same-key split guard, swap_split, closing left split pane preserves right pane
+    hub = QLabel("Hub")
+    host = WorkspaceTabHost(hub)
+    w_a = host.mount_singleton("renamer", lambda: QLabel("Renamer"))
+    w_b = host.mount_singleton("spreadsheet", lambda: QLabel("Sheets"))
+    assert host.enable_split("renamer", "renamer") is False
+    assert not host.is_split_active()
+    assert host.enable_split("renamer", "spreadsheet") is True
+    assert host.swap_split() is True
+    assert host.split_keys() == ("spreadsheet", "renamer")
+    assert host.close_tab("spreadsheet") is True
+    assert not host.is_split_active()
+    assert host.active_key() == "renamer"
+    assert w_a.parent() is not None and w_b is not None
+
+    # StudioTopBar: sync_open_tabs, signals, telemetry, active jobs, zero animations on ready chip
+    bar = StudioTopBar()
+    selected, closed, split_hits, focus_hits = [], [], [], []
+    bar.tab_selected.connect(selected.append)
+    bar.tab_closed.connect(closed.append)
+    bar.split_toggled.connect(lambda: split_hits.append(True))
+    bar.focus_toggled.connect(lambda: focus_hits.append(True))
+    bar.sync_open_tabs([("renamer", "Renamer"), ("textwriter", "Writer")], active_key="renamer")
+    assert bar.open_tab_keys() == ["renamer", "textwriter"]
+    bar._tab_buttons["textwriter"].click()
+    bar._tab_close_buttons["textwriter"].click()
+    bar.btn_split.click()
+    bar.btn_focus.click()
+    assert selected == ["textwriter"] and closed == ["textwriter"]
+    assert split_hits == [True] and focus_hits == [True]
+    bar.set_telemetry("CPU 18% • RAM 41%")
+    assert "CPU 18%" in bar.lbl_telemetry.text()
+    bar.set_active_jobs(3)
+    assert "3" in bar.btn_jobs_badge.text()
+    for theme_name in ("dark", "light", "liquid_glass", "neumorphism"):
+        bar.update_theme_ui(theme_name)
+
+    # StudioAppDock: expand/collapse and pinned favorites
+    dock = StudioAppDock()
+    assert dock.collapsed_width == 52 and dock.expanded_width == 220
+    assert dock.is_collapsed is True
+    dock.set_collapsed(False, animate=False)
+    assert not dock.is_collapsed and dock.maximumWidth() == 220
+    dock.set_collapsed(True, animate=False)
+    assert dock.is_collapsed and dock.maximumWidth() == 52
+    pinned_events = []
+    dock.pin_toggled.connect(pinned_events.append)
+    dock.toggle_pin("hypervideo")
+    assert "hypervideo" in dock.pinned_keys() and pinned_events == ["hypervideo"]
+
+    # ToastOverlay: action callback + bounded stack + auto-dismiss
+    overlay = ToastOverlay(host, max_toasts=3)
+    actions_fired = []
+    card1 = overlay.show_toast(
+        "Export",
+        "Saved",
+        level="success",
+        action_label="Open",
+        on_action=lambda: actions_fired.append("clicked"),
+        duration_ms=0,
+    )
+    overlay.show_toast("T2", "M2", duration_ms=0)
+    overlay.show_toast("T3", "M3", duration_ms=0)
+    overlay.show_toast("T4", "M4", duration_ms=0)
+    assert overlay.active_toast_count() == 3  # Bounded to max_toasts=3
+    btn_act = card1.findChild(type(bar.btn_split), "ToastActionBtn")
+    if btn_act is not None:
+        btn_act.click()
+        assert actions_fired == ["clicked"]
+
+    # Auto-dismiss expiry
+    overlay.clear_all()
+    overlay.show_toast("Auto", "Expires", duration_ms=40)
+    assert overlay.active_toast_count() == 1
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline and overlay.active_toast_count() > 0:
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert overlay.active_toast_count() == 0
+
+    # ActivityDrawer: queue items, notifications, cloud backup trigger
+    drawer = ActivityDrawer()
+    cloud_clicks = []
+    drawer.cloud_backup_requested.connect(lambda: cloud_clicks.append(True))
+    drawer.set_active_jobs([{"id": "j1", "name": "Encode Clip", "status": "running", "progress": 65}])
+    drawer.add_notification("Backup", "Snapshot ready", level="success")
+    assert drawer.notification_count() == 1
+    drawer.btn_cloud_backup.click()
+    assert cloud_clicks == [True]
+    for theme_name in ("dark", "light", "liquid_glass", "neumorphism"):
+        dock.update_theme_ui(theme_name)
+        overlay.update_theme_ui(theme_name)
+        drawer.update_theme_ui(theme_name)
+
