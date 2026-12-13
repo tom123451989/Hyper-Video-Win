@@ -3,7 +3,9 @@ for Hyper Video Win.
 """
 
 from __future__ import annotations
+import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -53,6 +55,7 @@ class JobScheduler:
         self.on_job_paused: Optional[Callable[[str], None]] = None
         self.on_job_resumed: Optional[Callable[[str], None]] = None
         self.on_log: Optional[Callable[[str, str], None]] = None
+        self.on_chain_completed: Optional[Callable[[str, Dict[str, Any]], None]] = None
 
         self._start_worker_threads()
 
@@ -421,12 +424,258 @@ class JobScheduler:
             if self.on_job_completed:
                 self.on_job_completed(job_id, final_file)
 
+            try:
+                chain_meta = self.execute_post_chain(job, final_file)
+                if chain_meta is not None and self.on_chain_completed:
+                    self.on_chain_completed(job_id, chain_meta)
+            except Exception as chain_exc:
+                self._log(job_id, f"[Auto-Chain] Error: {chain_exc}\n")
+
         except Exception as e:
             self._handle_job_error(job_id, str(e))
         finally:
             device.active_jobs = max(0, device.active_jobs - 1)
             with self._lock:
                 self._active_jobs.pop(job_id, None)
+
+    @staticmethod
+    def _parse_chain_config(raw_cfg: Any) -> Dict[str, Any]:
+        if isinstance(raw_cfg, dict):
+            return dict(raw_cfg)
+        if isinstance(raw_cfg, str) and raw_cfg.strip():
+            try:
+                parsed = json.loads(raw_cfg)
+                return dict(parsed) if isinstance(parsed, dict) else {}
+            except json.JSONDecodeError:
+                return {}
+        return {}
+
+    def execute_post_chain(self, job: Dict[str, Any], final_file: str) -> Optional[Dict[str, Any]]:
+        """Execute configured per-job post-encode auto-chain headlessly without mounting UI."""
+        job_dict = job or {}
+        job_id = str(job_dict.get("id") or "")
+        action = str(job_dict.get("chain_action") or "none").strip().lower()
+        if action in ("", "none"):
+            return None
+
+        cfg = self._parse_chain_config(job_dict.get("chain_config_json"))
+        if not final_file or not os.path.isfile(final_file):
+            msg = f"Output file not found for auto-chain: {final_file}"
+            self._log(job_id, f"[Auto-Chain] {msg}\n")
+            return {
+                "action": action,
+                "source": final_file,
+                "error": msg,
+                "summary": msg,
+            }
+
+        try:
+            if action == "renamer_preset":
+                return self._execute_renamer_chain(job_id, final_file, cfg)
+            if action == "mp4auto_drop":
+                return self._execute_mp4auto_drop_chain(job_id, final_file, cfg)
+            msg = f"Unsupported auto-chain action: {action}"
+            self._log(job_id, f"[Auto-Chain] {msg}\n")
+            return {"action": action, "source": final_file, "error": msg, "summary": msg}
+        except Exception as exc:
+            msg = str(exc)
+            self._log(job_id, f"[Auto-Chain] Failed ({action}): {msg}\n")
+            return {"action": action, "source": final_file, "error": msg, "summary": f"Auto-chain failed: {msg}"}
+
+    def _execute_renamer_chain(
+        self, job_id: str, final_file: str, cfg: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        from core.renamer_engine import RenamerEngine
+
+        preset_name = str(cfg.get("preset_name") or cfg.get("preset") or "").strip()
+        preset: Dict[str, Any] = {}
+        if preset_name:
+            for item in RenamerEngine.load_presets(self.db):
+                if str(item.get("name", "")).strip().lower() == preset_name.lower():
+                    preset = item
+                    break
+
+        def _pick(key: str, default: str = "") -> str:
+            val = cfg.get(key)
+            return str(val if val is not None else preset.get(key, default))
+
+        template = _pick("template")
+        prefix = _pick("prefix")
+        suffix = _pick("suffix")
+        regex_pattern = _pick("regex_pattern")
+        regex_replace = _pick("regex_replace")
+        case_mode = str(cfg.get("case_mode") or preset.get("case_mode") or "Preserve")
+        start_num = int(cfg.get("start_index", cfg.get("start_num", preset.get("start_num", 1))))
+        step_num = int(cfg.get("step_num", preset.get("step_num", 1)))
+        digits = int(cfg.get("digits", preset.get("digits", 4)))
+
+        raw_mode = str(cfg.get("mode") or preset.get("mode") or "").strip()
+        if raw_mode in RenamerEngine.MODES:
+            mode = raw_mode
+        elif template or regex_pattern or case_mode != "Preserve":
+            mode = "Custom Template"
+        else:
+            mode = "Sequential"
+
+        if mode == "Custom Template" and not template:
+            template = "{prefix}{name}{suffix}"
+
+        media_tokens = ("{duration_s}", "{resolution}", "{fps}")
+        meta_map = (
+            {final_file: RenamerEngine.probe_media_tokens(final_file)}
+            if any(tok in template for tok in media_tokens)
+            else None
+        )
+
+        rows = RenamerEngine.build_preview(
+            files=[final_file],
+            mode=mode,
+            prefix=prefix,
+            suffix=suffix,
+            start_num=start_num,
+            step_num=step_num,
+            digits=digits,
+            template=template or "{prefix}{number}",
+            regex_pattern=regex_pattern,
+            regex_replace=regex_replace,
+            case_mode=case_mode,
+            media_meta_by_path=meta_map,
+        )
+        if not rows:
+            raise RuntimeError("Renamer produced no preview rows.")
+
+        row = rows[0]
+        if row.status == "CONFLICT":
+            raise FileExistsError(f"Target filename conflicts with existing file: {row.new_name}")
+        if row.status == "UNCHANGED":
+            return {
+                "action": "renamer_preset",
+                "source": final_file,
+                "renamed_to": final_file,
+                "summary": f"Output name already matches ({row.new_name})",
+            }
+
+        completed = RenamerEngine.execute_rename([(row.old_path, row.new_path)])
+        new_path = completed[0][1] if completed else row.new_path
+
+        history = RenamerEngine.load_history(self.db)
+        history.append(
+            {
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "pairs": completed,
+            }
+        )
+        RenamerEngine.save_history(history, self.db)
+
+        if job_id and self.db.get_job(job_id) is not None:
+            self.db.update_job(job_id, final_file=new_path)
+
+        summary = f"Renamed output to {os.path.basename(new_path)}"
+        self._log(job_id, f"[Auto-Chain] {summary}\n")
+        return {
+            "action": "renamer_preset",
+            "source": final_file,
+            "renamed_to": new_path,
+            "summary": summary,
+        }
+
+    def _execute_mp4auto_drop_chain(
+        self, job_id: str, final_file: str, cfg: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        target_folder = str(
+            cfg.get("target_folder")
+            or self.db.get_setting("mp4auto_source_folder", "")
+            or self.db.get_setting("mp4auto_folder", "")
+            or ""
+        ).strip()
+        if not target_folder:
+            msg = "MP4Auto target folder is not configured."
+            self._log(job_id, f"[Auto-Chain] {msg}\n")
+            return {
+                "action": "mp4auto_drop",
+                "source": final_file,
+                "copied_to": "",
+                "cycles_merged": 0,
+                "error": msg,
+                "summary": msg,
+            }
+        if not os.path.isdir(target_folder):
+            msg = f"MP4Auto target folder does not exist: {target_folder}"
+            self._log(job_id, f"[Auto-Chain] {msg}\n")
+            return {
+                "action": "mp4auto_drop",
+                "source": final_file,
+                "copied_to": "",
+                "cycles_merged": 0,
+                "error": msg,
+                "summary": msg,
+            }
+
+        base_name = os.path.basename(final_file)
+        dest_path = os.path.join(target_folder, base_name)
+        if os.path.abspath(dest_path) != os.path.abspath(final_file):
+            if os.path.exists(dest_path):
+                stem, ext = os.path.splitext(base_name)
+                counter = 1
+                while os.path.exists(dest_path):
+                    dest_path = os.path.join(target_folder, f"{stem}_{counter}{ext}")
+                    counter += 1
+            shutil.copy2(final_file, dest_path)
+
+        cycles_merged = 0
+        if bool(cfg.get("trigger_cycle", False)):
+            from core.mp4auto_engine import MP4AutoEngine
+
+            dest_stem = os.path.splitext(os.path.basename(dest_path))[0]
+            prefix = str(cfg.get("prefix") or self.db.get_setting("mp4auto_prefix", "") or "").strip()
+            if not prefix:
+                prefix = re.sub(r"[\d_]+$", "", dest_stem) or dest_stem
+
+            target_duration = cfg.get("target_duration") or self.db.get_setting("mp4auto_target", "") or "60"
+            audio_boost = float(cfg.get("audio_boost") or self.db.get_setting("mp4auto_audio_boost", "") or 1.0)
+            encoder_choice = str(cfg.get("encoder") or self.db.get_setting("mp4auto_encoder", "") or "Auto")
+            crf = int(cfg.get("crf") or self.db.get_setting("mp4auto_crf", "") or 23)
+            preset = str(cfg.get("preset") or self.db.get_setting("mp4auto_preset", "") or "fast")
+
+            mp4_engine = MP4AutoEngine(hardware_mgr=self.hardware_mgr, video_engine=self.video_engine)
+            try:
+                results = mp4_engine.run_cumulative_processing(
+                    folder=target_folder,
+                    prefix=prefix,
+                    target_duration=target_duration,
+                    cycles=1,
+                    audio_boost=audio_boost,
+                    encoder_choice=encoder_choice,
+                    crf=crf,
+                    preset=preset,
+                    on_log=lambda line: self._log(job_id, line),
+                )
+                cycles_merged = len(results)
+            except Exception as cycle_exc:
+                err_msg = str(cycle_exc)
+                self._log(job_id, f"[Auto-Chain] MP4Auto cycle skipped: {err_msg}\n")
+                return {
+                    "action": "mp4auto_drop",
+                    "source": final_file,
+                    "copied_to": dest_path,
+                    "cycles_merged": 0,
+                    "error": err_msg,
+                    "summary": f"Copied {os.path.basename(dest_path)}; MP4Auto cycle skipped: {err_msg}",
+                }
+
+        summary = (
+            f"Copied {os.path.basename(dest_path)} & merged {cycles_merged} MP4Auto cycle(s)"
+            if cycles_merged > 0
+            else f"Copied {os.path.basename(dest_path)} to {os.path.basename(target_folder) or target_folder}"
+        )
+        self._log(job_id, f"[Auto-Chain] {summary}\n")
+        return {
+            "action": "mp4auto_drop",
+            "source": final_file,
+            "copied_to": dest_path,
+            "cycles_merged": cycles_merged,
+            "summary": summary,
+        }
 
     def _handle_job_error(self, job_id: str, error_msg: str) -> None:
         self.db.update_job(

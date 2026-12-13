@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -73,6 +73,7 @@ class SchedulerBridge(QObject):
     job_completed = Signal(str, str)
     job_failed = Signal(str, str)
     job_log = Signal(str, str)
+    chain_completed = Signal(str, object)
 
 
 class CommandPaletteDialog(QDialog):
@@ -1017,7 +1018,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-        # Saved HyperVideo encoding presets
+        # Saved HyperVideo encoding presets & Renamer Auto-Chain presets
         try:
             for preset in self.db.list_video_presets()[:8]:
                 p_name = preset.get("name", "Preset")
@@ -1031,6 +1032,38 @@ class MainWindow(QMainWindow):
                 )
         except Exception:
             pass
+
+        try:
+            from core.renamer_engine import RenamerEngine
+
+            for r_preset in RenamerEngine.load_presets(self.db)[:8]:
+                r_name = str(r_preset.get("name", "")).strip()
+                if not r_name:
+                    continue
+                actions.append(
+                    (
+                        f"Auto-Chain Renamer Preset: {r_name}",
+                        f"hypervideo chain renamer preset auto-rename {r_name}",
+                        lambda rn=r_name: self._configure_chain_from_palette("renamer_preset", rn),
+                    )
+                )
+        except Exception:
+            pass
+
+        actions.extend(
+            [
+                (
+                    "HyperVideo Auto-Chain: Auto-Rename Output (Renamer)",
+                    "hypervideo chain renamer auto-rename output",
+                    lambda: self._configure_chain_from_palette("renamer_preset"),
+                ),
+                (
+                    "HyperVideo Auto-Chain: Send to MP4Auto Folder",
+                    "hypervideo chain mp4auto folder drop merge",
+                    lambda: self._configure_chain_from_palette("mp4auto_drop"),
+                ),
+            ]
+        )
 
         # Split View pairs & Studio actions
         actions.extend(
@@ -1082,6 +1115,19 @@ class MainWindow(QMainWindow):
         if self._hv_tab_queue is not None and preset_id:
             self._hv_tab_queue.apply_preset_by_id(preset_id)
 
+    def _configure_chain_from_palette(self, action: str, preset_name: str = "") -> None:
+        self._navigate_to(0)
+        if self._hv_tab_queue is None:
+            return
+        self._hv_tab_queue.reload_chain_presets()
+        idx = self._hv_tab_queue.combo_chain_action.findData(action)
+        if idx >= 0:
+            self._hv_tab_queue.combo_chain_action.setCurrentIndex(idx)
+        if action == "renamer_preset" and preset_name:
+            p_idx = self._hv_tab_queue.combo_chain_preset.findData(preset_name)
+            if p_idx >= 0:
+                self._hv_tab_queue.combo_chain_preset.setCurrentIndex(p_idx)
+
     def open_command_palette(self) -> None:
         dlg = self.build_command_palette()
         dlg.exec()
@@ -1126,12 +1172,14 @@ class MainWindow(QMainWindow):
         self.bridge.job_completed.connect(self._handle_job_done)
         self.bridge.job_failed.connect(self._handle_job_fail)
         self.bridge.job_log.connect(self._handle_job_log)
+        self.bridge.chain_completed.connect(self._handle_chain_completed)
 
         self.scheduler.on_job_started = self.bridge.job_started.emit
         self.scheduler.on_job_progress = self.bridge.job_progress.emit
         self.scheduler.on_job_completed = self.bridge.job_completed.emit
         self.scheduler.on_job_failed = self.bridge.job_failed.emit
         self.scheduler.on_log = self.bridge.job_log.emit
+        self.scheduler.on_chain_completed = self.bridge.chain_completed.emit
 
     def _update_active_jobs_ui(self, worker_count: Optional[int] = None) -> None:
         try:
@@ -1172,25 +1220,27 @@ class MainWindow(QMainWindow):
             self._hv_tab_active.update_progress(prog)
             self._hv_tab_queue.refresh_queue()
 
+    @staticmethod
+    def _open_containing_folder(path: str) -> None:
+        if not path:
+            return
+        from core.process_utils import open_path
+
+        folder = path if os.path.isdir(path) else os.path.dirname(path)
+        if folder and os.path.isdir(folder):
+            open_path(folder)
+
     def _handle_job_done(self, job_id: str, out_file: str) -> None:
         self._update_active_jobs_ui()
         base_name = os.path.basename(out_file) if out_file else job_id
         self.activity_drawer.add_notification("Video Completed", f"Saved {base_name}", level="success")
-
-        def _open_out_folder() -> None:
-            if out_file:
-                from core.process_utils import open_path
-
-                folder = os.path.dirname(out_file)
-                if os.path.isdir(folder):
-                    open_path(folder)
 
         self.toast_overlay.show_toast(
             "Video Processing Completed",
             f"Verified output: {base_name}",
             level="success",
             action_label="Open Folder" if out_file else "",
-            on_action=_open_out_folder if out_file else None,
+            on_action=(lambda p=out_file: self._open_containing_folder(p)) if out_file else None,
         )
         self.welcome_screen.refresh_recent_strip(self.db)
 
@@ -1211,7 +1261,59 @@ class MainWindow(QMainWindow):
             if post_action == "notify":
                 QApplication.beep()
             elif post_action == "open_folder" and out_file:
-                _open_out_folder()
+                self._open_containing_folder(out_file)
+
+    def _handle_chain_completed(self, job_id: str, metadata: Any) -> None:
+        if self._closing or not isinstance(metadata, dict):
+            return
+        action = str(metadata.get("action") or "")
+        err = str(metadata.get("error") or "").strip()
+        summary = str(metadata.get("summary") or err or "Auto-chain finished.").strip()
+        target_path = str(metadata.get("renamed_to") or metadata.get("copied_to") or "").strip()
+
+        if err:
+            level = "warning"
+            title = "Auto-Chain Warning"
+        elif action == "renamer_preset":
+            level = "success"
+            title = "Auto-Chain: Renamed Output"
+        elif action == "mp4auto_drop":
+            level = "success"
+            title = "Auto-Chain: Sent to MP4Auto"
+        else:
+            level = "info"
+            title = "Auto-Chain Completed"
+
+        self.activity_drawer.add_notification(title, summary, level=level)
+        self.toast_overlay.show_toast(
+            title,
+            summary,
+            level=level,
+            action_label="Open Folder" if target_path else "",
+            on_action=(lambda p=target_path: self._open_containing_folder(p)) if target_path else None,
+        )
+
+        if self._hypervideo_mounted:
+            if self._hv_tab_queue is not None:
+                self._hv_tab_queue.refresh_queue()
+            if self._hv_tab_history is not None:
+                self._hv_tab_history.refresh_history()
+
+        mounted = self.tab_host.mounted_keys()
+        if action == "renamer_preset" and "renamer" in mounted:
+            rn = self.tab_host.get_mounted("renamer")
+            if rn is not None:
+                if target_path and getattr(rn, "folder", "") == os.path.dirname(target_path) and hasattr(rn, "reload_folder"):
+                    rn.reload_folder()
+                elif hasattr(rn, "reload_from_db"):
+                    rn.reload_from_db()
+        elif action == "mp4auto_drop" and "mp4auto" in mounted:
+            mp4 = self.tab_host.get_mounted("mp4auto")
+            if mp4 is not None:
+                if hasattr(mp4, "reload_from_db"):
+                    mp4.reload_from_db()
+                if target_path and hasattr(mp4, "_append_log"):
+                    mp4._append_log(f"[Auto-Chain] Received {os.path.basename(target_path)}")
 
     def _handle_job_fail(self, job_id: str, error_msg: str) -> None:
         self._update_active_jobs_ui()

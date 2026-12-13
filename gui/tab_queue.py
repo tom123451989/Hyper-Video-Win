@@ -3,7 +3,7 @@
 from __future__ import annotations
 import os
 import math
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QFileDialog, QSpinBox, QDoubleSpinBox, QCheckBox,
@@ -17,12 +17,19 @@ from core.database import JobDatabase
 from core.hardware import HardwareManager
 from core.forecaster import DiskForecaster
 from core.process_utils import open_path
+from core.renamer_engine import RenamerEngine
 from gui.components import FluentCard, StatusBadge, format_number_human, get_current_theme
 
 POST_QUEUE_ACTIONS = [
     ("Do Nothing", "none"),
     ("Play Notification Chime", "notify"),
     ("Open Output Folder", "open_folder"),
+]
+
+CHAIN_ACTIONS = [
+    ("None", "none"),
+    ("Auto-Rename Output (Renamer)", "renamer_preset"),
+    ("Send to MP4Auto Folder", "mp4auto_drop"),
 ]
 
 
@@ -303,7 +310,38 @@ class TabQueue(QWidget):
         """)
         card.add_widget(self.lbl_forecast)
 
-        # 5. Completion Action & Action Buttons
+        # 5. Per-Job After Encode Chain (Headless Auto-Chain)
+        chain_row = QHBoxLayout()
+        chain_row.setSpacing(8)
+        lbl_chain = QLabel("After Encode Chain:")
+        lbl_chain.setStyleSheet("font-weight: 600; min-width: 95px;")
+        self.combo_chain_action = QComboBox()
+        for label, key in CHAIN_ACTIONS:
+            self.combo_chain_action.addItem(label, key)
+        self.combo_chain_action.currentIndexChanged.connect(self._on_chain_action_changed)
+
+        self.combo_chain_preset = QComboBox()
+        self.combo_chain_preset.setToolTip("Select a saved HyperBatch Renamer preset (or Custom Template)")
+
+        self.edit_chain_param = QLineEdit()
+        self.btn_chain_browse = QPushButton("📂")
+        self.btn_chain_browse.setToolTip("Browse MP4Auto target folder")
+        self.btn_chain_browse.setFixedWidth(34)
+        self.btn_chain_browse.clicked.connect(self._browse_chain_folder)
+
+        self.chk_chain_trigger = QCheckBox("Auto-Merge Cycle")
+        self.chk_chain_trigger.setToolTip("Run one headless MP4Auto cumulative merge cycle after copying output")
+
+        chain_row.addWidget(lbl_chain)
+        chain_row.addWidget(self.combo_chain_action)
+        chain_row.addWidget(self.combo_chain_preset)
+        chain_row.addWidget(self.edit_chain_param, 1)
+        chain_row.addWidget(self.btn_chain_browse)
+        chain_row.addWidget(self.chk_chain_trigger)
+        card.add_layout(chain_row)
+        self._on_chain_action_changed()
+
+        # 6. Completion Action & Action Buttons
         btn_row = QHBoxLayout()
         lbl_post = QLabel("When Queue Finishes:")
         lbl_post.setStyleSheet("font-weight: 600;")
@@ -425,8 +463,74 @@ class TabQueue(QWidget):
                 self.combo_presets.setCurrentIndex(idx)
         self.combo_presets.blockSignals(False)
 
+    def reload_chain_presets(self) -> None:
+        presets = RenamerEngine.load_presets(self.db)
+        cur_name = self.combo_chain_preset.currentData() if hasattr(self, "combo_chain_preset") else ""
+        self.combo_chain_preset.blockSignals(True)
+        self.combo_chain_preset.clear()
+        self.combo_chain_preset.addItem("-- Custom Template --", "")
+        for p in presets:
+            pname = str(p.get("name", "")).strip()
+            if pname:
+                self.combo_chain_preset.addItem(pname, pname)
+        if cur_name:
+            idx = self.combo_chain_preset.findData(cur_name)
+            if idx >= 0:
+                self.combo_chain_preset.setCurrentIndex(idx)
+        self.combo_chain_preset.blockSignals(False)
+
+    def _on_chain_action_changed(self) -> None:
+        action = str(self.combo_chain_action.currentData() or "none")
+        is_renamer = action == "renamer_preset"
+        is_mp4auto = action == "mp4auto_drop"
+        self.combo_chain_preset.setVisible(is_renamer)
+        self.edit_chain_param.setVisible(is_renamer or is_mp4auto)
+        self.btn_chain_browse.setVisible(is_mp4auto)
+        self.chk_chain_trigger.setVisible(is_mp4auto)
+        if is_renamer:
+            self.edit_chain_param.setPlaceholderText("Optional template override (e.g. {prefix}{name})")
+        elif is_mp4auto:
+            self.edit_chain_param.setPlaceholderText("Target MP4Auto folder (defaults to MP4Auto setting)...")
+            if not self.edit_chain_param.text().strip():
+                fallback_dir = (
+                    self.db.get_setting("mp4auto_source_folder", "")
+                    or self.db.get_setting("mp4auto_folder", "")
+                ).strip()
+                if fallback_dir:
+                    self.edit_chain_param.setText(fallback_dir)
+
+    def _browse_chain_folder(self) -> None:
+        start_dir = self.edit_chain_param.text().strip()
+        if not start_dir or not os.path.isdir(start_dir):
+            start_dir = self.output_edit.text().strip()
+        chosen = QFileDialog.getExistingDirectory(self, "Select MP4Auto Target Folder", start_dir)
+        if chosen:
+            self.edit_chain_param.setText(chosen)
+
+    def get_chain_config(self) -> Tuple[str, Dict[str, Any]]:
+        action = str(self.combo_chain_action.currentData() or "none")
+        if action == "renamer_preset":
+            cfg: Dict[str, Any] = {}
+            preset_name = str(self.combo_chain_preset.currentData() or "").strip()
+            param_text = self.edit_chain_param.text().strip()
+            if preset_name:
+                cfg["preset_name"] = preset_name
+            if param_text:
+                cfg["template"] = param_text
+            return action, cfg
+        if action == "mp4auto_drop":
+            cfg = {}
+            target_dir = self.edit_chain_param.text().strip()
+            if target_dir:
+                cfg["target_folder"] = target_dir
+            if self.chk_chain_trigger.isChecked():
+                cfg["trigger_cycle"] = True
+            return action, cfg
+        return "none", {}
+
     def reload_from_db(self) -> None:
         self.reload_presets()
+        self.reload_chain_presets()
         post_act = (self.db.get_setting("post_queue_action", "none") or "none").lower()
         self.combo_post_action.blockSignals(True)
         idx = self.combo_post_action.findData(post_act)
@@ -639,6 +743,7 @@ class TabQueue(QWidget):
 
             base_name = os.path.splitext(os.path.basename(path))[0]
             final_file = os.path.join(out_dir, f"{base_name}_final_{repeats}x.mp4")
+            chain_action, chain_cfg = self.get_chain_config()
 
             params = {
                 "name": base_name,
@@ -656,6 +761,8 @@ class TabQueue(QWidget):
                 "preset": self.combo_preset.currentText(),
                 "crf": self.spin_crf.value(),
                 "assigned_gpu": self.combo_device.currentText(),
+                "chain_action": chain_action,
+                "chain_config_json": chain_cfg,
                 "status": "queued"
             }
             created_ids.append(self.db.create_job(params))

@@ -1054,3 +1054,283 @@ def test_task6_hypersheets_virtualized_model_shared_freeze_and_batch_perf(qapp, 
         ws.deleteLater()
         db.close()
 
+
+def test_task7_headless_post_chain_renamer_preset(tmp_path):
+    """Task 7: JobScheduler.execute_post_chain runs RenamerEngine headlessly without UI."""
+    import subprocess
+    from core.database import JobDatabase
+    from core.hardware import HardwareManager
+    from core.renamer_engine import RenamerEngine
+    from core.scheduler import JobScheduler
+
+    db_path = str(tmp_path / "task7_renamer.db")
+    db = JobDatabase(db_path)
+    hw = HardwareManager(db=db, defer_probe=True)
+    sched = JobScheduler(db, hw, max_concurrent_jobs=1)
+
+    try:
+        RenamerEngine.save_presets(
+            [
+                {
+                    "name": "CleanClip",
+                    "mode": "Custom Template",
+                    "prefix": "FINAL_",
+                    "suffix": "_4K",
+                    "template": "{prefix}{name}{suffix}",
+                    "regex_pattern": r"_raw$",
+                    "regex_replace": "",
+                    "case_mode": "Preserve",
+                }
+            ],
+            db=db,
+        )
+
+        # "none" returns None
+        src_none = tmp_path / "unchanged.mp4"
+        src_none.write_bytes(b"video")
+        assert sched.execute_post_chain({"id": "j0", "chain_action": "none"}, str(src_none)) is None
+
+        # Saved preset rename
+        src_file = tmp_path / "demo_raw.mp4"
+        src_file.write_bytes(b"video_payload")
+        jid = db.create_job(
+            {
+                "name": "Demo",
+                "input_file": str(src_file),
+                "output_dir": str(tmp_path),
+                "final_file": str(src_file),
+                "chain_action": "renamer_preset",
+                "chain_config_json": {"preset_name": "CleanClip"},
+            }
+        )
+        job = db.get_job(jid)
+        res = sched.execute_post_chain(job, str(src_file))
+        assert res is not None
+        assert res["action"] == "renamer_preset"
+        assert res["source"] == str(src_file)
+        assert os.path.basename(res["renamed_to"]) == "FINAL_demo_4K.mp4"
+        assert os.path.isfile(res["renamed_to"])
+        assert not src_file.exists()
+        assert db.get_job(jid)["final_file"] == res["renamed_to"]
+        assert "FINAL_demo_4K.mp4" in res["summary"]
+
+        # Error-safe on missing output file
+        err_res = sched.execute_post_chain(
+            {"id": "j_missing", "chain_action": "renamer_preset", "chain_config_json": {"preset_name": "CleanClip"}},
+            str(tmp_path / "nonexistent_output.mp4"),
+        )
+        assert err_res is not None and err_res.get("error")
+
+        # Subprocess isolation check: execute_post_chain never imports gui.*
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, tempfile, pathlib; "
+                "from core.database import JobDatabase; "
+                "from core.hardware import HardwareManager; "
+                "from core.scheduler import JobScheduler; "
+                "d = pathlib.Path(tempfile.mkdtemp()); "
+                "f = d / 'clip.mp4'; f.write_bytes(b'x'); "
+                "db = JobDatabase(str(d / 'c.db')); "
+                "hw = HardwareManager(db=db, defer_probe=True); "
+                "s = JobScheduler(db, hw, max_concurrent_jobs=1); "
+                "r = s.execute_post_chain({'id':'j1','chain_action':'renamer_preset','chain_config_json':{'template':'OK_{name}'}}, str(f)); "
+                "s.shutdown(); db.close(); "
+                "assert r and r['renamed_to'].endswith('OK_clip.mp4'); "
+                "gui_mods = [m for m in sys.modules if m.startswith('gui.')]; "
+                "assert not gui_mods, gui_mods",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert probe.returncode == 0, probe.stderr
+    finally:
+        sched.shutdown()
+        db.close()
+
+
+def test_task7_headless_post_chain_mp4auto_drop(tmp_path, monkeypatch):
+    """Task 7: JobScheduler.execute_post_chain copies to MP4Auto folder, supports trigger_cycle, and handles missing folder safely."""
+    from core.database import JobDatabase
+    from core.hardware import HardwareManager
+    from core.mp4auto_engine import MP4AutoEngine, MP4CycleResult
+    from core.scheduler import JobScheduler
+
+    db = JobDatabase(str(tmp_path / "task7_mp4auto.db"))
+    hw = HardwareManager(db=db, defer_probe=True)
+    sched = JobScheduler(db, hw, max_concurrent_jobs=1)
+
+    try:
+        drop_dir = tmp_path / "mp4auto_drop"
+        drop_dir.mkdir()
+        db.set_setting("mp4auto_source_folder", str(drop_dir))
+
+        src_file = tmp_path / "SSH1.mp4"
+        src_file.write_bytes(b"mp4bytes")
+
+        # 1. Uses mp4auto_source_folder fallback when target_folder omitted
+        res = sched.execute_post_chain(
+            {"id": "j_drop", "chain_action": "mp4auto_drop", "chain_config_json": "{}"},
+            str(src_file),
+        )
+        assert res is not None
+        assert res["action"] == "mp4auto_drop"
+        assert res["source"] == str(src_file)
+        assert os.path.isfile(res["copied_to"])
+        assert os.path.dirname(res["copied_to"]) == str(drop_dir)
+        assert res["cycles_merged"] == 0
+        assert src_file.exists()
+
+        # 2. trigger_cycle=True runs single headless MP4AutoEngine cycle
+        cycle_calls = []
+
+        def _fake_run(self, folder, prefix, target_duration, cycles, **kwargs):
+            cycle_calls.append((str(folder), prefix, cycles))
+            out_p = os.path.join(str(folder), f"{prefix}99.mp4")
+            return [
+                MP4CycleResult(
+                    cycle=1,
+                    files_merged=2,
+                    output_filename=f"{prefix}99.mp4",
+                    output_path=out_p,
+                    actual_duration=10.0,
+                    speed_multiplier=2.0,
+                )
+            ]
+
+        monkeypatch.setattr(MP4AutoEngine, "run_cumulative_processing", _fake_run)
+        src_file2 = tmp_path / "SSH2.mp4"
+        src_file2.write_bytes(b"mp4bytes2")
+        res_cycle = sched.execute_post_chain(
+            {
+                "id": "j_cycle",
+                "chain_action": "mp4auto_drop",
+                "chain_config_json": json.dumps(
+                    {"target_folder": str(drop_dir), "prefix": "SSH", "trigger_cycle": True}
+                ),
+            },
+            str(src_file2),
+        )
+        assert res_cycle is not None
+        assert res_cycle["cycles_merged"] == 1
+        assert cycle_calls == [(str(drop_dir), "SSH", 1)]
+
+        # 3. Missing / nonexistent folder returns error safely without raising
+        missing_dir = tmp_path / "does_not_exist"
+        res_err = sched.execute_post_chain(
+            {
+                "id": "j_missing_dir",
+                "chain_action": "mp4auto_drop",
+                "chain_config_json": json.dumps({"target_folder": str(missing_dir)}),
+            },
+            str(src_file),
+        )
+        assert res_err is not None
+        assert res_err["action"] == "mp4auto_drop"
+        assert res_err.get("error")
+        assert res_err.get("copied_to", "") == ""
+    finally:
+        sched.shutdown()
+        db.close()
+
+
+def test_task7_tab_queue_chain_persistence_and_mainwindow_toast_drawer(qapp, tmp_path):
+    """Task 7: TabQueue persists per-job chain config; MainWindow emits Toast + Drawer notifications without mounting unused tools."""
+    import threading
+    from core.renamer_engine import RenamerEngine
+    from gui.components import CollapsibleNavRail
+    from gui.main_window import MainWindow
+
+    db_path = str(tmp_path / "task7_gui.db")
+    win = MainWindow(db_path=db_path)
+
+    try:
+        RenamerEngine.save_presets(
+            [{"name": "StudioRename", "mode": "Custom Template", "template": "OUT_{name}"}],
+            db=win.db,
+        )
+        # Lazy mount HyperVideo Queue
+        win._navigate_to(0)
+        assert win._hv_container.findChildren(CollapsibleNavRail) == []
+        assert len(win._hv_sub_buttons) == 5
+
+        tq = win.tab_queue
+        tq.reload_from_db()
+
+        sample_vid = tmp_path / "clip.mp4"
+        sample_vid.write_bytes(b"fake")
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        tq.set_selected_input_files([str(sample_vid)])
+        tq.output_edit.setText(str(out_dir))
+
+        # 1. Persist renamer_preset chain onto queued job
+        idx_ren = tq.combo_chain_action.findData("renamer_preset")
+        assert idx_ren >= 0
+        tq.combo_chain_action.setCurrentIndex(idx_ren)
+        idx_pre = tq.combo_chain_preset.findData("StudioRename")
+        assert idx_pre >= 0
+        tq.combo_chain_preset.setCurrentIndex(idx_pre)
+        tq._create_job_clicked(start_now=False)
+
+        jobs = win.db.get_all_jobs()
+        assert len(jobs) == 1
+        assert jobs[0]["chain_action"] == "renamer_preset"
+        cfg1 = json.loads(jobs[0]["chain_config_json"])
+        assert cfg1.get("preset_name") == "StudioRename"
+
+        # 2. Persist mp4auto_drop chain onto queued job
+        drop_dir = tmp_path / "drop_target"
+        drop_dir.mkdir()
+        idx_mp4 = tq.combo_chain_action.findData("mp4auto_drop")
+        assert idx_mp4 >= 0
+        tq.combo_chain_action.setCurrentIndex(idx_mp4)
+        tq.edit_chain_param.setText(str(drop_dir))
+        tq.chk_chain_trigger.setChecked(True)
+        tq._create_job_clicked(start_now=False)
+
+        jobs2 = win.db.get_all_jobs()
+        assert len(jobs2) == 2
+        newest = jobs2[0]
+        assert newest["chain_action"] == "mp4auto_drop"
+        cfg2 = json.loads(newest["chain_config_json"])
+        assert cfg2.get("target_folder") == str(drop_dir)
+        assert cfg2.get("trigger_cycle") is True
+
+        # 3. SchedulerBridge.chain_completed -> ToastOverlay + ActivityDrawer without mounting Renamer/MP4Auto
+        assert "renamer" not in win.tab_host.mounted_keys()
+        assert "mp4auto" not in win.tab_host.mounted_keys()
+
+        def _bg_emit():
+            win.scheduler.on_chain_completed(
+                newest["id"],
+                {
+                    "action": "mp4auto_drop",
+                    "source": str(sample_vid),
+                    "copied_to": str(drop_dir / "clip.mp4"),
+                    "cycles_merged": 0,
+                    "summary": "Copied clip.mp4 to drop_target",
+                },
+            )
+
+        t = threading.Thread(target=_bg_emit)
+        t.start()
+        t.join(timeout=2.0)
+        qapp.processEvents()
+
+        assert win.toast_overlay.active_toast_count() >= 1
+        assert win.activity_drawer.notification_count() >= 1
+        assert "renamer" not in win.tab_host.mounted_keys()
+        assert "mp4auto" not in win.tab_host.mounted_keys()
+
+        # 4. Command Palette includes chain / renamer preset actions
+        dlg = win.build_command_palette()
+        labels = [dlg.list_actions.item(i).text() for i in range(dlg.list_actions.count())]
+        assert any("StudioRename" in lbl for lbl in labels)
+        assert any("Auto-Chain" in lbl or "MP4Auto Folder" in lbl for lbl in labels)
+        dlg.close()
+    finally:
+        win.close()
+
