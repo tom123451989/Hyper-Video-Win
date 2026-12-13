@@ -268,9 +268,10 @@ class UniversalDropZone(QFrame):
         self.lbl_title.setStyleSheet("font-size: 13px; font-weight: 700; background: transparent; border: none;")
         text_col.addWidget(self.lbl_title)
 
-        self.lbl_hint = QLabel(
+        self._default_hint = (
             "Automatically detects .mp4/.mkv/.mp3/.pdf/.png/.md/.xlsx/.csv or folders and opens the matching studio workspace."
         )
+        self.lbl_hint = QLabel(self._default_hint)
         self.lbl_hint.setObjectName("CardSub")
         self.lbl_hint.setWordWrap(True)
         self.lbl_hint.setStyleSheet("background: transparent; border: none;")
@@ -339,6 +340,7 @@ class UniversalDropZone(QFrame):
             ext = os.path.splitext(path)[1] or "item"
             self.lbl_hint.setText(f"No workspace registered for '{ext}'. Try a video, audio, PDF, image, Markdown, or sheet file.")
             return False
+        self.lbl_hint.setText(self._default_hint)
         if len(matches) == 1:
             self._clear_choices()
             self.file_routed.emit(matches[0].key, path)
@@ -825,6 +827,7 @@ class WelcomeScreen(QWidget):
             icon_name = spec.icon_name if spec else app_key
             btn = QPushButton(label, self.recent_strip)
             btn.setObjectName("CategoryPill")
+            btn.setProperty("app_key", app_key)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setIcon(get_svg_icon(icon_name, tokens.accent, 14))
             btn.setIconSize(QSize(14, 14))
@@ -858,8 +861,10 @@ class WelcomeScreen(QWidget):
 
         for btn in self._recent_buttons:
             # Re-tint existing icon cleanly using current theme accent
-            txt = btn.text()
-            app_key = "spreadsheet" if txt.startswith("Sheet:") else ("hypervideo" if txt.startswith(("Preset:", "Job:")) else "welcome")
+            app_key = str(btn.property("app_key") or "").strip()
+            if not app_key:
+                txt = btn.text()
+                app_key = "spreadsheet" if txt.startswith("Sheet:") else ("hypervideo" if txt.startswith(("Preset:", "Job:")) else "welcome")
             spec = get_workspace_spec(app_key)
             btn.setIcon(get_svg_icon(spec.icon_name if spec else app_key, tokens.accent, 14))
 

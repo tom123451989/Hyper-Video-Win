@@ -210,6 +210,7 @@ class Vl1GridWorkspace(QWidget):
         if not path:
             return
         if os.path.isfile(path):
+            self._dirty_grid = False
             self.engine.record_source("local", path)
             self._refresh_recent()
             self.flush_to_db()
@@ -217,6 +218,7 @@ class Vl1GridWorkspace(QWidget):
             return
         info = classify_video_url(path.strip())
         if info:
+            self._dirty_grid = False
             self.edit_url.setText(path.strip())
             self.engine.record_source("url", path.strip())
             self._refresh_recent()
@@ -382,6 +384,7 @@ class Vl1GridWorkspace(QWidget):
                 self.viewport.clear_blank(f"File not found on disk: {src_path}")
                 return
 
+            probe_db = getattr(self.media_server, "db", None) or self.db
             if needs_webengine_transcode(src_path, "video") and not allow_transcode:
                 # Check if cached WebM already exists from earlier session
                 from core.local_media_server import get_cached_transcode_path, probe_video_already_open_codec
@@ -390,7 +393,7 @@ class Vl1GridWorkspace(QWidget):
                 if os.path.isfile(cached) and os.path.getsize(cached) > 1024:
                     self._render_local_media(cached, src_path)
                     return
-                if probe_video_already_open_codec(src_path):
+                if probe_video_already_open_codec(src_path, db=probe_db):
                     self._render_local_media(src_path, src_path)
                     return
                 # Do not block/spin background FFmpeg automatically on tab restore
@@ -409,6 +412,7 @@ class Vl1GridWorkspace(QWidget):
                 ensure_webengine_playable_file,
                 src_path,
                 "video",
+                db=probe_db,
                 on_result=lambda res, orig=src_path: self._on_transcode_done(res, orig),
                 on_error=lambda err, orig=src_path: self._on_transcode_failed(err, orig),
             )

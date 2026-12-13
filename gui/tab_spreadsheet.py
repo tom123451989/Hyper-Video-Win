@@ -78,6 +78,7 @@ from core.spreadsheet_engine import (
     DEFAULT_ROWS,
     MAX_UNDO_STEPS,
     SETTING_KEY_ACTIVE_WORKBOOK,
+    _try_float,
     active_sheet,
     add_sheet,
     clean_hex_color,
@@ -321,11 +322,11 @@ class HyperSheetTableModel(QAbstractTableModel):
             self._cells[ref] = nc
         else:
             self._cells.pop(ref, None)
-        if not new_raw.startswith("="):
-            if new_raw == "":
-                self._evaluated.pop(ref, None)
-            else:
-                self._evaluated[ref] = {"display": new_raw, "numeric": None, "error": ""}
+        self._evaluated.pop(ref, None)
+        if new_raw and not new_raw.startswith("="):
+            num_fmt = (nc or {}).get("numFmt", "auto")
+            num = _try_float(new_raw) if num_fmt != "text" else None
+            self._evaluated[ref] = {"display": new_raw, "numeric": num, "error": ""}
         self._cond_cache.pop((r, c), None)
         self.dataChanged.emit(index, index)
         return True
@@ -2915,6 +2916,7 @@ class SpreadsheetWorkspace(QWidget):
         """Load a specific saved workbook from DB by ID (Command Palette / Recent Hub / selector)."""
         if not wb_id or wb_id == self.workbook.get("id"):
             return
+        self._save_timer.stop()
         save_workbook_to_db(self.db, self.workbook, set_active=False)
         self.workbook = load_workbook_from_db(self.db, wb_id)
         self.undo_stack.clear()

@@ -529,7 +529,7 @@ class JobScheduler:
 
         media_tokens = ("{duration_s}", "{resolution}", "{fps}")
         meta_map = (
-            {final_file: RenamerEngine.probe_media_tokens(final_file)}
+            {final_file: RenamerEngine.probe_media_tokens(final_file, db=self.db)}
             if any(tok in template for tok in media_tokens)
             else None
         )

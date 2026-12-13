@@ -3,19 +3,23 @@
 
 import os
 
+ROOT_DIR = os.path.dirname(os.path.abspath(SPECPATH))
+
 added_files = [
-    ('../resources/icon.png', 'resources'),
-    ('../resources/icon.ico', 'resources'),
-    ('../build/HyperSetTools_InnoPayload.exe', 'build'),
-    ('../build/payload_meta.json', 'build'),
+    (os.path.join(ROOT_DIR, 'resources', 'icon.png'), 'resources'),
+    (os.path.join(ROOT_DIR, 'resources', 'icon.ico'), 'resources'),
+    (os.path.join(ROOT_DIR, 'build', 'HyperSetTools_InnoPayload.exe'), 'build'),
+    (os.path.join(ROOT_DIR, 'build', 'payload_meta.json'), 'build'),
 ]
 
-ver_file = '../build/setup_version_info.txt' if os.path.exists('../build/setup_version_info.txt') else None
-icon_file = '../resources/icon.ico' if os.path.exists('../resources/icon.ico') else None
+_ver_candidate = os.path.join(ROOT_DIR, 'build', 'setup_version_info.txt')
+_icon_candidate = os.path.join(ROOT_DIR, 'resources', 'icon.ico')
+ver_file = _ver_candidate if os.path.exists(_ver_candidate) else None
+icon_file = _icon_candidate if os.path.exists(_icon_candidate) else None
 
 a = Analysis(
-    ['setup_ui.py'],
-    pathex=['.'],
+    [os.path.join(SPECPATH, 'setup_ui.py')],
+    pathex=[SPECPATH],
     binaries=[],
     datas=added_files,
     hiddenimports=['PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets'],

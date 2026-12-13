@@ -1396,3 +1396,363 @@ def test_task7_fix1_chain_mode_isolation_and_missing_preset_guard(qapp, tmp_path
         sched.shutdown()
         db.close()
 
+
+def test_final_fix_wave_universal_drop_and_dirty_race(qapp, tmp_path, monkeypatch):
+    """Items 1 & 6: Universal Drop on hypervideo open_file() and vl1/loop100 dirty flag race."""
+    from gui.main_window import MainWindow
+
+    vid = tmp_path / "drop_clip.webm"
+    vid.write_bytes(b"\x1a\x45\xdf\xa3")
+    stale_vid = tmp_path / "stale_clip.webm"
+    stale_vid.write_bytes(b"\x1a\x45\xdf\xa3")
+    aud = tmp_path / "drop_loop.wav"
+    aud.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x00\x00\x00\x00")
+    stale_aud = tmp_path / "stale_loop.wav"
+    stale_aud.write_bytes(aud.read_bytes())
+
+    win = MainWindow(db_path=str(tmp_path / "drop_race.db"))
+    try:
+        # Seed stale VL1 & Loop100 state in DB before mounting
+        win.db.set_setting(
+            "vl1_grid_state",
+            json.dumps({"source_type": "local", "source_value": str(stale_vid), "player_count": 4}),
+        )
+        win.db.set_setting(
+            "loop100_state",
+            json.dumps({"last_audio_path": str(stale_aud), "player_count": 100}),
+        )
+
+        # 1. HyperVideo _hv_container.open_file() navigates to sub-tab 0 & loads dropped file
+        win.switch_app("hypervideo")
+        win._navigate_to(3)
+        assert win.stack.currentIndex() == 3
+        called_paths = []
+        orig_sel = win._hv_tab_queue._on_file_selected
+        monkeypatch.setattr(
+            win._hv_tab_queue,
+            "_on_file_selected",
+            lambda p: (called_paths.append(p), orig_sel(p)),
+        )
+        assert hasattr(win._hv_container, "open_file")
+        win.switch_app("hypervideo", initial_file=str(vid))
+        assert win.stack.currentIndex() == 0
+        assert called_paths == [str(vid)]
+        assert win._hv_tab_queue.input_edit.text() == str(vid)
+
+        # 2. VL1 & Loop100 open_file() runs BEFORE activate(), clears _dirty_*, and never double-loads stale media
+        vl1_loads = []
+        from gui.tab_vl1_grid import Vl1GridWorkspace
+        from gui.tab_loop100 import Loop100Workspace
+
+        orig_vl1_load = Vl1GridWorkspace._load_current_source
+        monkeypatch.setattr(
+            Vl1GridWorkspace,
+            "_load_current_source",
+            lambda self, allow_transcode=False: (
+                vl1_loads.append(self.engine.source_value),
+                orig_vl1_load(self, allow_transcode=allow_transcode),
+            ),
+        )
+        win.switch_app("vl1", initial_file=str(vid))
+        assert vl1_loads == [str(vid)]
+        assert win.vl1_workspace._dirty_grid is False
+
+        loop_loads = []
+        orig_loop_load = Loop100Workspace._load_audio
+        monkeypatch.setattr(
+            Loop100Workspace,
+            "_load_audio",
+            lambda self, allow_transcode=False, autoplay=False: (
+                loop_loads.append(self.engine.last_audio_path),
+                orig_loop_load(self, allow_transcode=allow_transcode, autoplay=autoplay),
+            ),
+        )
+        win.switch_app("loop100", initial_file=str(aud))
+        assert loop_loads == [str(aud)]
+        assert win.loop100_workspace._dirty_audio is False
+    finally:
+        win.close()
+
+
+def test_final_fix_wave_shared_media_probe_cache(tmp_path, monkeypatch):
+    """Item 2: MP4AutoEngine, RenamerEngine, VideoEngine, and local_media_server share media_probe_cache cleanly."""
+    from types import SimpleNamespace
+    from core.database import JobDatabase
+    from core.ffmpeg_engine import VideoEngine
+    from core.hardware import HardwareManager
+    from core.local_media_server import LocalMediaServer, probe_video_already_open_codec
+    from core.mp4auto_engine import MP4AutoEngine
+    from core.renamer_engine import RenamerEngine
+
+    clip = tmp_path / "shared_clip.mp4"
+    clip.write_bytes(b"fake_video_bytes")
+    db = JobDatabase(str(tmp_path / "shared_probe.db"))
+    srv = LocalMediaServer(db=db)
+    try:
+        assert srv.db is db
+
+        # 1. local_media_server codec probe populates cache without clobbering VideoEngine full-probe check
+        lms_calls = []
+
+        def _fake_lms_run(cmd, timeout=8):
+            lms_calls.append(cmd)
+            return SimpleNamespace(returncode=0, stdout="vp9\nopus\n", stderr="")
+
+        orig_exists = os.path.exists
+        monkeypatch.setattr("core.local_media_server.find_ffmpeg_binary", lambda *a: "ffmpeg.exe")
+        monkeypatch.setattr("core.local_media_server.os.path.exists", lambda p: True if "ffprobe" in str(p) else orig_exists(p))
+        monkeypatch.setattr("core.local_media_server.run_silent", _fake_lms_run)
+
+        assert probe_video_already_open_codec(str(clip), db=db) is True
+        assert probe_video_already_open_codec(str(clip), db=db) is True
+        assert len(lms_calls) == 1  # Second call is SQLite cache hit!
+
+        # 2. RenamerEngine caches its own tokens AND preserves existing 'codecs' key
+        ren_calls = []
+
+        def _fake_ren_run(cmd, timeout=8.0):
+            ren_calls.append(cmd)
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "format": {"duration": "12.4"},
+                        "streams": [{"codec_type": "video", "width": 1920, "height": 1080, "r_frame_rate": "60/1"}],
+                    }
+                ),
+                stderr="",
+            )
+
+        monkeypatch.setattr("core.renamer_engine.find_ffmpeg_binary", lambda *a: "ffprobe.exe")
+        monkeypatch.setattr("core.renamer_engine.run_silent", _fake_ren_run)
+        tok1 = RenamerEngine.probe_media_tokens(str(clip), db=db)
+        tok2 = RenamerEngine.probe_media_tokens(str(clip), db=db)
+        assert tok1 == {"duration_s": "12s", "resolution": "1920x1080", "fps": "60fps"}
+        assert tok2 == tok1
+        assert len(ren_calls) == 1
+
+        # 3. VideoEngine / MP4AutoEngine still performs full probe once (not fooled by partial keys) & preserves them
+        ve_calls = []
+        hw = HardwareManager(db=db, defer_probe=True)
+        ve = VideoEngine(db=db)
+
+        def _fake_verifier_probe(path):
+            ve_calls.append(path)
+            return {
+                "format": {"duration": "12.4", "size": "16", "bit_rate": "1000"},
+                "streams": [
+                    {"codec_type": "video", "codec_name": "vp9", "width": 1920, "height": 1080, "r_frame_rate": "60/1"},
+                    {"codec_type": "audio", "codec_name": "opus"},
+                ],
+            }
+
+        monkeypatch.setattr(ve.verifier, "probe_media", _fake_verifier_probe)
+        mp4 = MP4AutoEngine(hardware_mgr=hw, video_engine=ve, db=db)
+        info1 = mp4.probe_media(clip)
+        info2 = mp4.probe_media(clip)
+        assert info1 == {"duration": 12.4, "width": 1920, "height": 1080, "has_audio": True}
+        assert info2 == info1
+        assert len(ve_calls) == 1
+
+        # Verify all cached fields coexist cleanly on the single SQLite row
+        st = os.stat(clip)
+        row = db.get_cached_media_probe(str(clip), st.st_size, st.st_mtime_ns)
+        assert row is not None
+        assert "codecs" in row and "renamer_tokens" in row and "streams" in row and "format" in row
+
+        # Fresh file probed via MP4AutoEngine gives instant cache hits in RenamerEngine & local_media_server
+        clip2 = tmp_path / "full_first.mp4"
+        clip2.write_bytes(b"full_first_bytes")
+        assert mp4.probe_media(clip2)["width"] == 1920
+        assert len(ve_calls) == 2
+        assert RenamerEngine.probe_media_tokens(str(clip2), db=db) == {
+            "duration_s": "12s",
+            "resolution": "1920x1080",
+            "fps": "60fps",
+        }
+        assert len(ren_calls) == 1  # Zero extra ffprobe calls!
+        assert probe_video_already_open_codec(str(clip2), db=db) is True
+        assert len(lms_calls) == 1  # Zero extra ffprobe calls!
+    finally:
+        srv.shutdown()
+        db.close()
+
+
+def test_final_fix_wave_close_order_and_closing_guards(qapp, tmp_path, monkeypatch):
+    """Item 3: MainWindow.closeEvent() stops timers/pools before workspace flush/dispose & _closing guards handlers."""
+    from PySide6.QtCore import QThreadPool
+    from gui.main_window import MainWindow
+
+    win = MainWindow(db_path=str(tmp_path / "close_order.db"))
+    win.switch_app("textwriter")
+    win.switch_app("hypervideo")
+
+    events = []
+    orig_sched_shutdown = win.scheduler.shutdown
+    orig_srv_shutdown = win.local_media_server.shutdown
+    orig_flush = win.tab_host.flush_all_mounted
+    orig_dispose = win.tab_host.dispose_all_mounted
+    orig_db_close = win.db.close
+    orig_wait = QThreadPool.globalInstance().waitForDone
+
+    monkeypatch.setattr(win.scheduler, "shutdown", lambda: (events.append("scheduler.shutdown"), orig_sched_shutdown())[1])
+    monkeypatch.setattr(win.local_media_server, "shutdown", lambda: (events.append("server.shutdown"), orig_srv_shutdown())[1])
+    monkeypatch.setattr(QThreadPool.globalInstance(), "waitForDone", lambda ms=-1: (events.append("threadpool.wait"), orig_wait(ms))[1])
+    monkeypatch.setattr(win.tab_host, "flush_all_mounted", lambda: (events.append("tab_host.flush"), orig_flush())[1])
+    monkeypatch.setattr(win.tab_host, "dispose_all_mounted", lambda: (events.append("tab_host.dispose"), orig_dispose())[1])
+    monkeypatch.setattr(win.db, "close", lambda: (events.append("db.close"), orig_db_close())[1])
+
+    # Simulate _closing=True guards on all job handlers
+    win._closing = True
+    win._on_job_created("j_ignored", True)
+    win._handle_job_start("j_ignored")
+    win._handle_job_progress(None)  # type: ignore[arg-type]
+    win._handle_job_done("j_ignored", "")
+    win._handle_job_fail("j_ignored", "err")
+    win._handle_job_log("j_ignored", "line")
+    assert win.toast_overlay.active_toast_count() == 0
+
+    win.close()
+
+    assert events.index("scheduler.shutdown") < events.index("tab_host.flush")
+    assert events.index("server.shutdown") < events.index("tab_host.flush")
+    assert events.index("threadpool.wait") < events.index("tab_host.flush")
+    assert events.index("tab_host.flush") < events.index("tab_host.dispose")
+    assert events.index("tab_host.dispose") < events.index("db.close")
+    assert win._hypervideo_mounted is False
+    assert win._hv_container is None
+    assert win._hv_tab_queue is None
+
+
+def test_final_fix_wave_theme_spec_split_and_minor_fixes(qapp, tmp_path):
+    """Items 4, 5, 7, 8: Theme QSS, SetupBootstrapper.spec SPECPATH, split deactivation symmetry, and minor fixes."""
+    from PySide6.QtCore import Qt
+    from gui.main_window import MainWindow
+    from gui.studio_chrome import WorkspaceTabHost
+    from gui.theme import get_theme_stylesheet
+    from PySide6.QtWidgets import QWidget
+
+    # 4. QLabel transparency + Neumorphism 2px hover border
+    for theme_name in ("dark", "light", "liquid_glass", "neumorphism"):
+        qss = get_theme_stylesheet(theme_name)
+        idx_qwidget = qss.index("QWidget {")
+        idx_qlabel = qss.index("QLabel {\n    background-color: transparent;\n}")
+        idx_pill = qss.index("QLabel#WorkerStatusPill {")
+        assert idx_qwidget < idx_qlabel < idx_pill
+
+    neu_qss = get_theme_stylesheet("neumorphism")
+    card_hover_block = neu_qss.split("QFrame#Card:hover {", 1)[1].split("}", 1)[0]
+    welcome_hover_block = neu_qss.split("QFrame#WelcomeCard:hover {", 1)[1].split("}", 1)[0]
+    assert "border: 2px solid" in card_hover_block
+    assert "border: 2px solid" in welcome_hover_block
+    assert "border: 1px solid" not in card_hover_block
+    assert "border: 1px solid" not in welcome_hover_block
+
+    # 5. SetupBootstrapper.spec resolves SPECPATH cleanly regardless of CWD
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec_path = os.path.join(repo_root, "installer_app", "SetupBootstrapper.spec")
+    spec_src = open(spec_path, "r", encoding="utf-8").read()
+    assert "SPECPATH" in spec_src
+    ns = {
+        "SPECPATH": os.path.dirname(spec_path),
+        "Analysis": lambda *a, **kw: type("A", (), {"scripts": [], "binaries": [], "zipfiles": [], "datas": [], "pure": [], "zipped_data": None})(),
+        "PYZ": lambda *a, **kw: None,
+        "EXE": lambda *a, **kw: None,
+    }
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(str(tmp_path))
+        exec(compile(spec_src, spec_path, "exec"), ns)
+    finally:
+        os.chdir(old_cwd)
+    assert ns["icon_file"] == os.path.join(repo_root, "resources", "icon.ico")
+    assert os.path.isfile(ns["icon_file"])
+
+    # 7. WorkspaceTabHost split deactivation symmetry
+    class _Pane(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.act = 0
+            self.deact = 0
+
+        def on_workspace_activated(self):
+            self.act += 1
+
+        def on_workspace_deactivated(self):
+            self.deact += 1
+
+    hub = QWidget()
+    host = WorkspaceTabHost(hub)
+    p_text = host.mount_singleton("textwriter", _Pane)
+    p_vl1 = host.mount_singleton("vl1", _Pane)
+    p_loop = host.mount_singleton("loop100", _Pane)
+
+    host.activate("textwriter")
+    assert host.enable_split("vl1", "loop100") is True
+    assert p_text.deact == 1  # Hidden when split switched away from textwriter
+    host.disable_split()
+    assert p_loop.deact == 1  # Right pane hidden when returning to single-stack (active=vl1)
+    assert p_vl1.deact == 0
+    host.activate("welcome")
+    assert p_vl1.deact == 1
+    host.deleteLater()
+
+    # 8a. WelcomeScreen recent strip preserves app_key icon on theme change + drop hint resets on valid drop
+    win = MainWindow(db_path=str(tmp_path / "minor_fixes.db"))
+    try:
+        win.db.set_setting("last_active_app", "textwriter")
+        win.welcome_screen.refresh_recent_strip(win.db)
+        last_btn = next(b for b in win.welcome_screen._recent_buttons if b.text().startswith("Last:"))
+        assert last_btn.property("app_key") == "textwriter"
+        win.set_theme("light")
+        assert last_btn.property("app_key") == "textwriter"
+
+        bad_file = tmp_path / "unknown.xyz123"
+        bad_file.write_text("x", encoding="utf-8")
+        assert win.welcome_screen.drop_zone.route_local_path(str(bad_file)) is False
+        assert "No workspace registered" in win.welcome_screen.drop_zone.lbl_hint.text()
+
+        good_md = tmp_path / "valid_note.md"
+        good_md.write_text("# Hello", encoding="utf-8")
+        assert win.welcome_screen.drop_zone.route_local_path(str(good_md)) is True
+        assert "No workspace registered" not in win.welcome_screen.drop_zone.lbl_hint.text()
+
+        # 8b. Mounted Renamer refresh normalizes path comparison & updates Undo history on renamer_preset chain
+        ren_dir = tmp_path / "RenChain"
+        ren_dir.mkdir()
+        out_mp4 = ren_dir / "FINAL_clip.mp4"
+        out_mp4.write_bytes(b"mp4")
+        rn = win.renamer_workspace
+        rn.folder = str(ren_dir).upper()
+        win.db.set_setting("renamer_history_json", json.dumps([{"timestamp": "2026-12-13T10:00:00", "pairs": [["a", "b"]]}]))
+        win._handle_chain_completed(
+            "job_ren_1",
+            {"action": "renamer_preset", "renamed_to": str(out_mp4), "summary": "Renamed"},
+        )
+        assert len(rn.history) == 1
+        assert any(os.path.basename(p) == "FINAL_clip.mp4" for p in rn.files)
+
+        # 8c. HyperSheetTableModel.setData clears stale _evaluated[ref] & open_workbook_by_id stops _save_timer
+        from core.spreadsheet_engine import create_starter_workbook, save_workbook_to_db
+
+        ss = win.spreadsheet_workspace
+        wb2 = create_starter_workbook("Second Sheet")
+        save_workbook_to_db(win.db, wb2, set_active=False)
+        model = ss.model
+        idx_a1 = model.index(0, 0)
+        model._evaluated["A1"] = {"display": "99", "numeric": 99.0, "error": ""}
+        model.setData(idx_a1, "=5+5", Qt.EditRole)
+        assert "A1" not in model._evaluated
+        assert model.data(idx_a1, Qt.DisplayRole) == "=5+5"
+        model.setData(idx_a1, "42.5", Qt.EditRole)
+        assert model._evaluated["A1"]["numeric"] == 42.5
+
+        ss._save_timer.start(5000)
+        assert ss._save_timer.isActive()
+        ss.open_workbook_by_id(wb2["id"])
+        assert not ss._save_timer.isActive()
+        assert ss.workbook["id"] == wb2["id"]
+    finally:
+        win.close()
+
+

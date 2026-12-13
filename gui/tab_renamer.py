@@ -530,7 +530,11 @@ class RenamerWorkspace(QWidget):
                         for fp in missing:
                             if self._disposed:
                                 return
-                            self._media_meta_cache[fp] = RenamerEngine.probe_media_tokens(fp)
+                            self._media_meta_cache[fp] = (
+                                RenamerEngine.probe_media_tokens(fp, db=self.db)
+                                if self.db is not None
+                                else RenamerEngine.probe_media_tokens(fp)
+                            )
                     finally:
                         self._probing_media = False
                         if not self._disposed:

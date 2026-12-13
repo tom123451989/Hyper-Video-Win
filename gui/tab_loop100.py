@@ -226,6 +226,7 @@ class Loop100Workspace(QWidget):
     def open_file(self, path: str) -> None:
         """Open a dropped audio file directly without modal prompts."""
         if path and os.path.isfile(path):
+            self._dirty_audio = False
             self.engine.record_audio_path(path)
             self._refresh_recent()
             self.flush_to_db()
@@ -346,6 +347,7 @@ class Loop100Workspace(QWidget):
             ensure_webengine_playable_file,
             src,
             "audio",
+            db=getattr(self.media_server, "db", None) or self.db,
             on_result=lambda res, orig=src, ap=autoplay: self._on_audio_ready(res, orig, ap),
             on_error=lambda _e, orig=src, ap=autoplay: self._on_audio_fallback(orig, ap),
         )

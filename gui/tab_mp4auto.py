@@ -47,7 +47,7 @@ class MP4AutoWorkspace(QWidget):
         super().__init__(parent)
         self.hardware_mgr = hardware_mgr
         self.db = db
-        self.engine = MP4AutoEngine(hardware_mgr=hardware_mgr)
+        self.engine = MP4AutoEngine(hardware_mgr=hardware_mgr, db=self.db)
 
         self.bridge = MP4AutoBridge(self)
         self.bridge.scan_finished.connect(self._on_scan_finished)

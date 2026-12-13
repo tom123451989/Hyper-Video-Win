@@ -329,6 +329,7 @@ def is_dark_theme(theme_name: str) -> bool:
 
 def _compile_qss(t: ThemeTokens) -> str:
     """Compile a compact, parameterized Aurora Studio + v3-compatible QSS stylesheet."""
+    card_hover_bw = "2px" if t.key == "neumorphism" else "1px"
     return f"""
 QMainWindow, QDialog {{
     background: {t.window_bg};
@@ -343,6 +344,9 @@ QWidget {{
     font-size: 13px;
     selection-background-color: {t.selection_bg};
     selection-color: {t.selection_fg};
+}}
+QLabel {{
+    background-color: transparent;
 }}
 QScrollArea, QScrollArea > QWidget > QWidget, QSplitter, QStackedWidget,
 #WelcomeScroll, #WelcomeScrollHost, #SheetTabsScroll, #SheetTabsHost, #Mc6ScopedContainer {{
@@ -582,7 +586,7 @@ QFrame#Card {{
     padding: 14px;
 }}
 QFrame#Card:hover {{
-    border: 1px solid {t.border_card_hover};
+    border: {card_hover_bw} solid {t.border_card_hover};
 }}
 QFrame#WelcomeCard {{
     background: {t.surface_bg};
@@ -593,7 +597,7 @@ QFrame#WelcomeCard {{
 }}
 QFrame#WelcomeCard:hover {{
     background: {t.surface_hover_bg};
-    border: 1px solid {t.accent};
+    border: {card_hover_bw} solid {t.accent};
 }}
 QLabel#CardTitle, QLabel#WelcomeCardTitle {{
     font-size: 15px;

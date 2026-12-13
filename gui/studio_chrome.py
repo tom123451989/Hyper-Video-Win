@@ -723,6 +723,13 @@ class WorkspaceTabHost(QWidget):
         target.show()
         return target
 
+    def _visible_workspace_widgets(self) -> List[QWidget]:
+        if self.is_split_active():
+            return [self._mounted[k] for k in self._split_pair if k in self._mounted]
+        if self._active_key != "welcome" and self._active_key in self._mounted:
+            return [self._mounted[self._active_key]]
+        return []
+
     def activate(self, key: str) -> Optional[QWidget]:
         """Activate Hub ('welcome') or a mounted workspace key."""
         norm = resolve_workspace_key(key) or "welcome"
@@ -765,6 +772,8 @@ class WorkspaceTabHost(QWidget):
         if left_w is None or right_w is None:
             return False
 
+        prev_visible = self._visible_workspace_widgets()
+
         self._restore_splitter_widgets_to_stack()
         self._single_stack.removeWidget(left_w)
         self._single_stack.removeWidget(right_w)
@@ -781,6 +790,10 @@ class WorkspaceTabHost(QWidget):
         if self._active_key not in self._split_pair:
             self._active_key = l_key
 
+        for w in prev_visible:
+            if w is not left_w and w is not right_w and hasattr(w, "on_workspace_deactivated"):
+                w.on_workspace_deactivated()
+
         for w in (left_w, right_w):
             if hasattr(w, "on_workspace_activated"):
                 w.on_workspace_activated()
@@ -793,12 +806,16 @@ class WorkspaceTabHost(QWidget):
         """Exit Split View cleanly, returning all widgets to single-stack ownership."""
         if not self.is_split_active():
             return
+        prev_visible = [self._mounted[k] for k in self._split_pair if k in self._mounted]
         left_key = self._split_pair[0]
         self._restore_splitter_widgets_to_stack()
         self._split_pair = ()
         if self._active_key not in self._mounted and self._active_key != "welcome":
             self._active_key = left_key if left_key in self._mounted else "welcome"
-        self._show_single_widget(self._active_key)
+        shown = self._show_single_widget(self._active_key)
+        for w in prev_visible:
+            if w is not shown and hasattr(w, "on_workspace_deactivated"):
+                w.on_workspace_deactivated()
         self.split_changed.emit(False, ())
 
     def swap_split(self) -> bool:

@@ -69,8 +69,36 @@ def needs_webengine_transcode(src_path: str, kind: str) -> bool:
     return ext not in OPEN_AUDIO_EXTS
 
 
-def probe_video_already_open_codec(src_path: str) -> bool:
+def _is_open_codec_set(codecs: set[str]) -> bool:
+    if not codecs:
+        return False
+    video_open = bool(codecs & {"vp8", "vp9", "av1"})
+    bad_audio = bool(codecs & {"aac", "ac3", "eac3", "alac"})
+    return video_open and not bad_audio
+
+
+def probe_video_already_open_codec(src_path: str, db=None) -> bool:
     """Return True when ffprobe reports VP8/VP9/AV1 video & Vorbis/Opus audio inside any container."""
+    cached = None
+    st = None
+    if db is not None and src_path and os.path.isfile(src_path):
+        try:
+            st = os.stat(src_path)
+            cached = db.get_cached_media_probe(src_path, st.st_size, st.st_mtime_ns)
+            if isinstance(cached, dict):
+                if isinstance(cached.get("codecs"), list):
+                    return _is_open_codec_set({str(c).strip().lower() for c in cached["codecs"] if c})
+                if isinstance(cached.get("streams"), list):
+                    stream_codecs = {
+                        str(s.get("codec_name", "")).strip().lower()
+                        for s in cached["streams"]
+                        if s.get("codec_name")
+                    }
+                    if stream_codecs:
+                        return _is_open_codec_set(stream_codecs)
+        except Exception:
+            cached = None
+
     ffmpeg_bin = find_ffmpeg_binary()
     ffprobe_bin = ffmpeg_bin.replace("ffmpeg", "ffprobe") if ffmpeg_bin else ""
     if not ffprobe_bin or not os.path.exists(ffprobe_bin):
@@ -90,11 +118,16 @@ def probe_video_already_open_codec(src_path: str) -> bool:
             timeout=8,
         )
         codecs = {line.strip().lower() for line in (res.stdout or "").splitlines() if line.strip()}
-        if not codecs:
-            return False
-        video_open = bool(codecs & {"vp8", "vp9", "av1"})
-        bad_audio = bool(codecs & {"aac", "ac3", "eac3", "alac"})
-        return video_open and not bad_audio
+        if db is not None and src_path and os.path.isfile(src_path):
+            try:
+                if st is None:
+                    st = os.stat(src_path)
+                payload = dict(cached) if isinstance(cached, dict) else {}
+                payload["codecs"] = sorted(codecs)
+                db.put_cached_media_probe(src_path, st.st_size, st.st_mtime_ns, payload)
+            except Exception:
+                pass
+        return _is_open_codec_set(codecs)
     except Exception:
         return False
 
@@ -103,6 +136,7 @@ def ensure_webengine_playable_file(
     src_path: str,
     kind: str = "video",
     progress_cb=None,
+    db=None,
 ) -> Tuple[str, bool]:
     """Ensure local media is playable in PyPI PySide6 QtWebEngine.
 
@@ -115,7 +149,7 @@ def ensure_webengine_playable_file(
     if not needs_webengine_transcode(src_path, kind):
         return src_path, False
 
-    if kind == "video" and probe_video_already_open_codec(src_path):
+    if kind == "video" and probe_video_already_open_codec(src_path, db=db):
         return src_path, False
 
     cache_path = get_cached_transcode_path(src_path, kind)
@@ -188,7 +222,8 @@ def ensure_webengine_playable_file(
 class LocalMediaServer:
     """Thread-safe loopback HTTP server for QtWebEngine HTML pages & tokenized media streams."""
 
-    def __init__(self) -> None:
+    def __init__(self, db=None) -> None:
+        self.db = db
         self._lock = threading.RLock()
         self._media_map: Dict[str, str] = {}
         self._html_map: Dict[str, str] = {}

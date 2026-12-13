@@ -124,32 +124,22 @@ class MP4AutoEngine:
         video_engine: Optional[VideoEngine] = None,
         ffmpeg_bin: Optional[str] = None,
         ffprobe_bin: Optional[str] = None,
+        db: Optional[Any] = None,
     ):
         self.ffmpeg_bin = ffmpeg_bin or find_ffmpeg_binary("ffmpeg")
         self.ffprobe_bin = ffprobe_bin or find_ffmpeg_binary("ffprobe")
-        self.hardware_mgr = hardware_mgr or HardwareManager(self.ffmpeg_bin)
-        self.video_engine = video_engine or VideoEngine(self.ffmpeg_bin, self.ffprobe_bin)
+        self.db = db if db is not None else getattr(video_engine, "db", None)
+        self.hardware_mgr = hardware_mgr or HardwareManager(self.ffmpeg_bin, db=self.db)
+        self.video_engine = video_engine or VideoEngine(self.ffmpeg_bin, self.ffprobe_bin, db=self.db)
         self.cpu_cores = max(1, os.cpu_count() or 2)
 
     def probe_media(self, path: Path | str) -> Optional[Dict[str, Any]]:
-        """Probe video/audio metadata silently via ffprobe. Returns None if corrupted/unreadable."""
+        """Probe video/audio metadata via VideoEngine (sharing SQLite media_probe_cache when available)."""
         try:
-            res = run_silent(
-                [
-                    self.ffprobe_bin,
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration:stream=codec_type,width,height",
-                    "-of",
-                    "json",
-                    str(path),
-                ],
-                timeout=15.0,
-            )
-            if res.returncode != 0 or not res.stdout.strip():
+            p_str = str(path)
+            if not p_str or not os.path.isfile(p_str):
                 return None
-            obj = json.loads(res.stdout)
+            obj = self.video_engine.probe_media(p_str, db=self.db)
             duration = float(obj.get("format", {}).get("duration") or 0)
             video_stream = next(
                 (s for s in obj.get("streams", []) if s.get("codec_type") == "video"),

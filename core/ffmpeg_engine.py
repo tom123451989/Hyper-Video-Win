@@ -139,19 +139,24 @@ class VideoEngine:
         if not os.path.isfile(file_path):
             raise FileNotFoundError(f"Media file not found: {file_path}")
         cache_db = db if db is not None else self.db
+        cached: Optional[Dict[str, Any]] = None
+        st = None
         if cache_db is not None:
             try:
                 st = os.stat(file_path)
                 cached = cache_db.get_cached_media_probe(file_path, st.st_size, st.st_mtime_ns)
-                if cached is not None:
+                if isinstance(cached, dict) and ("streams" in cached or "format" in cached):
                     return cached
             except Exception:
-                pass
+                cached = None
         meta = self.verifier.probe_media(file_path)
         if cache_db is not None:
             try:
-                st = os.stat(file_path)
-                cache_db.put_cached_media_probe(file_path, st.st_size, st.st_mtime_ns, meta)
+                if st is None:
+                    st = os.stat(file_path)
+                payload = {**cached, **meta} if isinstance(cached, dict) else meta
+                cache_db.put_cached_media_probe(file_path, st.st_size, st.st_mtime_ns, payload)
+                return payload
             except Exception:
                 pass
         return meta

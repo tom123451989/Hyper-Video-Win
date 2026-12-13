@@ -158,7 +158,7 @@ class MainWindow(QMainWindow):
 
         # Core managers (deferred hardware probe for <300ms boot)
         self.db = JobDatabase(db_path)
-        self.local_media_server = LocalMediaServer()
+        self.local_media_server = LocalMediaServer(db=self.db)
         saved_ff = (self.db.get_setting("ffmpeg_path", "") or "").strip() or None
         saved_fp = (self.db.get_setting("ffprobe_path", "") or "").strip() or None
         self.hardware_mgr = HardwareManager(ffmpeg_bin=saved_ff, db=self.db, defer_probe=True)
@@ -491,6 +491,18 @@ class MainWindow(QMainWindow):
 
         self._hv_tab_hardware.set_worker_runner(self.worker_runner)
 
+        def _open_hv_file(path: str) -> None:
+            if not path or not os.path.isfile(path):
+                return
+            self._navigate_to(0)
+            if self._hv_tab_queue is not None:
+                if hasattr(self._hv_tab_queue, "set_selected_input_files"):
+                    self._hv_tab_queue.set_selected_input_files([path])
+                else:
+                    self._hv_tab_queue.input_edit.setText(path)
+                    self._hv_tab_queue._on_file_selected(path)
+
+        container.open_file = _open_hv_file  # type: ignore[attr-defined]
         self._hv_container = container
         self._hypervideo_mounted = True
         self._sync_hypervideo_theme()
@@ -630,9 +642,9 @@ class MainWindow(QMainWindow):
             return None
 
         widget = self._ensure_workspace(key)
-        self.tab_host.activate(key)
         if initial_file and hasattr(widget, "open_file"):
             widget.open_file(initial_file)
+        self.tab_host.activate(key)
         self.db.set_setting("last_active_app", key)
         self._sync_chrome_state()
         return widget
@@ -649,24 +661,26 @@ class MainWindow(QMainWindow):
                 duration_ms=2600,
             )
 
+    def _reset_hypervideo_refs(self) -> None:
+        self._hypervideo_mounted = False
+        self._hv_container = None
+        self._hv_stack = None
+        self._hv_banner_area = None
+        self._hv_sub_buttons.clear()
+        self._hv_tab_queue = None
+        self._hv_tab_active = None
+        self._hv_tab_hardware = None
+        self._hv_tab_history = None
+        self._hv_tab_settings = None
+
     def close_workspace_tab(self, app_key: str) -> bool:
         key = resolve_workspace_key(app_key)
         widget = self.tab_host.get_mounted(key)
         if widget is None:
             return False
-        self._cleanup_mounted_legacy_workspace(key, widget)
         closed = self.tab_host.close_tab(key)
         if closed and key == "hypervideo":
-            self._hypervideo_mounted = False
-            self._hv_container = None
-            self._hv_stack = None
-            self._hv_banner_area = None
-            self._hv_sub_buttons.clear()
-            self._hv_tab_queue = None
-            self._hv_tab_active = None
-            self._hv_tab_hardware = None
-            self._hv_tab_history = None
-            self._hv_tab_settings = None
+            self._reset_hypervideo_refs()
         self._sync_chrome_state()
         return closed
 
@@ -736,36 +750,6 @@ class MainWindow(QMainWindow):
         db_dir = os.path.dirname(self.db.db_path)
         if os.path.exists(db_dir):
             open_path(db_dir)
-
-    def _cleanup_mounted_legacy_workspace(self, key: str, widget: QWidget) -> None:
-        """Stop timers and persist settings safely for mounted workspaces lacking `dispose_workspace`."""
-        try:
-            if key == "mp4auto":
-                if hasattr(widget, "_elapsed_timer"):
-                    widget._elapsed_timer.stop()
-                if hasattr(widget, "_watch_timer"):
-                    widget._watch_timer.stop()
-                if hasattr(widget, "_save_settings"):
-                    widget._save_settings()
-                if getattr(widget, "_cancel_event", None):
-                    widget._cancel_event.set()
-                holder = getattr(widget, "_process_holder", None)
-                ctrl = holder[0] if holder else None
-                if ctrl:
-                    ctrl.kill()
-            elif key == "renamer" and hasattr(widget, "_save_settings"):
-                widget._save_settings()
-            elif key in ("textwriter", "mantrajaap", "spreadsheet") and hasattr(widget, "shutdown"):
-                widget.shutdown()
-            else:
-                if hasattr(widget, "flush_state_to_db"):
-                    widget.flush_state_to_db()
-                elif hasattr(widget, "flush_to_db"):
-                    widget.flush_to_db()
-                if hasattr(widget, "save_now"):
-                    widget.save_now()
-        except Exception:
-            pass
 
     def flush_all_workspaces_to_db(self) -> None:
         """Persist pending edits for currently mounted workspaces + debounced DB writes."""
@@ -1195,10 +1179,14 @@ class MainWindow(QMainWindow):
         self.activity_drawer.set_active_jobs(jobs)
 
     def _handle_job_log(self, job_id: str, line: str) -> None:
+        if self._closing:
+            return
         if self._hypervideo_mounted and self._hv_tab_active is not None:
             self._hv_tab_active.append_log(job_id, line)
 
     def _on_job_created(self, job_id: str, start_immediately: bool) -> None:
+        if self._closing:
+            return
         self.scheduler.queue_job(job_id)
         self._update_active_jobs_ui()
         if not self._hypervideo_mounted:
@@ -1210,12 +1198,16 @@ class MainWindow(QMainWindow):
             self._hv_tab_queue.refresh_queue()
 
     def _handle_job_start(self, job_id: str) -> None:
+        if self._closing:
+            return
         self._update_active_jobs_ui()
         if self._hypervideo_mounted:
             self._hv_tab_queue.refresh_queue()
             self._hv_tab_active.set_active_job(job_id)
 
     def _handle_job_progress(self, prog: JobProgress) -> None:
+        if self._closing:
+            return
         if self._hypervideo_mounted:
             self._hv_tab_active.update_progress(prog)
             self._hv_tab_queue.refresh_queue()
@@ -1231,6 +1223,8 @@ class MainWindow(QMainWindow):
             open_path(folder)
 
     def _handle_job_done(self, job_id: str, out_file: str) -> None:
+        if self._closing:
+            return
         self._update_active_jobs_ui()
         base_name = os.path.basename(out_file) if out_file else job_id
         self.activity_drawer.add_notification("Video Completed", f"Saved {base_name}", level="success")
@@ -1303,10 +1297,21 @@ class MainWindow(QMainWindow):
         if action == "renamer_preset" and "renamer" in mounted:
             rn = self.tab_host.get_mounted("renamer")
             if rn is not None:
-                if target_path and getattr(rn, "folder", "") == os.path.dirname(target_path) and hasattr(rn, "reload_folder"):
-                    rn.reload_folder()
-                elif hasattr(rn, "reload_from_db"):
+                rn_folder = str(getattr(rn, "folder", "") or "").strip()
+                same_folder = bool(
+                    target_path
+                    and rn_folder
+                    and os.path.normcase(os.path.abspath(rn_folder))
+                    == os.path.normcase(os.path.abspath(os.path.dirname(target_path)))
+                )
+                if hasattr(rn, "reload_from_db"):
                     rn.reload_from_db()
+                if same_folder:
+                    rn.folder = rn_folder
+                    if hasattr(rn, "folder_edit"):
+                        rn.folder_edit.setText(rn_folder)
+                    if hasattr(rn, "reload_folder"):
+                        rn.reload_folder()
         elif action == "mp4auto_drop" and "mp4auto" in mounted:
             mp4 = self.tab_host.get_mounted("mp4auto")
             if mp4 is not None:
@@ -1316,6 +1321,8 @@ class MainWindow(QMainWindow):
                     mp4._append_log(f"[Auto-Chain] Received {os.path.basename(target_path)}")
 
     def _handle_job_fail(self, job_id: str, error_msg: str) -> None:
+        if self._closing:
+            return
         self._update_active_jobs_ui()
         snippet = (error_msg or "")[:140]
         self.activity_drawer.add_notification("Job Failed", snippet, level="error")
@@ -1519,19 +1526,16 @@ class MainWindow(QMainWindow):
                 if tmr is not None:
                     tmr.stop()
 
-            for key in list(self.tab_host.mounted_keys()):
-                w = self.tab_host.get_mounted(key)
-                if w is not None:
-                    self._cleanup_mounted_legacy_workspace(key, w)
+            if hasattr(self, "scheduler"):
+                self.scheduler.shutdown()
+            if hasattr(self, "local_media_server"):
+                self.local_media_server.shutdown()
+            QThreadPool.globalInstance().waitForDone(1500)
 
             self.tab_host.flush_all_mounted()
             self.tab_host.dispose_all_mounted()
+            self._reset_hypervideo_refs()
 
-            if hasattr(self, "local_media_server"):
-                self.local_media_server.shutdown()
-            if hasattr(self, "scheduler"):
-                self.scheduler.shutdown()
-            QThreadPool.globalInstance().waitForDone(1500)
             if hasattr(self, "db"):
                 self.db.flush_pending_settings()
                 self.db.close()

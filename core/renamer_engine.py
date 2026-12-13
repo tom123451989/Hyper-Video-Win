@@ -71,11 +71,48 @@ class RenamerEngine:
         return text
 
     @staticmethod
-    def probe_media_tokens(path: str, ffprobe_bin: Optional[str] = None) -> Dict[str, str]:
-        """Extract {duration_s}, {resolution}, {fps} cleanly via ffprobe (returns safe defaults on non-media)."""
+    def _tokens_from_probe_payload(obj: Dict[str, Any]) -> Dict[str, str]:
+        dur = float(obj.get("format", {}).get("duration") or 0.0)
+        vs = next((s for s in obj.get("streams", []) if s.get("codec_type") == "video"), None)
+        res_str = f"{int(vs.get('width', 0))}x{int(vs.get('height', 0))}" if vs else "0x0"
+        fps_str = "0fps"
+        if vs and vs.get("r_frame_rate"):
+            parts = str(vs["r_frame_rate"]).split("/")
+            if len(parts) == 2 and float(parts[1]) > 0:
+                fps_str = f"{round(float(parts[0]) / float(parts[1]))}fps"
+            elif parts[0].isdigit():
+                fps_str = f"{parts[0]}fps"
+        return {"duration_s": f"{int(round(dur))}s", "resolution": res_str, "fps": fps_str}
+
+    @staticmethod
+    def probe_media_tokens(
+        path: str,
+        ffprobe_bin: Optional[str] = None,
+        db: Optional[JobDatabase] = None,
+    ) -> Dict[str, str]:
+        """Extract {duration_s}, {resolution}, {fps} cleanly via ffprobe (sharing SQLite media_probe_cache)."""
         defaults = {"duration_s": "0s", "resolution": "0x0", "fps": "0fps"}
         if not path or not os.path.isfile(path):
             return defaults
+        cached: Optional[Dict[str, Any]] = None
+        st = None
+        if db is not None:
+            try:
+                st = os.stat(path)
+                cached = db.get_cached_media_probe(path, st.st_size, st.st_mtime_ns)
+                if isinstance(cached, dict):
+                    tok = cached.get("renamer_tokens")
+                    if isinstance(tok, dict) and {"duration_s", "resolution", "fps"}.issubset(tok):
+                        return {
+                            "duration_s": str(tok["duration_s"]),
+                            "resolution": str(tok["resolution"]),
+                            "fps": str(tok["fps"]),
+                        }
+                    if "streams" in cached or "format" in cached:
+                        return RenamerEngine._tokens_from_probe_payload(cached)
+            except Exception:
+                cached = None
+
         probe = ffprobe_bin or find_ffmpeg_binary("ffprobe")
         if not probe:
             return defaults
@@ -87,17 +124,17 @@ class RenamerEngine:
             if res.returncode != 0 or not res.stdout.strip():
                 return defaults
             obj = json.loads(res.stdout)
-            dur = float(obj.get("format", {}).get("duration") or 0.0)
-            vs = next((s for s in obj.get("streams", []) if s.get("codec_type") == "video"), None)
-            res_str = f"{int(vs.get('width', 0))}x{int(vs.get('height', 0))}" if vs else "0x0"
-            fps_str = "0fps"
-            if vs and vs.get("r_frame_rate"):
-                parts = str(vs["r_frame_rate"]).split("/")
-                if len(parts) == 2 and float(parts[1]) > 0:
-                    fps_str = f"{round(float(parts[0]) / float(parts[1]))}fps"
-                elif parts[0].isdigit():
-                    fps_str = f"{parts[0]}fps"
-            return {"duration_s": f"{int(round(dur))}s", "resolution": res_str, "fps": fps_str}
+            tokens = RenamerEngine._tokens_from_probe_payload(obj)
+            if db is not None:
+                try:
+                    if st is None:
+                        st = os.stat(path)
+                    payload = dict(cached) if isinstance(cached, dict) else {}
+                    payload["renamer_tokens"] = tokens
+                    db.put_cached_media_probe(path, st.st_size, st.st_mtime_ns, payload)
+                except Exception:
+                    pass
+            return tokens
         except Exception:
             return defaults
 
