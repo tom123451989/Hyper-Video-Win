@@ -68,8 +68,15 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.theme = theme.lower()
         self.color_mode = "standard"  # 'standard', 'line', or 'word'
         self.color_seed = 1337
+        self.line_offset = 0
+        self.inline_word_offset = 0
         self._word_re = re.compile(r"\S+")
         self._build_rules()
+
+    def set_line_offset(self, line_offset: int, inline_word_offset: int = 0) -> None:
+        """Advance rolling line/word color index without rehighlighting existing lines."""
+        self.line_offset = max(0, int(line_offset))
+        self.inline_word_offset = max(0, int(inline_word_offset))
 
     def set_theme(self, theme: str) -> None:
         self.theme = theme.lower()
@@ -161,28 +168,42 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             return
 
         self.setCurrentBlockState(0)
+        matched_any = False
         for pattern, fmt in self.rules:
             for m in pattern.finditer(text):
+                matched_any = True
                 self.setFormat(m.start(), m.end() - m.start(), fmt)
 
-        # Apply random line or word colors cleanly on top while preserving font weights/styles
+        # Apply random line or word colors using cumulative line index (never stalling at buffer cap)
         if self.color_mode == "line" and text:
-            blk_idx = self.currentBlock().blockNumber()
+            blk_idx = self.line_offset + self.currentBlock().blockNumber()
             color_hex = pick_random_color(blk_idx, self.color_seed, self.theme)
             qcol = QColor(color_hex)
-            for i in range(len(text)):
-                fmt = self.format(i)
+            if not matched_any:
+                fmt = QTextCharFormat()
                 fmt.setForeground(qcol)
-                self.setFormat(i, 1, fmt)
-        elif self.color_mode == "word" and text:
-            blk_idx = self.currentBlock().blockNumber()
-            for w_idx, m in enumerate(self._word_re.finditer(text)):
-                color_hex = pick_random_color(blk_idx * 1_000_003 + w_idx, self.color_seed, self.theme)
-                qcol = QColor(color_hex)
-                for i in range(m.start(), m.end()):
+                self.setFormat(0, len(text), fmt)
+            else:
+                for i in range(len(text)):
                     fmt = self.format(i)
                     fmt.setForeground(qcol)
                     self.setFormat(i, 1, fmt)
+        elif self.color_mode == "word" and text:
+            raw_blk = self.currentBlock().blockNumber()
+            blk_idx = self.line_offset + raw_blk
+            word_base = self.inline_word_offset if raw_blk == 0 else 0
+            for w_idx, m in enumerate(self._word_re.finditer(text)):
+                color_hex = pick_random_color(blk_idx * 1_000_003 + word_base + w_idx, self.color_seed, self.theme)
+                qcol = QColor(color_hex)
+                if not matched_any:
+                    fmt = QTextCharFormat()
+                    fmt.setForeground(qcol)
+                    self.setFormat(m.start(), m.end() - m.start(), fmt)
+                else:
+                    for i in range(m.start(), m.end()):
+                        fmt = self.format(i)
+                        fmt.setForeground(qcol)
+                        self.setFormat(i, 1, fmt)
 
 
 class TextWriterWorkspace(QWidget):
@@ -205,6 +226,8 @@ class TextWriterWorkspace(QWidget):
         self._is_trimming: bool = False
         self._initialized: bool = False
         self.total_purged_chars: int = 0
+        self._purged_lines_offset: int = 0
+        self._inline_word_offset: int = 0
         self.current_file_path: str = ""
         self._custom_paste_key_code: Optional[int] = None
         self._custom_paste_key_label: str = ""
@@ -804,34 +827,45 @@ class TextWriterWorkspace(QWidget):
     def _on_editor_text_changed(self) -> None:
         if self._is_trimming:
             return
-        self._enforce_rolling_limit()
-        self._update_stats()
+        trimmed_text = self._enforce_rolling_limit_with_text()
+        self._update_stats(precomputed_text=trimmed_text)
         if not self._preview_timer.isActive():
             self._preview_timer.start()
         self._save_timer.start()
 
     def _enforce_rolling_limit(self) -> int:
         """
-        Ensure the active document never exceeds self._max_chars (2-3 pages).
+        Ensure the active document never exceeds self._max_chars (2-100 pages).
         Slices off oldest characters at the start cleanly in one atomic cursor operation
         so memory and rendering stay bounded without ever freezing the GUI.
         Returns number of purged characters.
         """
+        cut, _kept = self._enforce_rolling_limit_core()
+        return cut
+
+    def _enforce_rolling_limit_with_text(self) -> Optional[str]:
+        _cut, kept = self._enforce_rolling_limit_core()
+        return kept
+
+    def _enforce_rolling_limit_core(self) -> Tuple[int, Optional[str]]:
         # O(1) check before reading document string
-        doc_len = max(0, self.editor.document().characterCount() - 1)
+        doc = self.editor.document()
+        doc_len = max(0, doc.characterCount() - 1)
         if doc_len <= self._max_chars:
-            return 0
+            return 0, None
 
         full_text = self.editor.toPlainText()
         cut = compute_trim_pos(full_text, self._max_chars)
         if cut <= 0:
-            return 0
+            return 0, None
 
         purged_chunk = full_text[:cut]
+        kept_text = full_text[cut:]
 
         cur = self.editor.textCursor()
         old_pos = cur.position()
         old_anchor = cur.anchor()
+        blocks_before = doc.blockCount()
 
         self._is_trimming = True
         self.editor.blockSignals(True)
@@ -839,14 +873,14 @@ class TextWriterWorkspace(QWidget):
         try:
             if big_purge:
                 # Release large undo snapshot allocations when purging huge pastes
-                self.editor.document().setUndoRedoEnabled(False)
-            trim_cur = QTextCursor(self.editor.document())
+                doc.setUndoRedoEnabled(False)
+            trim_cur = QTextCursor(doc)
             trim_cur.setPosition(0)
             trim_cur.setPosition(cut, QTextCursor.KeepAnchor)
             trim_cur.removeSelectedText()
 
-            # Restore shifted cursor smoothly so typing continues seamlessly
-            doc_max = max(0, self.editor.document().characterCount() - 1)
+            # Restore shifted cursor smoothly so typing/pasting continues seamlessly at bottom
+            doc_max = max(0, doc.characterCount() - 1)
             new_anchor = max(0, min(doc_max, old_anchor - cut))
             new_pos = max(0, min(doc_max, old_pos - cut))
             restore_cur = self.editor.textCursor()
@@ -855,9 +889,19 @@ class TextWriterWorkspace(QWidget):
             self.editor.setTextCursor(restore_cur)
         finally:
             if big_purge:
-                self.editor.document().setUndoRedoEnabled(True)
+                doc.setUndoRedoEnabled(True)
             self.editor.blockSignals(False)
             self._is_trimming = False
+
+        blocks_after = doc.blockCount()
+        purged_blocks = max(0, blocks_before - blocks_after)
+        if purged_blocks > 0:
+            self._purged_lines_offset += purged_blocks
+            self._inline_word_offset = 0
+        else:
+            self._inline_word_offset += len(purged_chunk.split())
+        self.highlighter.set_line_offset(self._purged_lines_offset, self._inline_word_offset)
+        self.editor.ensureCursorVisible()
 
         self.total_purged_chars += cut
 
@@ -869,10 +913,10 @@ class TextWriterWorkspace(QWidget):
         self.lbl_status.setText(
             f"Auto-purged oldest {cut:,} chars (limit {self._pages_limit} pages / {self._max_chars:,} chars) — keeping editor smooth."
         )
-        return cut
+        return cut, kept_text
 
-    def _update_stats(self) -> None:
-        text = self.editor.toPlainText()
+    def _update_stats(self, precomputed_text: Optional[str] = None) -> None:
+        text = self.editor.toPlainText() if precomputed_text is None else precomputed_text
         stats = compute_text_stats(text, pages=self._pages_limit, chars_per_page=self._chars_per_page)
         self.prog_buffer.setValue(int(round(stats.fill_percent)))
         if hasattr(self, "lbl_buf_hdr"):
@@ -880,7 +924,8 @@ class TextWriterWorkspace(QWidget):
         self.lbl_pages_stat.setText(f"Pages: {stats.pages_used:.2f} / {self._pages_limit}.0")
         self.lbl_chars_stat.setText(f"Chars: {stats.chars:,} / {stats.max_chars:,}")
         self.lbl_words_stat.setText(f"Words: {stats.words:,}  •  Lines: {stats.lines:,}")
-        self.lbl_purged_stat.setText(f"Auto-purged: {self.total_purged_chars:,} chars")
+        line_note = f" • {self._purged_lines_offset:,} lines" if self._purged_lines_offset > 0 else ""
+        self.lbl_purged_stat.setText(f"Auto-purged: {self.total_purged_chars:,} chars{line_note}")
 
     def _update_preview(self) -> None:
         if self.preview_container.isHidden():
@@ -904,7 +949,7 @@ class TextWriterWorkspace(QWidget):
         theme = get_current_theme()
         cur = QTextCursor(doc)
         blk = doc.begin()
-        blk_idx = 0
+        blk_idx = self._purged_lines_offset
         word_re = re.compile(r"\S+")
 
         cur.beginEditBlock()
@@ -1139,6 +1184,7 @@ class TextWriterWorkspace(QWidget):
                 "pages": self._pages_limit,
                 "color_mode": self._color_mode,
                 "color_seed": self._color_seed,
+                "purged_lines": self._purged_lines_offset,
             }]
             self._active_note_idx = 0
             return
@@ -1147,6 +1193,7 @@ class TextWriterWorkspace(QWidget):
         self._note_tabs[idx]["pages"] = self._pages_limit
         self._note_tabs[idx]["color_mode"] = self._color_mode
         self._note_tabs[idx]["color_seed"] = self._color_seed
+        self._note_tabs[idx]["purged_lines"] = self._purged_lines_offset
 
     def _load_active_tab_into_editor(self) -> None:
         if not self._note_tabs:
@@ -1170,6 +1217,9 @@ class TextWriterWorkspace(QWidget):
         self.combo_color_mode.setCurrentIndex(idx_cm if idx_cm >= 0 else 0)
         self.combo_color_mode.blockSignals(False)
         self.btn_shuffle_colors.setEnabled(self._color_mode in ("line", "word"))
+        self._purged_lines_offset = max(0, int(tab.get("purged_lines") or 0))
+        self._inline_word_offset = 0
+        self.highlighter.set_line_offset(self._purged_lines_offset, 0)
         self.highlighter.set_color_mode(self._color_mode, self._color_seed)
 
         self.editor.blockSignals(True)
@@ -1509,6 +1559,9 @@ class TextWriterWorkspace(QWidget):
                 return
         self.current_file_path = ""
         self.total_purged_chars = 0
+        self._purged_lines_offset = 0
+        self._inline_word_offset = 0
+        self.highlighter.set_line_offset(0, 0)
         self.editor.clear()
         self._save_draft_only()
         self.lbl_status.setText("Started a fresh blank Markdown note.")
@@ -1538,6 +1591,9 @@ class TextWriterWorkspace(QWidget):
                 cut = compute_trim_pos(content, self._max_chars)
                 kept = content[cut:]
                 self.total_purged_chars += cut
+                self._purged_lines_offset += content[:cut].count("\n")
+                self._inline_word_offset = 0
+                self.highlighter.set_line_offset(self._purged_lines_offset, 0)
                 self.editor.setPlainText(kept)
                 self.lbl_status.setText(
                     f"Opened {os.path.basename(p)} (kept latest {len(kept):,} chars; trimmed older {cut:,} chars)."

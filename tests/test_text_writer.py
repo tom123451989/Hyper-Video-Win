@@ -395,3 +395,67 @@ def test_text_writer_tab_close_confirm_and_index_shift(qapp, tmp_path, monkeypat
     assert tw._active_note_idx == 1
     assert tw.editor.toPlainText() == "Tab Three Active"
     win.close()
+
+
+def test_text_writer_rolling_full_buffer_colors_and_scroll_keep_advancing(qapp, tmp_path, monkeypatch):
+    """Pasting identical lines past 100% capacity must keep advancing colors and keep bottom visible."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    db_path = str(tmp_path / "tw_rolling_scroll.db")
+    win = MainWindow(db_path=db_path)
+    try:
+        win.resize(980, 620)
+        win.show()
+        win.switch_app("textwriter")
+        qapp.processEvents()
+
+        tw = win.textwriter_workspace
+        # Configure 2-page rolling cap (6,000 chars), Random Word Colors, End custom paste key + newline
+        tw.combo_pages.setCurrentIndex(tw.combo_pages.findData(2))
+        tw.combo_color_mode.setCurrentIndex(tw.combo_color_mode.findData("word"))
+        tw.combo_paste_sep.setCurrentIndex(tw.combo_paste_sep.findData("newline"))
+        tw.combo_paste_delay.setCurrentIndex(tw.combo_paste_delay.findData(0))
+
+        mantra = "Om Hreem Shreem Kleem Sarvada Mantra Practice Line " * 4  # ~200 chars/line
+        cb_cls = type(qapp.clipboard())
+        monkeypatch.setattr(cb_cls, "text", lambda _self, *args, **kwargs: mantra)
+
+        tw.editor.clear()
+        tw.btn_map_paste_key.click()
+        QTest.keyClick(tw, Qt.Key_End)
+        tw.editor.setFocus()
+        qapp.processEvents()
+
+        # Hold End past 2-page capacity (60 pastes = ~12,000 chars -> ~6,000 purged!)
+        for idx in range(60):
+            ev = QKeyEvent(QEvent.KeyPress, Qt.Key_End, Qt.NoModifier, "", autorep=(idx > 0))
+            QApplication.sendEvent(tw.editor, ev)
+        qapp.processEvents()
+
+        assert tw.total_purged_chars > 4000
+        assert len(tw.editor.toPlainText()) <= tw._max_chars
+
+        # Inspect applied syntax-highlighter foreground colors on the last 6 non-empty blocks.
+        # Before the fix, every visible mantra row shared the exact same blockNumber() color sequence!
+        doc = tw.editor.document()
+        first_word_colors = []
+        blk = doc.lastBlock()
+        while blk.isValid() and len(first_word_colors) < 6:
+            if blk.text().strip():
+                layout = blk.layout()
+                ranges = layout.formats() if layout is not None else []
+                first_word_colors.append(ranges[0].format.foreground().color().name() if ranges else "")
+            blk = blk.previous()
+
+        assert len(first_word_colors) == 6
+        assert len(set(first_word_colors)) >= 5, f"Expected distinct rolling word colors at 100%, got {first_word_colors}"
+
+        # Cursor and scrollbar stay at bottom after rolling trims
+        vbar = tw.editor.verticalScrollBar()
+        assert vbar.maximum() > 0
+        assert vbar.value() >= vbar.maximum() - 2
+        assert tw.editor.textCursor().position() == max(0, doc.characterCount() - 1)
+    finally:
+        win.close()
