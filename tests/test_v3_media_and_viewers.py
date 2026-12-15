@@ -145,7 +145,7 @@ def test_custom_installer_ui_steps():
     _app()
     from installer_app.setup_ui import APP_VERSION, CustomSetupWindow
 
-    assert APP_VERSION == "4.0.0"
+    assert APP_VERSION == "4.0.1"
     setup = CustomSetupWindow()
     assert setup.stack.count() == 3
     assert setup.stack.currentIndex() == 0
@@ -157,4 +157,67 @@ def test_custom_installer_ui_steps():
     setup._on_backend_done(0, "")
     assert setup.stack.currentIndex() == 2
     assert setup.prog_bar.value() == 100
+    setup.close()
+
+
+def test_custom_installer_real_zip_progress(tmp_path, monkeypatch):
+    import zipfile
+    import pytest
+    from PySide6.QtWidgets import QApplication
+    import installer_app.setup_ui as setup_mod
+
+    app = _app()
+
+    # Pre-populate target_dir with a huge stale file to ensure progress NEVER jumps based on existing disk bytes
+    dest_dir = tmp_path / "InstallDest"
+    dest_dir.mkdir()
+    (dest_dir / "old_stale_blob.bin").write_bytes(b"X" * 2_000_000)
+
+    payload_zip = tmp_path / "HyperSetTools_Payload.zip"
+    with zipfile.ZipFile(payload_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("HyperVideoWin.exe", b"MZ" + b"\x00" * 524_288)
+        zf.writestr("_internal/runtime.dll", b"DLL" + b"\x01" * 524_288)
+        zf.writestr("source/main.py", "print('hello')\n")
+
+    progress_samples = []
+    extracted_bytes = setup_mod.extract_payload_zip(
+        str(payload_zip),
+        str(dest_dir),
+        progress_cb=lambda w, tot, df, tf, rel: progress_samples.append((w, tot, df, tf)),
+    )
+    assert extracted_bytes > 1_000_000
+    assert (dest_dir / "HyperVideoWin.exe").is_file()
+    assert (dest_dir / "source" / "main.py").is_file()
+    # Must show real incremental byte ticks (<100% mid-stream, ==100% at end)
+    ratios = [w / tot for w, tot, _, _ in progress_samples]
+    assert ratios[0] < 0.85
+    assert ratios[-1] == 1.0
+
+    # Zip-slip guard
+    bad_zip = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("../escape.txt", "bad")
+    with pytest.raises(RuntimeError):
+        setup_mod.extract_payload_zip(str(bad_zip), str(dest_dir))
+
+    # Full widget extraction flow with mocked registry/shortcuts & stop_running_app
+    setup = setup_mod.CustomSetupWindow()
+    setup.edit_dir.setText(str(dest_dir))
+    setup.chk_keep_db.setChecked(True)
+    monkeypatch.setattr(setup_mod, "_res_path", lambda rel: str(payload_zip) if rel.endswith(".zip") else str(tmp_path / rel))
+    monkeypatch.setattr(setup_mod, "stop_running_app", lambda: None)
+    monkeypatch.setattr(setup_mod, "register_installed_app", lambda *a, **kw: None)
+
+    setup.start_install()
+    assert setup.prog_bar.value() == 0
+    for _ in range(150):
+        app.processEvents()
+        if setup.stack.currentIndex() == 2:
+            break
+        import time as _t
+        _t.sleep(0.02)
+
+    assert setup.stack.currentIndex() == 2
+    assert setup.prog_bar.value() == 100
+    assert not (dest_dir / "old_stale_blob.bin").exists()
     setup.close()

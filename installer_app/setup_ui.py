@@ -1,9 +1,9 @@
-"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v4.0.0 (Aurora Studio).
+"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v4.0.1 (Aurora Studio).
 
-Hybrid Architecture:
+Native Single-Pass Architecture:
   - Step 1: Hero Welcome screen (Icon, Version, Install CTA, Customize options drawer)
-  - Step 2: Animated Progress screen tracking real directory byte growth while executing
-            the silent Inno Setup backend (or offline test simulation)
+  - Step 2: Real-Time Byte & File Progress screen streaming HyperSetTools_Payload.zip
+            directly to the target folder (0-100%, zero nested payload EXE popups)
   - Step 3: Completion screen with animated QPainter checkmark + Launch App CTA
 """
 
@@ -14,8 +14,8 @@ import os
 import subprocess
 import sys
 import threading
-import time
-from typing import Optional
+import zipfile
+from typing import Callable, Optional
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, QVariantAnimation, QEasingCurve, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
@@ -36,8 +36,29 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-APP_NAME = "Hyper Set Tools"
-APP_VERSION = "4.0.0"
+try:
+    from win_integration import (
+        APP_EXE_NAME,
+        APP_NAME,
+        APP_VERSION,
+        clean_previous_install_files,
+        default_install_dir,
+        delete_user_database,
+        register_installed_app,
+        stop_running_app,
+    )
+except ImportError:
+    from installer_app.win_integration import (
+        APP_EXE_NAME,
+        APP_NAME,
+        APP_VERSION,
+        clean_previous_install_files,
+        default_install_dir,
+        delete_user_database,
+        register_installed_app,
+        stop_running_app,
+    )
+
 APP_SUBTITLE = "Aurora Studio • 11-in-1 Desktop Video, Mantra, Markdown, PDF, Grid & Spreadsheet Suite"
 
 
@@ -51,22 +72,54 @@ def _res_path(rel_path: str) -> str:
 
 
 def _default_install_dir() -> str:
-    local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return os.path.join(local, "Programs", APP_NAME)
+    return default_install_dir()
 
 
-def _dir_size_bytes(path: str) -> int:
-    total = 0
-    try:
-        for dp, _, fns in os.walk(path):
-            for fn in fns:
-                try:
-                    total += os.path.getsize(os.path.join(dp, fn))
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    return total
+def extract_payload_zip(
+    zip_path: str,
+    target_dir: str,
+    progress_cb: Optional[Callable[[int, int, int, int, str], None]] = None,
+) -> int:
+    """Stream-extract *zip_path* into *target_dir*, reporting exact byte & file counts."""
+    os.makedirs(target_dir, exist_ok=True)
+    target_real = os.path.realpath(target_dir)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = [info for info in zf.infolist() if not info.is_dir()]
+        total_files = len(infos)
+        total_bytes = max(1, sum(max(0, info.file_size) for info in infos))
+        bytes_written = 0
+        done_files = 0
+        buf_size = 256 * 1024
+
+        for info in zf.infolist():
+            rel = info.filename.replace("\\", "/").lstrip("/")
+            if not rel:
+                continue
+            dest = os.path.realpath(os.path.join(target_real, rel))
+            if dest != target_real and not dest.startswith(target_real + os.sep):
+                raise RuntimeError(f"Unsafe archive entry path: {info.filename}")
+
+            if info.is_dir():
+                os.makedirs(dest, exist_ok=True)
+                continue
+
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with zf.open(info, "r") as src, open(dest, "wb") as dst:
+                while True:
+                    chunk = src.read(buf_size)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    bytes_written += len(chunk)
+                    if progress_cb is not None:
+                        progress_cb(bytes_written, total_bytes, done_files, total_files, rel)
+
+            done_files += 1
+            if progress_cb is not None:
+                progress_cb(bytes_written, total_bytes, done_files, total_files, rel)
+
+    return total_bytes
 
 
 class AnimatedCheckmark(QWidget):
@@ -140,10 +193,16 @@ class CustomSetupWindow(QWidget):
         self._expected_bytes = self._load_expected_bytes()
         self._installing = False
         self._target_dir = _default_install_dir()
+        self._progress_lock = threading.Lock()
+        self._progress_state = {
+            "pct": 0,
+            "stage": "Preparing installer...",
+            "detail": "",
+        }
         self._install_finished.connect(self._on_backend_done)
 
         self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(120)
+        self._poll_timer.setInterval(50)
         self._poll_timer.timeout.connect(self._update_progress_telemetry)
 
         self._build_ui()
@@ -439,78 +498,99 @@ class CustomSetupWindow(QWidget):
         if d:
             self.edit_dir.setText(os.path.join(d, APP_NAME) if os.path.basename(d) != APP_NAME else d)
 
+    def _set_progress_state(self, pct: int, stage: str, detail: str = "") -> None:
+        with self._progress_lock:
+            self._progress_state["pct"] = max(0, min(100, int(pct)))
+            self._progress_state["stage"] = stage
+            self._progress_state["detail"] = detail
+
     def start_install(self) -> None:
         self._target_dir = self.edit_dir.text().strip() or _default_install_dir()
-        payload_exe = _res_path(os.path.join("build", "HyperSetTools_InnoPayload.exe"))
-        if not os.path.exists(payload_exe):
+        payload_zip = _res_path(os.path.join("build", "HyperSetTools_Payload.zip"))
+        if not os.path.exists(payload_zip):
             QMessageBox.critical(
                 self,
                 "Installer Payload Missing",
-                f"Expected Inno Setup payload not found:\n{payload_exe}\nPlease rebuild via build_release.py.",
+                f"Expected application payload not found:\n{payload_zip}\nPlease rebuild via build_release.py.",
             )
             return
 
         self._installing = True
         self.btn_close.setEnabled(False)
         self.lbl_dest_info.setText(f"Destination: {self._target_dir}")
-        self.prog_bar.setValue(4)
-        self.lbl_pct.setText("4%")
-        self.lbl_stage.setText("Starting silent Windows 11 installation engine...")
+        self._set_progress_state(0, "Preparing installation directory...", f"Destination: {self._target_dir}")
+        self.prog_bar.setValue(0)
+        self.lbl_pct.setText("0%")
+        self.lbl_stage.setText("Preparing installation directory...")
         self.stack.setCurrentIndex(1)
         self._poll_timer.start()
 
-        tasks = []
-        if self.chk_desktop.isChecked():
-            tasks.append("desktopicon")
-        if self.chk_startmenu.isChecked():
-            tasks.append("startmenuicon")
-        if self.chk_path.isChecked():
-            tasks.append("addtopath")
-        tasks_arg = ",".join(tasks)
-        fresh_arg = "0" if self.chk_keep_db.isChecked() else "1"
+        target_dir = self._target_dir
+        opt_desktop = self.chk_desktop.isChecked()
+        opt_startmenu = self.chk_startmenu.isChecked()
+        opt_path = self.chk_path.isChecked()
+        opt_keep_db = self.chk_keep_db.isChecked()
 
-        cmd = [
-            payload_exe,
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/CLOSEAPPLICATIONS",
-            f"/DIR={self._target_dir}",
-            f"/TASKS={tasks_arg}",
-            f"/freshdata={fresh_arg}",
-        ]
-
-        def _worker():
+        def _worker() -> None:
             try:
-                kw = {}
-                if os.name == "nt":
-                    kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                proc = subprocess.run(cmd, capture_output=True, text=True, **kw)
-                err_txt = (proc.stderr or proc.stdout or "").strip()
-                self._install_finished.emit(int(proc.returncode), err_txt)
+                self._set_progress_state(1, "Closing any running instances...", f"Destination: {target_dir}")
+                stop_running_app()
+
+                self._set_progress_state(2, "Cleaning previous application files...", f"Destination: {target_dir}")
+                clean_previous_install_files(target_dir)
+
+                if not opt_keep_db:
+                    self._set_progress_state(3, "Resetting user database (Fresh Start)...", f"Destination: {target_dir}")
+                    delete_user_database()
+
+                self._set_progress_state(4, "Starting archive extraction...", f"Destination: {target_dir}")
+
+                def _on_extract_progress(
+                    written: int, total: int, done_files: int, total_files: int, rel_name: str
+                ) -> None:
+                    frac = min(1.0, max(0.0, written / float(max(1, total))))
+                    pct = 4 + int(round(frac * 86))
+                    mb_done = written / (1024 * 1024)
+                    mb_tot = total / (1024 * 1024)
+                    fname = os.path.basename(rel_name)
+                    self._set_progress_state(
+                        min(90, pct),
+                        f"Extracting files ({done_files:,} / {total_files:,}) — {mb_done:.1f} / {mb_tot:.1f} MB",
+                        f"Installing: {fname}",
+                    )
+
+                extracted_bytes = extract_payload_zip(payload_zip, target_dir, progress_cb=_on_extract_progress)
+
+                self._set_progress_state(
+                    92,
+                    "Creating Start Menu & Desktop shortcuts (AppUserModelID)...",
+                    f"Destination: {target_dir}",
+                )
+                register_installed_app(
+                    target_dir,
+                    total_bytes=extracted_bytes,
+                    desktop=opt_desktop,
+                    startmenu=opt_startmenu,
+                    add_path=opt_path,
+                )
+
+                self._set_progress_state(98, "Finalizing Windows Installed Apps registration...", f"Destination: {target_dir}")
+                self._install_finished.emit(0, "")
             except Exception as exc:
                 self._install_finished.emit(-1, str(exc))
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _update_progress_telemetry(self) -> None:
-        written = _dir_size_bytes(self._target_dir)
-        ratio = min(0.95, written / float(max(1, self._expected_bytes)))
-        cur = self.prog_bar.value()
-        target_pct = max(cur, min(95, int(4 + ratio * 91)))
-        # Keep steady gentle heartbeat if extracting compressed payload header
-        if target_pct == cur and cur < 88:
-            target_pct = cur + 1
-        self.prog_bar.setValue(target_pct)
-        self.lbl_pct.setText(f"{target_pct}%")
-        if target_pct < 25:
-            self.lbl_stage.setText("Preparing installer & verifying directories...")
-        elif target_pct < 75:
-            self.lbl_stage.setText("Extracting files & bundled libraries...")
-        elif target_pct < 90:
-            self.lbl_stage.setText("Configuring Desktop & Start Menu shortcuts (AppUserModelID)...")
-        else:
-            self.lbl_stage.setText("Registering Windows Installed Apps & uninstaller...")
+        with self._progress_lock:
+            pct = self._progress_state["pct"]
+            stage = self._progress_state["stage"]
+            detail = self._progress_state["detail"]
+        self.prog_bar.setValue(pct)
+        self.lbl_pct.setText(f"{pct}%")
+        self.lbl_stage.setText(stage)
+        if detail:
+            self.lbl_dest_info.setText(detail)
 
     def _on_backend_done(self, exit_code: int, err_txt: str) -> None:
         self._poll_timer.stop()
@@ -529,13 +609,13 @@ class CustomSetupWindow(QWidget):
         self.lbl_pct.setText("100%")
         self.lbl_stage.setText("Completed!")
         self.lbl_done_sub.setText(
-            f"Installed cleanly to:\n{self._target_dir}\n\nRegistered in Windows Installed Apps with unins000.exe & taskbar grouping."
+            f"Installed cleanly to:\n{self._target_dir}\n\nRegistered in Windows Installed Apps with native uninstaller & taskbar grouping."
         )
         self.stack.setCurrentIndex(2)
         self.check_anim.play()
 
     def _launch_installed_app(self) -> None:
-        exe_path = os.path.join(self._target_dir, "HyperVideoWin.exe")
+        exe_path = os.path.join(self._target_dir, APP_EXE_NAME)
         if os.path.isfile(exe_path):
             subprocess.Popen([exe_path], cwd=self._target_dir)
         self.close()

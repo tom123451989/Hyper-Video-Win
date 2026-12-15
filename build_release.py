@@ -1,12 +1,13 @@
-"""One-Click Release Automation Script for Hyper Set Tools v4.0.0 Aurora Studio (Windows).
+"""One-Click Release Automation Script for Hyper Set Tools v4.0.1 Aurora Studio (Windows).
 
 Builds:
   1. Multi-resolution icon (resources/icon.ico, resources/icon.png)
-  2. PE version metadata (build/file_version_info.txt & setup_version_info.txt)
+  2. PE version metadata (build/file_version_info.txt, uninstall_version_info.txt, setup_version_info.txt)
   3. Main application --onedir bundle via PyInstaller -> dist/HyperVideoWin/
-  4. Silent Inno Setup 7 backend payload -> build/HyperSetTools_InnoPayload.exe
-  5. Standalone Frameless Windows 11 Setup Bootstrapper -> release/HyperSetTools_Setup.exe
-  6. Portable Windows x64 archive -> release/HyperSetTools_Win64_Portable.zip
+  4. Native Windows uninstaller -> build/HyperSetTools_Uninstall.exe
+  5. Single-pass payload archive -> build/HyperSetTools_Payload.zip & payload_meta.json
+  6. Standalone Frameless Windows 11 Setup Bootstrapper -> release/HyperSetTools_Setup.exe
+  7. Portable Windows x64 archive -> release/HyperSetTools_Win64_Portable.zip
 """
 
 from __future__ import annotations
@@ -19,8 +20,8 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = "4.0.0"
-VERSION_TUPLE = (4, 0, 0, 0)
+VERSION = "4.0.1"
+VERSION_TUPLE = (4, 0, 1, 0)
 
 
 def _run(cmd: list[str], cwd: str = ROOT) -> None:
@@ -69,28 +70,78 @@ VSVersionInfo(
         f.write(content)
 
 
-def _find_iscc() -> str:
-    found = shutil.which("ISCC") or shutil.which("iscc")
-    if found and os.path.exists(found):
-        return found
-    for cand in (
-        r"C:\Program Files\Inno Setup 7\ISCC.exe",
-        r"C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
-        r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-    ):
-        if os.path.exists(cand):
-            return cand
-    raise FileNotFoundError("Inno Setup compiler (ISCC.exe) not found.")
-
-
-def _dir_size(path: str) -> int:
-    total = 0
-    for dp, _, fns in os.walk(path):
+def _add_dir_to_zip(zf: zipfile.ZipFile, src_dir: str, arc_prefix: str = "") -> tuple[int, int]:
+    total_bytes = 0
+    total_files = 0
+    for dp, dns, fns in os.walk(src_dir):
+        dns[:] = [d for d in dns if d != "__pycache__"]
         for fn in fns:
-            p = os.path.join(dp, fn)
-            if os.path.isfile(p):
-                total += os.path.getsize(p)
-    return total
+            if fn.endswith((".pyc", ".pyo")):
+                continue
+            fp = os.path.join(dp, fn)
+            if not os.path.isfile(fp):
+                continue
+            rel = os.path.relpath(fp, src_dir)
+            arc = os.path.join(arc_prefix, rel) if arc_prefix else rel
+            zf.write(fp, arc.replace("\\", "/"))
+            total_bytes += os.path.getsize(fp)
+            total_files += 1
+    return total_bytes, total_files
+
+
+def _build_payload_archive(dist_app_dir: str, uninstall_exe: str, out_zip: str) -> tuple[int, int]:
+    total_bytes = 0
+    total_files = 0
+    os.makedirs(os.path.dirname(out_zip), exist_ok=True)
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=3) as zf:
+        def add_file(src_path: str, arc_path: str) -> None:
+            nonlocal total_bytes, total_files
+            if os.path.isfile(src_path):
+                zf.write(src_path, arc_path.replace("\\", "/"))
+                total_bytes += os.path.getsize(src_path)
+                total_files += 1
+
+        # Main --onedir application runtime
+        b, n = _add_dir_to_zip(zf, dist_app_dir, "")
+        total_bytes += b
+        total_files += n
+
+        # Native uninstaller & FFmpeg binaries
+        add_file(uninstall_exe, os.path.basename(uninstall_exe))
+        for ff in ("ffmpeg.exe", "ffprobe.exe"):
+            add_file(os.path.join(ROOT, "vendor", "ffmpeg", ff), ff)
+
+        add_file(os.path.join(ROOT, "resources", "icon.ico"), "resources/icon.ico")
+        add_file(os.path.join(ROOT, "resources", "icon.png"), "resources/icon.png")
+        add_file(os.path.join(ROOT, "docs", "USER_GUIDE.html"), "docs/USER_GUIDE.html")
+        add_file(os.path.join(ROOT, "setup_environment.bat"), "setup_environment.bat")
+
+        # Bundled developer source tree ({app}/source)
+        root_source_files = (
+            "main.py",
+            "HyperVideoWin.spec",
+            "build_release.py",
+            "installer.iss",
+            "create_icon.py",
+            "run_app.bat",
+            "setup_environment.bat",
+            "README.md",
+            "DESIGN.md",
+            "requirements.txt",
+            "install_linux.sh",
+            "install_macos.command",
+            "Multi_Round_Video_Speed_Up_+_Join.ipynb",
+        )
+        for rel in root_source_files:
+            add_file(os.path.join(ROOT, rel), f"source/{rel}")
+        for sub_dir in ("core", "gui", "installer_app", "tests", "linux", "macos", "docs", "resources"):
+            sub_path = os.path.join(ROOT, sub_dir)
+            if os.path.isdir(sub_path):
+                b, n = _add_dir_to_zip(zf, sub_path, f"source/{sub_dir}")
+                total_bytes += b
+                total_files += n
+
+    return total_bytes, total_files
 
 
 def main() -> None:
@@ -107,6 +158,11 @@ def main() -> None:
         "Hyper Set Tools - 11-in-1 Desktop Media, Mantra & Productivity Suite",
     )
     _write_pe_version_file(
+        os.path.join(ROOT, "build", "uninstall_version_info.txt"),
+        "HyperSetTools_Uninstall.exe",
+        "Hyper Set Tools Uninstaller",
+    )
+    _write_pe_version_file(
         os.path.join(ROOT, "build", "setup_version_info.txt"),
         "HyperSetTools_Setup.exe",
         "Hyper Set Tools Windows 11 Installer",
@@ -121,17 +177,31 @@ def main() -> None:
     if not os.path.isfile(main_exe):
         raise FileNotFoundError(f"Expected --onedir executable not found: {main_exe}")
 
-    # 4. Write uncompressed footprint telemetry for smooth installer progress bar
-    expected_bytes = _dir_size(dist_app_dir) + 120_000_000  # incl. ffmpeg + bundled source
-    with open(os.path.join(ROOT, "build", "payload_meta.json"), "w", encoding="utf-8") as f:
-        json.dump({"version": VERSION, "expected_bytes": expected_bytes}, f, indent=2)
+    # 4. Build Lightweight Native Windows Uninstaller
+    build_dir = os.path.join(ROOT, "build")
+    os.makedirs(build_dir, exist_ok=True)
+    _run(
+        [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--clean",
+            "-y",
+            "--distpath",
+            build_dir,
+            os.path.join("installer_app", "Uninstaller.spec"),
+        ]
+    )
+    uninstall_exe = os.path.join(build_dir, "HyperSetTools_Uninstall.exe")
+    if not os.path.isfile(uninstall_exe):
+        raise FileNotFoundError(f"Native uninstaller not generated: {uninstall_exe}")
 
-    # 5. Compile Silent Inno Setup Payload
-    iscc = _find_iscc()
-    _run([iscc, "installer.iss"])
-    payload_exe = os.path.join(ROOT, "build", "HyperSetTools_InnoPayload.exe")
-    if not os.path.isfile(payload_exe):
-        raise FileNotFoundError(f"Inno Setup payload not generated: {payload_exe}")
+    # 5. Package Single-Pass Payload Archive & Exact Byte Telemetry
+    payload_zip = os.path.join(build_dir, "HyperSetTools_Payload.zip")
+    expected_bytes, total_files = _build_payload_archive(dist_app_dir, uninstall_exe, payload_zip)
+    with open(os.path.join(build_dir, "payload_meta.json"), "w", encoding="utf-8") as f:
+        json.dump({"version": VERSION, "expected_bytes": expected_bytes, "total_files": total_files}, f, indent=2)
+    print(f">>> Payload archive ready: {payload_zip} ({total_files:,} files, {expected_bytes / (1024 * 1024):.1f} MB uncompressed)")
 
     # 6. Build Standalone Frameless Windows 11 Custom Installer Bootstrapper
     release_dir = os.path.join(ROOT, "release")

@@ -8,7 +8,7 @@ ROOT_DIR = os.path.dirname(os.path.abspath(SPECPATH))
 added_files = [
     (os.path.join(ROOT_DIR, 'resources', 'icon.png'), 'resources'),
     (os.path.join(ROOT_DIR, 'resources', 'icon.ico'), 'resources'),
-    (os.path.join(ROOT_DIR, 'build', 'HyperSetTools_InnoPayload.exe'), 'build'),
+    (os.path.join(ROOT_DIR, 'build', 'HyperSetTools_Payload.zip'), 'build'),
     (os.path.join(ROOT_DIR, 'build', 'payload_meta.json'), 'build'),
 ]
 
@@ -22,7 +22,7 @@ a = Analysis(
     pathex=[SPECPATH],
     binaries=[],
     datas=added_files,
-    hiddenimports=['PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets'],
+    hiddenimports=['PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets', 'win_integration'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
