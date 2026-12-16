@@ -16,7 +16,7 @@ else:  # pragma: no cover - non-Windows stubs for CI unit tests
     winreg = None  # type: ignore[assignment]
 
 APP_NAME = "Hyper Set Tools"
-APP_VERSION = "4.0.1"
+APP_VERSION = "4.0.2"
 APP_PUBLISHER = "Chotu TPP"
 APP_EXE_NAME = "HyperVideoWin.exe"
 UNINSTALL_EXE_NAME = "HyperSetTools_Uninstall.exe"
@@ -263,6 +263,106 @@ def update_user_path(target_dir: str, add: bool = True) -> None:
         pass
 
 
+def _find_stale_hklm_uninstall_entries() -> list[tuple[str, int, str]]:
+    """Return list of (subkey, wow_flag, reg_view_arg) found under HKLM Uninstall."""
+    if os.name != "nt" or winreg is None:
+        return []
+    wow64 = getattr(winreg, "KEY_WOW64_64KEY", 0x0100)
+    wow32 = getattr(winreg, "KEY_WOW64_32KEY", 0x0200)
+    base = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    known_tails = {s.rsplit("\\", 1)[-1].lower() for s in (UNINSTALL_REG_SUBKEY, *LEGACY_UNINSTALL_SUBKEYS)}
+    found: list[tuple[str, int, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    for wow_flag, reg_arg in ((wow64, "/reg:64"), (wow32, "/reg:32")):
+        try:
+            bk = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base, 0, winreg.KEY_READ | wow_flag)
+        except OSError:
+            continue
+        with bk:
+            try:
+                num_sub = winreg.QueryInfoKey(bk)[0]
+            except OSError:
+                num_sub = 0
+            for i in range(num_sub):
+                try:
+                    sub_tail = winreg.EnumKey(bk, i)
+                except OSError:
+                    continue
+                matched = sub_tail.lower() in known_tails
+                if not matched:
+                    try:
+                        with winreg.OpenKey(bk, sub_tail, 0, winreg.KEY_READ) as sk:
+                            dn, _ = winreg.QueryValueEx(sk, "DisplayName")
+                            dn_low = str(dn).strip().lower()
+                            if dn_low.startswith("hyper set tools") or dn_low.startswith("hypervideo win"):
+                                matched = True
+                    except OSError:
+                        pass
+                if matched:
+                    full_sub = f"{base}\\{sub_tail}"
+                    if (full_sub.lower(), reg_arg) not in seen:
+                        seen.add((full_sub.lower(), reg_arg))
+                        found.append((full_sub, wow_flag, reg_arg))
+    return found
+
+
+def cleanup_stale_hklm_uninstall_entries(allow_elevation: bool = True) -> bool:
+    """Delete stale HKLM Uninstall keys (e.g. old Inno Setup installs) so Programs & Features shows 1 entry."""
+    entries = _find_stale_hklm_uninstall_entries()
+    if not entries or winreg is None:
+        return True
+
+    remaining: list[tuple[str, str]] = []
+    for full_sub, wow_flag, reg_arg in entries:
+        try:
+            winreg.DeleteKeyEx(winreg.HKEY_LOCAL_MACHINE, full_sub, wow_flag, 0)
+        except OSError:
+            remaining.append((full_sub, reg_arg))
+
+    if not remaining:
+        return True
+    if not allow_elevation or os.name != "nt":
+        return False
+
+    # Run one elevated cmd.exe /c reg delete chain via ShellExecuteExW so only 1 UAC prompt appears
+    delete_cmds = " & ".join(f'reg delete "HKLM\\{sub}" /f {reg_arg}' for sub, reg_arg in remaining)
+    try:
+        class _SHELLEXECUTEINFOW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", ctypes.c_uint32),
+                ("fMask", ctypes.c_ulong),
+                ("hwnd", ctypes.c_void_p),
+                ("lpVerb", ctypes.c_wchar_p),
+                ("lpFile", ctypes.c_wchar_p),
+                ("lpParameters", ctypes.c_wchar_p),
+                ("lpDirectory", ctypes.c_wchar_p),
+                ("nShow", ctypes.c_int),
+                ("hInstApp", ctypes.c_void_p),
+                ("lpIDList", ctypes.c_void_p),
+                ("lpClass", ctypes.c_wchar_p),
+                ("hkeyClass", ctypes.c_void_p),
+                ("dwHotKey", ctypes.c_uint32),
+                ("hMonitor", ctypes.c_void_p),
+                ("hProcess", ctypes.c_void_p),
+            ]
+
+        sei = _SHELLEXECUTEINFOW()
+        sei.cbSize = ctypes.sizeof(_SHELLEXECUTEINFOW)
+        sei.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
+        sei.lpVerb = "runas"
+        sei.lpFile = "cmd.exe"
+        sei.lpParameters = f"/c {delete_cmds}"
+        sei.nShow = 0  # SW_HIDE
+        if ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)) and sei.hProcess:
+            ctypes.windll.kernel32.WaitForSingleObject(sei.hProcess, 15000)
+            ctypes.windll.kernel32.CloseHandle(sei.hProcess)
+    except Exception:
+        return False
+
+    return len(_find_stale_hklm_uninstall_entries()) == 0
+
+
 def register_installed_app(target_dir: str, total_bytes: int, desktop: bool, startmenu: bool, add_path: bool) -> None:
     """Create Start Menu/Desktop shortcuts, update PATH, and register Windows Installed Apps."""
     exe_path = os.path.join(target_dir, APP_EXE_NAME)
@@ -312,12 +412,13 @@ def register_installed_app(target_dir: str, total_bytes: int, desktop: bool, sta
         update_user_path(target_dir, add=True)
 
     if os.name == "nt" and winreg is not None:
-        # Clean legacy entries if any
+        # Clean legacy/duplicate entries in both HKCU and stale HKLM Inno installs
         for old_key in LEGACY_UNINSTALL_SUBKEYS:
             try:
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, old_key)
             except OSError:
                 pass
+        cleanup_stale_hklm_uninstall_entries(allow_elevation=True)
 
         estimated_kb = max(1024, int(total_bytes // 1024))
         install_date = datetime.date.today().strftime("%Y%m%d")
@@ -335,7 +436,7 @@ def register_installed_app(target_dir: str, total_bytes: int, desktop: bool, sta
             winreg.SetValueEx(key, "NoRepair", 0, winreg.REG_DWORD, 1)
 
 
-def unregister_installed_app(target_dir: str, delete_db: bool = False) -> None:
+def unregister_installed_app(target_dir: str, delete_db: bool = False, silent: bool = False) -> None:
     """Remove shortcuts, PATH entry, Uninstall registry keys, app folder, and optionally DB."""
     stop_running_app()
 
@@ -358,6 +459,7 @@ def unregister_installed_app(target_dir: str, delete_db: bool = False) -> None:
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, subkey)
             except OSError:
                 pass
+        cleanup_stale_hklm_uninstall_entries(allow_elevation=not silent)
 
     if os.path.isdir(target_dir):
         shutil.rmtree(target_dir, ignore_errors=True)

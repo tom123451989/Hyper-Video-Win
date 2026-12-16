@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
                 # Fallback to inline execution if copy fails
                 pass
 
-    unregister_installed_app(target_dir, delete_db=delete_db)
+    unregister_installed_app(target_dir, delete_db=delete_db, silent=silent)
 
     if getattr(sys, "frozen", False) and is_worker and os.name == "nt":
         # Schedule delayed self-removal of the temp uninstaller executable

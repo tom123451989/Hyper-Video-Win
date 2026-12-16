@@ -145,7 +145,7 @@ def test_custom_installer_ui_steps():
     _app()
     from installer_app.setup_ui import APP_VERSION, CustomSetupWindow
 
-    assert APP_VERSION == "4.0.1"
+    assert APP_VERSION == "4.0.2"
     setup = CustomSetupWindow()
     assert setup.stack.count() == 3
     assert setup.stack.currentIndex() == 0
@@ -221,3 +221,19 @@ def test_custom_installer_real_zip_progress(tmp_path, monkeypatch):
     assert setup.prog_bar.value() == 100
     assert not (dest_dir / "old_stale_blob.bin").exists()
     setup.close()
+
+
+def test_stale_hklm_duplicate_cleanup(monkeypatch):
+    import installer_app.win_integration as wi
+
+    deleted = []
+    if wi.winreg is None:
+        return
+
+    sample = [(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B58F8D69-823E-4B7C-901D-2879E3352A89}_is1", 0x0100, "/reg:64")]
+    monkeypatch.setattr(wi, "_find_stale_hklm_uninstall_entries", lambda: sample)
+    monkeypatch.setattr(wi.winreg, "DeleteKeyEx", lambda root, sub, sam, res: deleted.append((sub, sam)), raising=False)
+
+    assert wi.cleanup_stale_hklm_uninstall_entries(allow_elevation=False) is True
+    assert len(deleted) == 1
+    assert "{B58F8D69-823E-4B7C-901D-2879E3352A89}_is1" in deleted[0][0]

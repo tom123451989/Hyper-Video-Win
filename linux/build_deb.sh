@@ -10,7 +10,7 @@ set -euo pipefail
 
 APP_NAME="Hyper Set Tools"
 PKG_NAME="hypersettools"
-VERSION="4.0.1"
+VERSION="4.0.2"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -103,7 +103,7 @@ Installed-Size: ${INSTALLED_SIZE_KB}
 Depends: ffmpeg, xdg-utils, libxcb-cursor0, libxcb-xinerama0, libxkbcommon-x11-0, libgl1, libegl1, libdbus-1-3, libfontconfig1
 Maintainer: Chotu TPP <https://github.com/tom123451989/Hyper-Video-Win>
 Homepage: https://github.com/tom123451989/Hyper-Video-Win
-Description: Hyper Set Tools v4.0.1 Aurora Studio (11-App Media, Docs, Mantra & Spreadsheet Suite)
+Description: Hyper Set Tools v4.0.2 Aurora Studio (11-App Media, Docs, Mantra & Spreadsheet Suite)
  All-in-one production media, file, Markdown, Mantra Jaap, PDF, grid & spreadsheet suite by Chotu TPP:
   - Aurora Studio Shell: Lazy workspace factory, 44px StudioTopBar tabs, 52px SVG StudioAppDock, Split View & Focus Mode (F11)
   - HyperVideo Win: High-speed multi-round video speedup, stream-copy join, per-job Auto-Chain & telemetry
