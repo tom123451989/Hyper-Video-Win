@@ -100,9 +100,9 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install FFmpeg & Inno Setup
+      - name: Install FFmpeg
         run: |
-          choco install ffmpeg innosetup -y
+          choco install ffmpeg -y
 
       - name: Install dependencies & run automated test suite
         env:
@@ -131,8 +131,63 @@ jobs:
             release/HyperSetTools_Setup.exe
             release/HyperSetTools_Win64_Portable.zip
 
+  build-windows-arm64:
+    runs-on: windows-11-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13 (ARM64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          architecture: "arm64"
+
+      - name: Install Native Windows ARM64 FFmpeg & FFprobe
+        shell: pwsh
+        run: |
+          $url = "https://github.com/tordona/ffmpeg-win-arm64/releases/latest/download/ffmpeg-master-latest-essentials-static-win-arm64.7z"
+          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\ffmpeg-arm64.7z"
+          $sevenZip = Get-Command 7z.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+          if (-not $sevenZip -and (Test-Path "C:\Program Files\7-Zip\7z.exe")) { $sevenZip = "C:\Program Files\7-Zip\7z.exe" }
+          if (-not $sevenZip) {
+            choco install 7zip -y
+            $sevenZip = "C:\Program Files\7-Zip\7z.exe"
+          }
+          $extDir = Join-Path $env:TEMP "ffmpeg-arm64-extracted"
+          New-Item -ItemType Directory -Force -Path $extDir | Out-Null
+          & $sevenZip x "$env:TEMP\ffmpeg-arm64.7z" "-o$extDir" -y | Out-Null
+          $ff = Get-ChildItem $extDir -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty FullName
+          $fp = Get-ChildItem $extDir -Recurse -Filter "ffprobe.exe" | Select-Object -First 1 -ExpandProperty FullName
+          New-Item -ItemType Directory -Force -Path vendor\ffmpeg | Out-Null
+          Copy-Item $ff vendor\ffmpeg\ffmpeg.exe -Force
+          Copy-Item $fp vendor\ffmpeg\ffprobe.exe -Force
+          $vendorAbs = (Resolve-Path vendor\ffmpeg).Path
+          echo $vendorAbs | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install dependencies & run automated test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          python -m pytest tests/ -v
+
+      - name: Build Windows ARM64 --onedir App, Custom Installer & Portable Archive
+        shell: pwsh
+        run: |
+          python build_release.py --arch arm64
+
+      - name: Upload Windows ARM64 Installer & Portable Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperSetTools-Windows-ARM64-Installers
+          path: |
+            release/HyperSetTools_WinARM64_Setup.exe
+            release/HyperSetTools_WinARM64_Portable.zip
+
   publish-release:
-    needs: [build-ubuntu, build-macos, test-windows]
+    needs: [build-ubuntu, build-macos, test-windows, build-windows-arm64]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

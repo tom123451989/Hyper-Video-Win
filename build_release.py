@@ -1,4 +1,4 @@
-"""One-Click Release Automation Script for Hyper Set Tools v4.0.2 Aurora Studio (Windows).
+"""One-Click Release Automation Script for Hyper Set Tools v4.0.3 Aurora Studio (Windows x64 & ARM64).
 
 Builds:
   1. Multi-resolution icon (resources/icon.ico, resources/icon.png)
@@ -6,22 +6,33 @@ Builds:
   3. Main application --onedir bundle via PyInstaller -> dist/HyperVideoWin/
   4. Native Windows uninstaller -> build/HyperSetTools_Uninstall.exe
   5. Single-pass payload archive -> build/HyperSetTools_Payload.zip & payload_meta.json
-  6. Standalone Frameless Windows 11 Setup Bootstrapper -> release/HyperSetTools_Setup.exe
-  7. Portable Windows x64 archive -> release/HyperSetTools_Win64_Portable.zip
+  6. Standalone Frameless Windows 11 Setup Bootstrapper -> release/HyperSetTools[_WinARM64]_Setup.exe
+  7. Portable Windows archive -> release/HyperSetTools_Win64_Portable.zip / WinARM64_Portable.zip
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = "4.0.2"
-VERSION_TUPLE = (4, 0, 2, 0)
+VERSION = "4.0.3"
+VERSION_TUPLE = (4, 0, 3, 0)
+
+
+def resolve_target_arch(arch_arg: str = "") -> str:
+    val = (arch_arg or "").strip().lower()
+    if val in ("arm64", "aarch64"):
+        return "arm64"
+    if val in ("x64", "amd64", "x86_64"):
+        return "x64"
+    return "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
 
 
 def _run(cmd: list[str], cwd: str = ROOT) -> None:
@@ -144,9 +155,16 @@ def _build_payload_archive(dist_app_dir: str, uninstall_exe: str, out_zip: str) 
     return total_bytes, total_files
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Build Hyper Set Tools Windows release")
+    parser.add_argument("--arch", default="", choices=("", "x64", "arm64", "amd64", "aarch64"))
+    args = parser.parse_args(argv)
+    arch = resolve_target_arch(args.arch)
+    setup_name = "HyperSetTools_WinARM64_Setup.exe" if arch == "arm64" else "HyperSetTools_Setup.exe"
+    portable_name = "HyperSetTools_WinARM64_Portable.zip" if arch == "arm64" else "HyperSetTools_Win64_Portable.zip"
+
     os.chdir(ROOT)
-    print(f"=== Building Hyper Set Tools v{VERSION} Windows Release ===")
+    print(f"=== Building Hyper Set Tools v{VERSION} Windows ({arch.upper()}) Release ===")
 
     # 1. Verify / generate multi-resolution icon
     _run([sys.executable, "create_icon.py"])
@@ -164,8 +182,8 @@ def main() -> None:
     )
     _write_pe_version_file(
         os.path.join(ROOT, "build", "setup_version_info.txt"),
-        "HyperSetTools_Setup.exe",
-        "Hyper Set Tools Windows 11 Installer",
+        setup_name,
+        f"Hyper Set Tools Windows 11 ({arch.upper()}) Installer",
     )
 
     # 3. Build --onedir Main Application
@@ -200,7 +218,11 @@ def main() -> None:
     payload_zip = os.path.join(build_dir, "HyperSetTools_Payload.zip")
     expected_bytes, total_files = _build_payload_archive(dist_app_dir, uninstall_exe, payload_zip)
     with open(os.path.join(build_dir, "payload_meta.json"), "w", encoding="utf-8") as f:
-        json.dump({"version": VERSION, "expected_bytes": expected_bytes, "total_files": total_files}, f, indent=2)
+        json.dump(
+            {"version": VERSION, "arch": arch, "expected_bytes": expected_bytes, "total_files": total_files},
+            f,
+            indent=2,
+        )
     print(f">>> Payload archive ready: {payload_zip} ({total_files:,} files, {expected_bytes / (1024 * 1024):.1f} MB uncompressed)")
 
     # 6. Build Standalone Frameless Windows 11 Custom Installer Bootstrapper
@@ -218,15 +240,19 @@ def main() -> None:
             os.path.join("installer_app", "SetupBootstrapper.spec"),
         ]
     )
-    setup_out = os.path.join(release_dir, "HyperSetTools_Setup.exe")
-    if not os.path.isfile(setup_out):
-        raise FileNotFoundError(f"Final custom installer not found: {setup_out}")
+    built_setup = os.path.join(release_dir, "HyperSetTools_Setup.exe")
+    if not os.path.isfile(built_setup):
+        raise FileNotFoundError(f"Final custom installer not found: {built_setup}")
+
+    setup_out = os.path.join(release_dir, setup_name)
+    if os.path.abspath(built_setup) != os.path.abspath(setup_out):
+        os.replace(built_setup, setup_out)
 
     # Keep root convenience copy synced cleanly for GitHub workflows & direct access
-    shutil.copy2(setup_out, os.path.join(ROOT, "HyperSetTools_Setup.exe"))
+    shutil.copy2(setup_out, os.path.join(ROOT, setup_name))
 
-    # 7. Package Portable Win64 Zip
-    portable_zip = os.path.join(release_dir, "HyperSetTools_Win64_Portable.zip")
+    # 7. Package Portable Archive
+    portable_zip = os.path.join(release_dir, portable_name)
     with zipfile.ZipFile(portable_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for dp, _, fns in os.walk(dist_app_dir):
             for fn in fns:

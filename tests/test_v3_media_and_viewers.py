@@ -145,7 +145,7 @@ def test_custom_installer_ui_steps():
     _app()
     from installer_app.setup_ui import APP_VERSION, CustomSetupWindow
 
-    assert APP_VERSION == "4.0.2"
+    assert APP_VERSION == "4.0.3"
     setup = CustomSetupWindow()
     assert setup.stack.count() == 3
     assert setup.stack.currentIndex() == 0
@@ -237,3 +237,12 @@ def test_stale_hklm_duplicate_cleanup(monkeypatch):
     assert wi.cleanup_stale_hklm_uninstall_entries(allow_elevation=False) is True
     assert len(deleted) == 1
     assert "{B58F8D69-823E-4B7C-901D-2879E3352A89}_is1" in deleted[0][0]
+
+
+def test_build_release_arch_resolution():
+    import build_release
+
+    assert build_release.resolve_target_arch("arm64") == "arm64"
+    assert build_release.resolve_target_arch("aarch64") == "arm64"
+    assert build_release.resolve_target_arch("x64") == "x64"
+    assert build_release.resolve_target_arch("amd64") == "x64"
