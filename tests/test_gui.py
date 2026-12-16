@@ -678,3 +678,65 @@ def test_fluent_shell_rail_collapse_header_and_worker_runner(qapp, tmp_path):
     assert win.vl1_workspace.viewport.web_view is None
     assert win.loop100_workspace.viewport.web_view is None
     win.close()
+
+
+def test_telemetry_pill_and_hardware_hdd_temp_display(qapp, tmp_path):
+    from core.hardware import HardwareTelemetry
+
+    win = MainWindow(db_path=str(tmp_path / "telem_pill.db"))
+    win.switch_app("hypervideo")
+    qapp.processEvents()
+
+    snap = HardwareTelemetry(
+        timestamp=12345.0,
+        cpu_util=24.0,
+        cpu_temp_c=52.3,
+        ram_used_mb=6144.0,
+        ram_total_mb=8192.0,
+        ram_percent=75.0,
+        ram_temp_c=41.0,
+        hdd_util=18.0,
+        hdd_used_gb=140.0,
+        hdd_total_gb=256.0,
+        hdd_temp_c=37.0,
+        gpu_devices=[
+            {
+                "device_id": "0",
+                "device_name": "Test Radeon GPU",
+                "vendor": "AMD",
+                "gpu_util": 31.0,
+                "enc_util": 62.0,
+                "dec_util": 5.0,
+                "vram_used_mb": 512.0,
+                "vram_total_mb": 2048.0,
+                "temp_c": 49.0,
+            }
+        ],
+    )
+    win._apply_telemetry_snapshot(snap)
+    pill = win.header_bar.lbl_telemetry.text()
+    assert pill == "CPU 24% 52°C • RAM 75% 41°C • GPU 31% 49°C • HDD 18% 37°C"
+    assert "HDD/SSD" in win.header_bar.lbl_telemetry.toolTip()
+    assert "52°C" in win.tab_hardware.gauge_cpu.lbl_sub.text()
+    assert "41°C" in win.tab_hardware.gauge_ram.lbl_sub.text()
+    assert "37°C" in win.tab_hardware.gauge_hdd.lbl_sub.text()
+    assert "49°C" in win.tab_hardware.gauge_gpu.lbl_sub.text()
+
+    # Unavailable temps display cleanly as --°C instead of 0°C
+    snap_na = HardwareTelemetry(
+        timestamp=12346.0,
+        cpu_util=10.0,
+        cpu_temp_c=None,
+        ram_used_mb=4096.0,
+        ram_total_mb=8192.0,
+        ram_percent=50.0,
+        ram_temp_c=None,
+        hdd_util=3.0,
+        hdd_used_gb=100.0,
+        hdd_total_gb=256.0,
+        hdd_temp_c=None,
+        gpu_devices=[{"device_id": "0", "device_name": "GPU", "vendor": "CPU", "gpu_util": 10.0, "temp_c": 0.0}],
+    )
+    win._apply_telemetry_snapshot(snap_na)
+    assert win.header_bar.lbl_telemetry.text() == "CPU 10% --°C • RAM 50% --°C • GPU 10% --°C • HDD 3% --°C"
+    win.close()

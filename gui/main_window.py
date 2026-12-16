@@ -259,6 +259,7 @@ class MainWindow(QMainWindow):
         self.telemetry_timer.setInterval(2000)
         self.telemetry_timer.timeout.connect(self._poll_telemetry_async)
         self.telemetry_timer.start()
+        QTimer.singleShot(350, self._poll_telemetry_async)
 
         self._recovery_timer = QTimer(self)
         self._recovery_timer.setSingleShot(True)
@@ -1426,12 +1427,45 @@ class MainWindow(QMainWindow):
         telem = self.hardware_mgr.get_hardware_telemetry()
         self._apply_telemetry_snapshot(telem)
 
+    @staticmethod
+    def _fmt_temp(temp_c) -> str:
+        if temp_c is not None and float(temp_c) > 0.0:
+            return f"{float(temp_c):.0f}°C"
+        return "--°C"
+
     def _apply_telemetry_snapshot(self, telem) -> None:
-        gpu_part = ""
+        cpu_t = self._fmt_temp(getattr(telem, "cpu_temp_c", None))
+        ram_t = self._fmt_temp(getattr(telem, "ram_temp_c", None))
+        hdd_u = float(getattr(telem, "hdd_util", 0.0) or 0.0)
+        hdd_t = self._fmt_temp(getattr(telem, "hdd_temp_c", None))
+        hdd_used = float(getattr(telem, "hdd_used_gb", 0.0) or 0.0)
+        hdd_tot = float(getattr(telem, "hdd_total_gb", 0.0) or 0.0)
+
+        gpu_u = 0.0
+        gpu_temp = None
+        gpu_name = "System"
         if telem.gpu_devices:
-            gpu_u0 = telem.gpu_devices[0].get("gpu_util", 0.0)
-            gpu_part = f" • GPU {gpu_u0:.0f}%"
-        self.header_bar.set_telemetry(f"CPU {telem.cpu_util:.0f}% • RAM {telem.ram_percent:.0f}%{gpu_part}")
+            g0 = telem.gpu_devices[0]
+            gpu_u = float(g0.get("gpu_util", 0.0) or 0.0)
+            gpu_temp = g0.get("temp_c", None)
+            gpu_name = str(g0.get("device_name", "GPU"))
+        gpu_t = self._fmt_temp(gpu_temp)
+
+        pill_text = (
+            f"CPU {telem.cpu_util:.0f}% {cpu_t} • "
+            f"RAM {telem.ram_percent:.0f}% {ram_t} • "
+            f"GPU {gpu_u:.0f}% {gpu_t} • "
+            f"HDD {hdd_u:.0f}% {hdd_t}"
+        )
+        ram_gb_used = float(getattr(telem, "ram_used_mb", 0.0) or 0.0) / 1024.0
+        ram_gb_tot = float(getattr(telem, "ram_total_mb", 0.0) or 0.0) / 1024.0
+        tip = (
+            f"CPU: {telem.cpu_util:.1f}% | Temp: {cpu_t}\n"
+            f"RAM: {ram_gb_used:.1f} / {ram_gb_tot:.1f} GB ({telem.ram_percent:.0f}%) | Temp: {ram_t}\n"
+            f"GPU ({gpu_name}): {gpu_u:.0f}% | Temp: {gpu_t}\n"
+            f"HDD/SSD: Busy {hdd_u:.0f}% | Used {hdd_used:.1f} / {hdd_tot:.1f} GB | Temp: {hdd_t}"
+        )
+        self.header_bar.set_telemetry(pill_text, tooltip=tip)
 
         if self._hypervideo_mounted and self._hv_tab_hardware is not None:
             self._hv_tab_hardware.update_telemetry(telem)
@@ -1531,6 +1565,8 @@ class MainWindow(QMainWindow):
             if hasattr(self, "local_media_server"):
                 self.local_media_server.shutdown()
             QThreadPool.globalInstance().waitForDone(1500)
+            if hasattr(self, "hardware_mgr"):
+                self.hardware_mgr.close()
 
             self.tab_host.flush_all_mounted()
             self.tab_host.dispose_all_mounted()

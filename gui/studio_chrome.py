@@ -139,10 +139,10 @@ class StudioTopBar(QFrame):
         lay.addWidget(self._tab_scroll, 1)
 
         # Telemetry chip (static label updates only — zero pulsing animations)
-        self.lbl_telemetry = QLabel("CPU --% • RAM --%")
+        self.lbl_telemetry = QLabel("CPU --% --°C • RAM --% --°C • GPU --% --°C • HDD --% --°C")
         self.lbl_telemetry.setObjectName("WorkerStatusPill")
         self.lbl_telemetry.setFixedHeight(28)
-        self.lbl_telemetry.setToolTip("System CPU / RAM / GPU utilization")
+        self.lbl_telemetry.setToolTip("Live CPU / RAM / GPU / HDD utilization and temperatures")
         lay.addWidget(self.lbl_telemetry)
 
         # Active tasks badge (opens ActivityDrawer)
@@ -313,7 +313,7 @@ class StudioTopBar(QFrame):
         return list(self._open_keys)
 
     def set_telemetry(self, text: str, tooltip: str = "") -> None:
-        self.lbl_telemetry.setText(text or "CPU --% • RAM --%")
+        self.lbl_telemetry.setText(text or "CPU --% --°C • RAM --% --°C • GPU --% --°C • HDD --% --°C")
         if tooltip:
             self.lbl_telemetry.setToolTip(tooltip)
 

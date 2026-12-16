@@ -1,4 +1,4 @@
-from core.hardware import HardwareManager
+from core.hardware import HardwareManager, HardwareTelemetry
 
 def test_hardware_detection():
     mgr = HardwareManager()
@@ -6,6 +6,7 @@ def test_hardware_detection():
     # Check that at least CPU software encoder is present
     cpu_dev = [d for d in mgr.devices if d.vendor == "CPU"]
     assert len(cpu_dev) == 1
+    mgr.close()
 
 def test_telemetry():
     mgr = HardwareManager()
@@ -13,6 +14,35 @@ def test_telemetry():
     assert telem.ram_total_mb > 0
     assert 0 <= telem.ram_percent <= 100
     assert 0 <= telem.cpu_util <= 100
+    assert 0 <= telem.hdd_util <= 100
+    assert telem.hdd_total_gb > 0
+    if telem.cpu_temp_c is not None:
+        assert 5.0 <= telem.cpu_temp_c <= 125.0
+    if telem.ram_temp_c is not None:
+        assert 5.0 <= telem.ram_temp_c <= 125.0
+    if telem.hdd_temp_c is not None:
+        assert 5.0 <= telem.hdd_temp_c <= 115.0
+    mgr.close()
+
+
+def test_pdh_parsing_helpers():
+    parsed_tz = HardwareManager.parse_pdh_thermal_zones([
+        (r"\_TZ.GFXZ", 273.0),   # -0.15C inactive -> ignored
+        (r"\_TZ.CPUZ", 316.15),  # 43.0C CPU
+        (r"\_TZ.MEM0", 312.15),  # 39.0C RAM
+    ])
+    assert parsed_tz["cpu"] == 43.0
+    assert parsed_tz["ram"] == 39.0
+    assert parsed_tz["gpu"] is None
+
+    parsed_gpu = HardwareManager.parse_pdh_gpu_engines([
+        ("pid_100_engtype_3D", 14.2),
+        ("pid_100_engtype_VideoEncode", 48.6),
+        ("pid_100_engtype_VideoDecode", 9.5),
+    ])
+    assert parsed_gpu["gpu_util"] == 14.2
+    assert parsed_gpu["enc_util"] == 48.6
+    assert parsed_gpu["dec_util"] == 9.5
 
 def test_device_selection():
     mgr = HardwareManager()

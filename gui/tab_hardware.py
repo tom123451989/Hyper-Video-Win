@@ -3,7 +3,7 @@
 from __future__ import annotations
 from typing import Optional, List
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QTableWidget, QTableWidgetItem, QHeaderView, QFrame
 )
 from PySide6.QtCore import Qt, Signal
@@ -31,24 +31,31 @@ class TabHardware(QWidget):
         layout.setSpacing(SPACING["md"])
 
         # 1. Telemetry Gauges Card
-        card_gauges = FluentCard("🎛️ Real-Time Hardware Telemetry", "Encoder load, VRAM allocation, CPU and system memory consumption")
+        card_gauges = FluentCard(
+            "🎛️ Real-Time Hardware Telemetry",
+            "Live utilization & temperatures for CPU, RAM, HDD/SSD storage, and GPU compute/encoder",
+        )
 
-        gauges_row = QHBoxLayout()
-        gauges_row.setSpacing(12)
+        gauges_grid = QGridLayout()
+        gauges_grid.setSpacing(12)
 
-        self.gauge_enc = MetricGauge("GPU Encoder", "%")
-        self.gauge_gpu = MetricGauge("GPU 3D Engine", "%")
-        self.gauge_vram = MetricGauge("GPU VRAM", "MB")
         self.gauge_cpu = MetricGauge("Host CPU", "%")
         self.gauge_ram = MetricGauge("System RAM", "GB")
+        self.gauge_hdd = MetricGauge("Storage (HDD)", "%")
+        self.gauge_gpu = MetricGauge("GPU 3D Engine", "%")
+        self.gauge_enc = MetricGauge("GPU Encoder", "%")
+        self.gauge_vram = MetricGauge("GPU VRAM", "MB")
 
-        gauges_row.addWidget(self.gauge_enc)
-        gauges_row.addWidget(self.gauge_gpu)
-        gauges_row.addWidget(self.gauge_vram)
-        gauges_row.addWidget(self.gauge_cpu)
-        gauges_row.addWidget(self.gauge_ram)
+        gauges_grid.addWidget(self.gauge_cpu, 0, 0)
+        gauges_grid.addWidget(self.gauge_ram, 0, 1)
+        gauges_grid.addWidget(self.gauge_hdd, 0, 2)
+        gauges_grid.addWidget(self.gauge_gpu, 1, 0)
+        gauges_grid.addWidget(self.gauge_enc, 1, 1)
+        gauges_grid.addWidget(self.gauge_vram, 1, 2)
+        for col in range(3):
+            gauges_grid.setColumnStretch(col, 1)
 
-        card_gauges.add_layout(gauges_row)
+        card_gauges.add_layout(gauges_grid)
         layout.addWidget(card_gauges)
 
         # 2. Detected Compute Devices Card
@@ -76,12 +83,26 @@ class TabHardware(QWidget):
 
         self.refresh_devices_table()
 
+    @staticmethod
+    def _fmt_temp(temp_c) -> str:
+        if temp_c is not None and float(temp_c) > 0.0:
+            return f"{float(temp_c):.0f}°C"
+        return "--°C"
+
     def update_telemetry(self, telem: HardwareTelemetry) -> None:
-        """Update live gauge values from telemetry poll."""
-        self.gauge_cpu.set_value(telem.cpu_util, 100.0, f"Load: {telem.cpu_util:.1f}%")
+        """Update live gauge values and temperatures from telemetry poll."""
+        cpu_t = self._fmt_temp(getattr(telem, "cpu_temp_c", None))
+        ram_t = self._fmt_temp(getattr(telem, "ram_temp_c", None))
+        hdd_u = float(getattr(telem, "hdd_util", 0.0) or 0.0)
+        hdd_used = float(getattr(telem, "hdd_used_gb", 0.0) or 0.0)
+        hdd_tot = float(getattr(telem, "hdd_total_gb", 0.0) or 0.0)
+        hdd_t = self._fmt_temp(getattr(telem, "hdd_temp_c", None))
+
+        self.gauge_cpu.set_value(telem.cpu_util, 100.0, f"Load: {telem.cpu_util:.1f}% | {cpu_t}")
         ram_gb = telem.ram_used_mb / 1024.0
         total_ram_gb = telem.ram_total_mb / 1024.0
-        self.gauge_ram.set_value(ram_gb, total_ram_gb, f"{telem.ram_percent:.0f}% of {total_ram_gb:.1f} GB")
+        self.gauge_ram.set_value(ram_gb, max(0.1, total_ram_gb), f"{telem.ram_percent:.0f}% of {total_ram_gb:.1f} GB | {ram_t}")
+        self.gauge_hdd.set_value(hdd_u, 100.0, f"Busy: {hdd_u:.0f}% | {hdd_used:.0f}/{hdd_tot:.0f} GB | {hdd_t}")
 
         # GPU metrics
         if telem.gpu_devices:
@@ -92,15 +113,15 @@ class TabHardware(QWidget):
             vram_tot = first_gpu.get("vram_total_mb", 1.0)
             temp = first_gpu.get("temp_c", 0.0)
 
-            temp_str = f" | {temp:.0f}°C" if temp > 0 else ""
+            temp_str = self._fmt_temp(temp)
             vendor = first_gpu.get("vendor", "")
             enc_label = "AMF Activity" if vendor == "AMD" else ("QSV Activity" if vendor == "Intel" else "Encoder Activity")
-            self.gauge_enc.set_value(enc, 100.0, f"{enc_label}{temp_str}")
-            self.gauge_gpu.set_value(gpu_3d, 100.0, "Compute Activity")
+            self.gauge_enc.set_value(enc, 100.0, f"{enc_label} | {temp_str}")
+            self.gauge_gpu.set_value(gpu_3d, 100.0, f"Compute: {gpu_3d:.0f}% | {temp_str}")
             self.gauge_vram.set_value(vram_used, max(1.0, vram_tot), f"{vram_used:.0f} / {vram_tot:.0f} MB")
         else:
-            self.gauge_enc.set_value(0.0, 100.0, "Inactive")
-            self.gauge_gpu.set_value(0.0, 100.0, "Inactive")
+            self.gauge_enc.set_value(0.0, 100.0, "Inactive | --°C")
+            self.gauge_gpu.set_value(0.0, 100.0, "Inactive | --°C")
             self.gauge_vram.set_value(0.0, 1.0, "N/A")
 
     def refresh_devices_table(self) -> None:
