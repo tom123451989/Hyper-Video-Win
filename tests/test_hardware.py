@@ -44,6 +44,14 @@ def test_pdh_parsing_helpers():
     assert parsed_gpu["enc_util"] == 48.6
     assert parsed_gpu["dec_util"] == 9.5
 
+    # ATA SMART attribute 194 (Celsius) & 190 (Airflow fallback)
+    smart_buf = bytearray(512)
+    smart_buf[2 + 0] = 190
+    smart_buf[2 + 5] = 31
+    smart_buf[2 + 12 + 0] = 194
+    smart_buf[2 + 12 + 5] = 36
+    assert HardwareManager.parse_ata_smart_temp(bytes(smart_buf)) == 36.0
+
 def test_device_selection():
     mgr = HardwareManager()
     dev = mgr.select_best_device("Auto")

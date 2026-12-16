@@ -1,4 +1,4 @@
-# Hyper Set Tools v4.0.4 (Aurora Studio)
+# Hyper Set Tools v4.0.5 (Aurora Studio)
 
 **Cross-Platform 11-App Media, Mantra, File, Markdown, Document, Grid & Spreadsheet Suite** — by **Chotu TPP**
 
@@ -14,12 +14,12 @@ Download the latest installers for your operating system from the **[GitHub Rele
 | :--- | :--- | :--- | :--- |
 | **Windows (10/11 x64)** | `HyperSetTools_Setup.exe` | `HyperSetTools_Win64_Portable.zip` | Frameless Windows 11 custom GUI installer (`--onedir` app, Qt6/WebEngine/Pdf, FFmpeg, FFprobe, AppUserModelID shortcuts, native uninstaller, docs & source) |
 | **Windows 11 (ARM64)** | `HyperSetTools_WinARM64_Setup.exe` | `HyperSetTools_WinARM64_Portable.zip` | Native Snapdragon / ARM64 frameless Windows 11 installer (`win_arm64` PySide6/WebEngine, native ARM64 FFmpeg/FFprobe, AppUserModelID shortcuts, docs & source) |
-| **Ubuntu / Debian / Linux** | `HyperSetTools_4.0.4_linux_amd64.deb` | `HyperSetTools_4.0.4_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB & WebEngine libs, FFmpeg integration, docs & source |
-| **macOS (Apple Silicon & Intel)** | `HyperSetTools_4.0.4_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+| **Ubuntu / Debian / Linux** | `HyperSetTools_4.0.5_linux_amd64.deb` | `HyperSetTools_4.0.5_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB & WebEngine libs, FFmpeg integration, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_4.0.5_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
 
 ---
 
-## ✨ Aurora Studio v4.0.4 Shell & Architecture
+## ✨ Aurora Studio v4.0.5 Shell & Architecture
 
 - **Lazy Workspace Factory:** `MainWindow` boots directly into the Hub without loading heavy `gui.tab_*` modules, mounting each of the 11 workspaces on demand and freeing memory/timers cleanly on tab close.
 - **44px `StudioTopBar` & 52px SVG `StudioAppDock`:** Open multiple closable workspace tabs across the top bar, pin favorite apps on the animated `52px ↔ 220px` SVG dock (`Ctrl+B`), and jump to any workspace, workbook, preset, or split pair via `Ctrl+K` Command Palette.
@@ -94,7 +94,7 @@ All eleven applications launch from the **Aurora Studio Hub** featuring **Studio
 ### Ubuntu / Debian / Linux
 - **Option A — Native `.deb` Package (Ubuntu / Debian):**
   ```bash
-  sudo apt install ./HyperSetTools_4.0.4_linux_amd64.deb
+  sudo apt install ./HyperSetTools_4.0.5_linux_amd64.deb
   hypersettools
   ```
 - **Option B — One-Command Universal Linux Installer** *(Ubuntu, Debian, Mint, Pop!\_OS, Fedora, Arch, openSUSE)*:
@@ -114,7 +114,7 @@ All eleven applications launch from the **Aurora Studio Hub** featuring **Studio
 
 ### macOS (Apple Silicon & Intel)
 - **Option A — `.dmg` Installer:**
-  Open `HyperSetTools_4.0.4_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
+  Open `HyperSetTools_4.0.5_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
   *(If macOS Gatekeeper prompts on first launch of an unsigned open-source app: Right-click **Hyper Set Tools.app** → **Open**.)*
 - **Option B — Double-Click / Terminal Installer (auto-installs Homebrew, Python 3 & FFmpeg):**
   Double-click `install_macos.command` in Finder, or run:

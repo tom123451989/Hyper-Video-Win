@@ -97,6 +97,7 @@ class _PDH_FMT_COUNTERVALUE_ITEM_W(ctypes.Structure):
 
 _PDH_FMT_DOUBLE = 0x00000200
 _IOCTL_STORAGE_QUERY_PROPERTY = 0x2D1400
+_IOCTL_STORAGE_PREDICT_FAILURE = 0x002D1100
 _STORAGE_DEVICE_TEMP_PROPERTY = 56
 
 
@@ -981,8 +982,32 @@ class HardwareManager:
                 pass
         return temps
 
+    @staticmethod
+    def parse_ata_smart_temp(vendor_specific: bytes) -> Optional[float]:
+        """Extract Celsius temperature from ATA SMART 512-byte attribute table (attr 194 / 190)."""
+        if not vendor_specific or len(vendor_specific) < 362:
+            return None
+        preferred_194: Optional[float] = None
+        fallback_190: Optional[float] = None
+        for i in range(30):
+            off = 2 + i * 12
+            if off + 12 > len(vendor_specific):
+                break
+            attr_id = vendor_specific[off]
+            if attr_id == 0:
+                continue
+            raw_temp = vendor_specific[off + 5]
+            t = _valid_temp(raw_temp, low=5.0, high=115.0)
+            if t is None:
+                continue
+            if attr_id == 194:
+                preferred_194 = t
+            elif attr_id == 190:
+                fallback_190 = t
+        return preferred_194 if preferred_194 is not None else fallback_190
+
     def _query_hdd_temp_windows(self, now: float) -> Optional[float]:
-        """Poll Windows physical storage temperature via StorageDeviceTemperatureProperty (throttled 10s)."""
+        """Poll Windows storage temperature via NVMe TemperatureProperty and ATA SMART PredictFailure (throttled 10s)."""
         if os.name != "nt":
             return None
         with self._telem_lock:
@@ -995,6 +1020,8 @@ class HardwareManager:
             if h in (-1, 0, 0xFFFFFFFFFFFFFFFF):
                 continue
             try:
+                drive_t: Optional[float] = None
+                # 1. NVMe / StorPort StorageDeviceTemperatureProperty
                 in_buf = (ctypes.c_uint32 * 3)(_STORAGE_DEVICE_TEMP_PROPERTY, 0, 0)
                 out_buf = ctypes.create_string_buffer(256)
                 br = ctypes.c_uint32(0)
@@ -1006,7 +1033,17 @@ class HardwareManager:
                             raw_t = struct.unpack_from("<h", raw, 26 + s_idx * 16)[0]
                             t = _valid_temp(raw_t, low=5.0, high=115.0)
                             if t is not None:
-                                best = t if best is None else max(best, t)
+                                drive_t = t if drive_t is None else max(drive_t, t)
+
+                # 2. SATA AHCI ATA SMART attributes (non-admin IOCTL_STORAGE_PREDICT_FAILURE)
+                if drive_t is None:
+                    smart_buf = ctypes.create_string_buffer(516)
+                    br2 = ctypes.c_uint32(0)
+                    if k32.DeviceIoControl(h, _IOCTL_STORAGE_PREDICT_FAILURE, None, 0, smart_buf, 516, ctypes.byref(br2), None) and br2.value >= 366:
+                        drive_t = self.parse_ata_smart_temp(smart_buf.raw[4 : br2.value])
+
+                if drive_t is not None:
+                    best = drive_t if best is None else max(best, drive_t)
             except Exception:
                 pass
             finally:
