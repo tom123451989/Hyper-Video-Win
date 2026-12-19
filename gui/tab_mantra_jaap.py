@@ -67,6 +67,8 @@ from core.mantra_jaap_engine import (
     save_state_to_db,
     set_custom_shortcut,
     set_daily_target,
+    set_reader_font_pt,
+    set_reader_mode,
     switch_mantra,
     switch_session,
     undo_last_action,
@@ -451,7 +453,9 @@ class MantraJaapWorkspace(QWidget):
             if mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
                 return False
             fw = QApplication.focusWidget()
-            if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox)):
+            if isinstance(fw, (QLineEdit, QSpinBox, QComboBox)):
+                return False
+            if isinstance(fw, (QPlainTextEdit, QTextEdit)) and not fw.isReadOnly():
                 return False
 
             k = int(event.key())
@@ -566,17 +570,26 @@ class MantraJaapWorkspace(QWidget):
         self.btn_custom_chime.clicked.connect(self._configure_custom_chimes)
         top_hdr.addWidget(self.btn_custom_chime)
 
+        self.btn_reader_mode = QPushButton("📖 Read View")
+        self.btn_reader_mode.setCheckable(True)
+        self.btn_reader_mode.setFocusPolicy(Qt.NoFocus)
+        self.btn_reader_mode.setCursor(Qt.PointingHandCursor)
+        self.btn_reader_mode.setToolTip("Show complete Mantra text clearly on the left while tracking count on the right")
+        self.btn_reader_mode.toggled.connect(self._on_reader_mode_toggled)
+        top_hdr.addWidget(self.btn_reader_mode)
+
         c_layout.addLayout(top_hdr)
 
         # 2-Column Responsive Top Cards: Mantra Details (Left) & Live Counter (Right)
-        top_split = QHBoxLayout()
-        top_split.setSpacing(12)
+        self.top_split = QHBoxLayout()
+        self.top_split.setSpacing(12)
 
         # ---- Left Card: Mantra Picker, Deity Picture, Name, Mantra Text ----
-        card_mantra = FluentCard(
+        self.card_mantra = FluentCard(
             "🪔 Mantra & Deity Picture",
             "Select, create, or edit mantras cleanly."
         )
+        card_mantra = self.card_mantra
         card_mantra.setMinimumWidth(0)
         card_mantra.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
@@ -586,14 +599,59 @@ class MantraJaapWorkspace(QWidget):
         self.combo_mantra.setMinimumHeight(36)
         self.combo_mantra.currentIndexChanged.connect(self._on_mantra_selected)
         self.btn_new_mantra = QPushButton("＋ New Mantra")
+        self.btn_new_mantra.setFocusPolicy(Qt.NoFocus)
         self.btn_new_mantra.setCursor(Qt.PointingHandCursor)
         self.btn_new_mantra.clicked.connect(self._on_new_mantra)
         pick_row.addWidget(self.combo_mantra, 1)
         pick_row.addWidget(self.btn_new_mantra)
         card_mantra.add_layout(pick_row)
 
-        # Deity Picture Top Center
-        deity_wrap = QVBoxLayout()
+        # Reader View Controls Bar (shown in full-height Read View)
+        self.reader_bar = QFrame()
+        self.reader_bar.setObjectName("NestedOptionsFrame")
+        rb_lay = QHBoxLayout(self.reader_bar)
+        rb_lay.setContentsMargins(10, 6, 10, 6)
+        rb_lay.setSpacing(6)
+        self.lbl_reader_title = QLabel("My first mantra")
+        self.lbl_reader_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.lbl_reader_title.setWordWrap(True)
+        self.lbl_reader_title.setStyleSheet(f"font-size: 14px; font-weight: 800; color: {self._accent_hex};")
+        rb_lay.addWidget(self.lbl_reader_title, 1)
+
+        self.btn_reader_font_down = QPushButton("A−")
+        self.btn_reader_font_down.setFocusPolicy(Qt.NoFocus)
+        self.btn_reader_font_down.setCursor(Qt.PointingHandCursor)
+        self.btn_reader_font_down.setStyleSheet("padding: 3px 8px; font-weight: 700;")
+        self.btn_reader_font_down.setToolTip("Decrease Mantra reading font size")
+        self.btn_reader_font_down.clicked.connect(lambda: self._adjust_reader_font(-1))
+        rb_lay.addWidget(self.btn_reader_font_down)
+
+        self.lbl_reader_font = QLabel("15pt")
+        self.lbl_reader_font.setStyleSheet("font-size: 11px; font-weight: 700;")
+        rb_lay.addWidget(self.lbl_reader_font)
+
+        self.btn_reader_font_up = QPushButton("A+")
+        self.btn_reader_font_up.setFocusPolicy(Qt.NoFocus)
+        self.btn_reader_font_up.setCursor(Qt.PointingHandCursor)
+        self.btn_reader_font_up.setStyleSheet("padding: 3px 8px; font-weight: 700;")
+        self.btn_reader_font_up.setToolTip("Increase Mantra reading font size")
+        self.btn_reader_font_up.clicked.connect(lambda: self._adjust_reader_font(1))
+        rb_lay.addWidget(self.btn_reader_font_up)
+
+        self.btn_exit_reader = QPushButton("✏️ Edit")
+        self.btn_exit_reader.setFocusPolicy(Qt.NoFocus)
+        self.btn_exit_reader.setCursor(Qt.PointingHandCursor)
+        self.btn_exit_reader.setStyleSheet("padding: 3px 10px; font-weight: 600;")
+        self.btn_exit_reader.setToolTip("Switch back to Edit Setup view (show deity picture & history)")
+        self.btn_exit_reader.clicked.connect(lambda: self.btn_reader_mode.setChecked(False))
+        rb_lay.addWidget(self.btn_exit_reader)
+        self.reader_bar.setVisible(False)
+        card_mantra.add_widget(self.reader_bar)
+
+        # Deity Picture Top Center (collapses cleanly in Read View)
+        self.deity_section = QWidget()
+        deity_wrap = QVBoxLayout(self.deity_section)
+        deity_wrap.setContentsMargins(0, 0, 0, 0)
         deity_wrap.setAlignment(Qt.AlignCenter)
         deity_wrap.setSpacing(6)
         self.btn_deity_image = QPushButton("＋\nUpload Deity\nPicture")
@@ -605,12 +663,17 @@ class MantraJaapWorkspace(QWidget):
         self.btn_deity_image.clicked.connect(self._on_deity_image_clicked)
         lbl_deity_hint = QLabel("Deity picture · top center · click to change")
         lbl_deity_hint.setObjectName("CardSub")
-        lbl_deity_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        lbl_deity_hint.setWordWrap(True)
+        lbl_deity_hint.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         lbl_deity_hint.setAlignment(Qt.AlignCenter)
         deity_wrap.addWidget(self.btn_deity_image, 0, Qt.AlignCenter)
         deity_wrap.addWidget(lbl_deity_hint)
-        card_mantra.add_layout(deity_wrap)
+        card_mantra.add_widget(self.deity_section)
 
+        self.name_section = QWidget()
+        ns_lay = QVBoxLayout(self.name_section)
+        ns_lay.setContentsMargins(0, 0, 0, 0)
+        ns_lay.setSpacing(4)
         lbl_name = QLabel("MANTRA / DEITY NAME")
         lbl_name.setObjectName("CardSub")
         lbl_name.setStyleSheet("font-size: 11px; font-weight: 700;")
@@ -618,20 +681,22 @@ class MantraJaapWorkspace(QWidget):
         self.edit_mantra_name.setMaxLength(100)
         self.edit_mantra_name.setPlaceholderText("e.g. Shri Narasimha mantra")
         self.edit_mantra_name.textChanged.connect(self._on_mantra_name_changed)
-        card_mantra.add_widget(lbl_name)
-        card_mantra.add_widget(self.edit_mantra_name)
+        ns_lay.addWidget(lbl_name)
+        ns_lay.addWidget(self.edit_mantra_name)
+        card_mantra.add_widget(self.name_section)
 
-        lbl_text = QLabel("MANTRA TEXT")
-        lbl_text.setObjectName("CardSub")
-        lbl_text.setStyleSheet("font-size: 11px; font-weight: 700;")
+        self.lbl_mantra_text_cap = QLabel("MANTRA TEXT")
+        self.lbl_mantra_text_cap.setObjectName("CardSub")
+        self.lbl_mantra_text_cap.setStyleSheet("font-size: 11px; font-weight: 700;")
         self.edit_mantra_text = QPlainTextEdit()
         self.edit_mantra_text.setPlaceholderText("Enter or paste your mantra here...")
         self.edit_mantra_text.setMinimumHeight(140)
+        self.edit_mantra_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.edit_mantra_text.textChanged.connect(self._on_mantra_text_changed)
-        card_mantra.add_widget(lbl_text)
-        card_mantra.add_widget(self.edit_mantra_text)
+        card_mantra.add_widget(self.lbl_mantra_text_cap)
+        card_mantra._layout.addWidget(self.edit_mantra_text, 1)
 
-        top_split.addWidget(card_mantra, 1)
+        self.top_split.addWidget(card_mantra, 1)
 
         # ---- Right Card: Session Picker + Unified Counter Panel ----
         card_counter = FluentCard(
@@ -819,14 +884,16 @@ class MantraJaapWorkspace(QWidget):
         card_counter.add_widget(counter_box)
         card_mantra.sub_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         card_counter.sub_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        top_split.addWidget(card_counter, 1)
-        c_layout.addLayout(top_split)
+        self.card_counter = card_counter
+        self.top_split.addWidget(card_counter, 1)
+        c_layout.addLayout(self.top_split, 1)
 
         # 3. Bottom Card: Practice Summary, Recent Top-2 History & JSON Backup
-        card_history = FluentCard(
+        self.card_history = FluentCard(
             "📜 Jaap History & Android-Compatible Backup",
             "Showing the latest 2 entries for this mantra (full history & images preserved in SQLite & JSON backups)."
         )
+        card_history = self.card_history
         hdr_btns = QHBoxLayout()
         hdr_btns.setSpacing(8)
 
@@ -1043,6 +1110,7 @@ class MantraJaapWorkspace(QWidget):
             self.chk_sound_feedback.setChecked(m.get("vibrationEnabled", True))
             self.spin_daily_target.setValue(int(m.get("dailyTarget") or 0))
             self._refresh_shortcut_ui()
+            self._apply_reader_mode_ui()
 
             self._refresh_counter_and_history_dom()
         finally:
@@ -1141,6 +1209,67 @@ class MantraJaapWorkspace(QWidget):
                 rl.addWidget(cnt_lbl)
                 self.history_rows_container.addWidget(row_frame)
 
+    def _apply_reader_mode_ui(self) -> None:
+        reader = bool(self.state.get("readerMode", False))
+        font_pt = max(12, min(28, int(self.state.get("readerFontPt") or 15)))
+        m = active_mantra(self.state)
+        m_name = m.get("name") or "Untitled mantra"
+
+        if self.btn_reader_mode.isChecked() != reader:
+            self.btn_reader_mode.blockSignals(True)
+            self.btn_reader_mode.setChecked(reader)
+            self.btn_reader_mode.blockSignals(False)
+
+        self.btn_reader_mode.setText("📖 Exit Read View" if reader else "📖 Read View")
+        self.btn_reader_mode.setObjectName("PrimaryBtn" if reader else "")
+        self.btn_reader_mode.style().unpolish(self.btn_reader_mode)
+        self.btn_reader_mode.style().polish(self.btn_reader_mode)
+
+        self.deity_section.setVisible(not reader)
+        self.name_section.setVisible(not reader)
+        self.lbl_mantra_text_cap.setVisible(not reader)
+        self.btn_new_mantra.setVisible(not reader)
+        self.card_history.setVisible(not reader)
+        self.reader_bar.setVisible(reader)
+
+        self.edit_mantra_text.setReadOnly(reader)
+        if reader:
+            self.card_mantra.title_label.setText(f"📖 {m_name}")
+            self.card_mantra.sub_label.setText(
+                "Full Mantra Reading View · Read completely on the left and count on the right (Spacebar stays active)."
+            )
+            self.lbl_reader_title.setText(m_name)
+            self.lbl_reader_title.setStyleSheet(f"font-size: 15px; font-weight: 800; color: {self._accent_hex};")
+            self.lbl_reader_font.setText(f"{font_pt}pt")
+            self.edit_mantra_text.setStyleSheet(f"font-size: {font_pt}pt; padding: 10px 12px;")
+            self.top_split.setStretch(0, 6)
+            self.top_split.setStretch(1, 5)
+        else:
+            self.card_mantra.title_label.setText("🪔 Mantra & Deity Picture")
+            self.card_mantra.sub_label.setText("Select, create, or edit mantras cleanly.")
+            self.edit_mantra_text.setStyleSheet("")
+            self.top_split.setStretch(0, 1)
+            self.top_split.setStretch(1, 1)
+
+    def _on_reader_mode_toggled(self, checked: bool) -> None:
+        if self._is_loading_ui:
+            return
+        set_reader_mode(self.state, checked)
+        self.save_now()
+        self._apply_reader_mode_ui()
+        if checked:
+            self.setFocus()
+            self.show_toast("Full Mantra Read View enabled — Spacebar counts +1 on the right")
+        else:
+            self.show_toast("Switched back to Mantra Edit Setup view")
+
+    def _adjust_reader_font(self, delta: int) -> None:
+        cur = int(self.state.get("readerFontPt") or 15)
+        new_pt = set_reader_font_pt(self.state, cur + int(delta))
+        self.save_now()
+        self._apply_reader_mode_ui()
+        self.setFocus()
+
     def _on_mantra_selected(self, idx: int) -> None:
         if self._is_loading_ui or idx < 0:
             return
@@ -1150,6 +1279,8 @@ class MantraJaapWorkspace(QWidget):
         switch_mantra(self.state, mid)
         self.save_now()
         self._refresh_all_ui()
+        if self.state.get("readerMode"):
+            self.setFocus()
 
     def _on_new_mantra(self) -> None:
         name, ok = QInputDialog.getText(
@@ -1446,6 +1577,8 @@ class MantraJaapWorkspace(QWidget):
             kc, kl = get_custom_shortcut(self.state)
             if kc and not imported.get("customKeyCode"):
                 set_custom_shortcut(imported, kc, kl)
+            set_reader_mode(imported, bool(self.state.get("readerMode", False)))
+            set_reader_font_pt(imported, int(self.state.get("readerFontPt") or 15))
             self.state = imported
             self.save_now()
             self._refresh_all_ui()
@@ -1490,6 +1623,10 @@ class MantraJaapWorkspace(QWidget):
         if hasattr(self, "lbl_sankalp_status"):
             self.lbl_sankalp_status.setStyleSheet(
                 f"font-size: 12px; font-weight: 700; color: {self._accent_hex};"
+            )
+        if hasattr(self, "lbl_reader_title"):
+            self.lbl_reader_title.setStyleSheet(
+                f"font-size: 15px; font-weight: 800; color: {self._accent_hex};"
             )
         if self._mini_window is not None:
             self._mini_window.setStyleSheet(self.window().styleSheet() if self.window() else "")

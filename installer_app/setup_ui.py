@@ -1,4 +1,4 @@
-"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v4.0.5 (Aurora Studio).
+"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v4.0.6 (Aurora Studio).
 
 Native Single-Pass Architecture:
   - Step 1: Hero Welcome screen (Icon, Version, Install CTA, Customize options drawer)

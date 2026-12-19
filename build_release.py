@@ -1,4 +1,4 @@
-"""One-Click Release Automation Script for Hyper Set Tools v4.0.5 Aurora Studio (Windows x64 & ARM64).
+"""One-Click Release Automation Script for Hyper Set Tools v4.0.6 Aurora Studio (Windows x64 & ARM64).
 
 Builds:
   1. Multi-resolution icon (resources/icon.ico, resources/icon.png)
@@ -22,8 +22,8 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = "4.0.5"
-VERSION_TUPLE = (4, 0, 5, 0)
+VERSION = "4.0.6"
+VERSION_TUPLE = (4, 0, 6, 0)
 
 
 def resolve_target_arch(arch_arg: str = "") -> str:

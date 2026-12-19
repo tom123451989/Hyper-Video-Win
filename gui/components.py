@@ -112,14 +112,21 @@ class _CallableWorker(QRunnable):
         self._kwargs = kwargs
         self.signals = _WorkerTaskSignals()
 
+    @staticmethod
+    def _safe_emit(sig: Signal, *args: Any) -> None:
+        try:
+            sig.emit(*args)
+        except RuntimeError:
+            pass
+
     def run(self) -> None:
         try:
             res = self._fn(*self._args, **self._kwargs)
-            self.signals.finished.emit(res)
+            self._safe_emit(self.signals.finished, res)
         except Exception as exc:
-            self.signals.failed.emit(str(exc))
+            self._safe_emit(self.signals.failed, str(exc))
         finally:
-            self.signals.completed_cleanup.emit()
+            self._safe_emit(self.signals.completed_cleanup)
 
 
 class WorkerTaskRunner(QObject):

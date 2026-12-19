@@ -43,6 +43,8 @@ def create_starter_state() -> Dict[str, Any]:
         "activeId": "starter",
         "customKeyCode": None,
         "customKeyLabel": "",
+        "readerMode": False,
+        "readerFontPt": 15,
         "mantras": [
             {
                 "id": "starter",
@@ -191,7 +193,31 @@ def normalize_state(parsed: Any) -> Dict[str, Any]:
         parsed["customKeyLabel"] = ""
     parsed["customTapChimePath"] = str(parsed.get("customTapChimePath") or "").strip()
     parsed["customMalaChimePath"] = str(parsed.get("customMalaChimePath") or "").strip()
+    parsed["readerMode"] = bool(parsed.get("readerMode", False))
+    try:
+        r_font = int(parsed.get("readerFontPt") or 15)
+    except (TypeError, ValueError):
+        r_font = 15
+    parsed["readerFontPt"] = max(12, min(28, r_font))
     return parsed
+
+
+def set_reader_mode(state: Dict[str, Any], enabled: bool) -> bool:
+    """Enable or disable full-height Mantra Reader Mode on the left pane."""
+    val = bool(enabled)
+    state["readerMode"] = val
+    return val
+
+
+def set_reader_font_pt(state: Dict[str, Any], font_pt: int) -> int:
+    """Clamp and persist Reader Mode font size in points (12-28pt)."""
+    try:
+        pt = int(font_pt)
+    except (TypeError, ValueError):
+        pt = 15
+    pt = max(12, min(28, pt))
+    state["readerFontPt"] = pt
+    return pt
 
 
 def set_custom_shortcut(state: Dict[str, Any], key_code: Optional[int], key_label: str = "") -> Tuple[Optional[int], str]:

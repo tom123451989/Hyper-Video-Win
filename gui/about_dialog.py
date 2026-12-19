@@ -20,7 +20,7 @@ from PySide6.QtGui import QPixmap, QDesktopServices
 from core.hardware import HardwareManager
 from core.process_utils import find_ffmpeg_binary
 
-APP_VERSION = "4.0.5"
+APP_VERSION = "4.0.6"
 DOCS_URL = "https://github.com/tom123451989/Hyper-Video-Win#readme"
 RELEASES_URL = "https://github.com/tom123451989/Hyper-Video-Win/releases"
 
@@ -120,7 +120,7 @@ class AboutDialog(QDialog):
         info_col = QVBoxLayout()
         info_col.setSpacing(3)
 
-        lbl_title = QLabel("Hyper Set Tools — Aurora Studio (v4.0.5)")
+        lbl_title = QLabel("Hyper Set Tools — Aurora Studio (v4.0.6)")
         lbl_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         info_col.addWidget(lbl_title)
 
@@ -238,7 +238,7 @@ class AboutDialog(QDialog):
     def _build_brief_guide_html(self) -> str:
         return """
         <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; padding: 6px;">
-          <h3 style="color: #38bdf8; margin-top: 4px;">✨ Aurora Studio v4.0.5 Shell &amp; Architecture</h3>
+          <h3 style="color: #38bdf8; margin-top: 4px;">✨ Aurora Studio v4.0.6 Shell &amp; Architecture</h3>
           <ul>
             <li><b>Lazy Workspace Factory:</b> Boots straight into the lightweight studio shell and loads each of the 11 workspaces on demand, unmounting closed tabs cleanly with full SQLite flush.</li>
             <li><b>44px StudioTopBar &amp; 52px SVG StudioAppDock:</b> Open multiple closable workspace tabs across the top bar, pin favorite apps on the animated 52px&harr;220px left SVG dock (<code>Ctrl+B</code>), and jump anywhere with <code>Ctrl+K</code> Command Palette.</li>
@@ -344,7 +344,7 @@ class AboutDialog(QDialog):
           <h3 style="color: #3aa0ff; margin-top: 4px;">📦 Application Details</h3>
           <ul>
             <li><b>Suite Name:</b> Hyper Set Tools — Aurora Studio</li>
-            <li><b>Version:</b> 4.0.5 Aurora Studio Edition</li>
+            <li><b>Version:</b> 4.0.6 Aurora Studio Edition</li>
             <li><b>Developer:</b> Chotu TPP</li>
             <li><b>Included Modules (11 Apps):</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap, HyperSheets Grid, Hyper Mantra Counter (MC6), MP4 Grid Player (VL1), PDF Thumbnail Viewer, 500x Image Grid &amp; 100x Audio Looper</li>
             <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Aurora Studio UI)</li>

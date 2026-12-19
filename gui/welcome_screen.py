@@ -521,7 +521,7 @@ class WelcomeScreen(QWidget):
             lbl_hero_ico.setPixmap(QPixmap(icon_p).scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             lbl_hero_ico.setStyleSheet("background: transparent; border: none;")
             badge_row.addWidget(lbl_hero_ico)
-        lbl_badge = QLabel("v4.0.5  •  Aurora Studio 11-App Edition")
+        lbl_badge = QLabel("v4.0.6  •  Aurora Studio 11-App Edition")
         lbl_badge.setObjectName("WelcomeVersionBadge")
         badge_row.addWidget(lbl_badge)
         badge_row.addStretch()

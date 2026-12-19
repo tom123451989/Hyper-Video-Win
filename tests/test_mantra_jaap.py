@@ -452,3 +452,76 @@ def test_mantra_sankalp_streak_custom_chime_and_mini_window(qapp, tmp_path):
     win.set_theme("light")
     assert mj._mini_window.styleSheet() == win.styleSheet()
     win.close()
+
+
+def test_mantra_reader_mode_full_left_text_and_counting(qapp, tmp_path):
+    from PySide6.QtTest import QTest
+
+    db_path = str(tmp_path / "mantra_reader.db")
+    win = MainWindow(db_path=db_path)
+    win.resize(1280, 760)
+    win.show()
+    win.activateWindow()
+    win.switch_app("mantra")
+    qapp.processEvents()
+
+    mj = win.mantra_workspace
+    long_text = "\n".join([f"Verse {i}: Om Namo Narayanaya" for i in range(1, 25)])
+    mj.edit_mantra_text.setPlainText(long_text)
+    qapp.processEvents()
+
+    # Default is Edit Setup mode
+    assert mj.btn_reader_mode.isChecked() is False
+    assert mj.deity_section.isVisible() is True
+    assert mj.name_section.isVisible() is True
+    assert mj.card_history.isVisible() is True
+    assert mj.edit_mantra_text.isReadOnly() is False
+    edit_height = mj.edit_mantra_text.height()
+
+    # Switch to Read View: left card collapses setup clutter & history so text expands cleanly
+    mj.btn_reader_mode.click()
+    qapp.processEvents()
+    assert mj.btn_reader_mode.isChecked() is True
+    assert mj.deity_section.isVisible() is False
+    assert mj.name_section.isVisible() is False
+    assert mj.card_history.isVisible() is False
+    assert mj.reader_bar.isVisible() is True
+    assert mj.edit_mantra_text.isReadOnly() is True
+    assert mj.edit_mantra_text.height() > edit_height
+
+    # Adjust font size and verify clamping + label update
+    mj.btn_reader_font_up.click()
+    mj.btn_reader_font_up.click()
+    qapp.processEvents()
+    assert mj.state["readerFontPt"] == 17
+    assert mj.lbl_reader_font.text() == "17pt"
+
+    # Pressing Space while Read-Only text box has focus STILL counts +1 on the right
+    mj.edit_mantra_text.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(mj.edit_mantra_text, Qt.Key_Space)
+    qapp.processEvents()
+    assert mj.lbl_count_display.text() == "1"
+    assert mj.edit_mantra_text.toPlainText() == long_text
+
+    win.close()
+
+    # Re-open from DB and confirm Reader Mode + Font Pt + Count persisted
+    win2 = MainWindow(db_path=db_path)
+    win2.show()
+    win2.switch_app("mantra")
+    qapp.processEvents()
+    mj2 = win2.mantra_workspace
+    assert mj2.btn_reader_mode.isChecked() is True
+    assert mj2.deity_section.isVisible() is False
+    assert mj2.state["readerFontPt"] == 17
+    assert mj2.lbl_count_display.text() == "1"
+
+    # Switch back to Edit View via reader bar Edit button
+    mj2.btn_exit_reader.click()
+    qapp.processEvents()
+    assert mj2.btn_reader_mode.isChecked() is False
+    assert mj2.deity_section.isVisible() is True
+    assert mj2.card_history.isVisible() is True
+    assert mj2.edit_mantra_text.isReadOnly() is False
+    win2.close()

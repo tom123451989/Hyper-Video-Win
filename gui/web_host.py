@@ -263,7 +263,7 @@ def build_workspace_nav_rail(
     btn_theme_toggle.clicked.connect(on_theme_toggle)
     s_layout.addWidget(btn_theme_toggle)
 
-    lbl_ver = QLabel("v4.0.5 • Hyper Set Tools • By Chotu TPP")
+    lbl_ver = QLabel("v4.0.6 • Hyper Set Tools • By Chotu TPP")
     lbl_ver.setStyleSheet("color: #64748B; font-size: 10px; padding-left: 12px; padding-top: 6px;")
     s_layout.addWidget(lbl_ver)
 

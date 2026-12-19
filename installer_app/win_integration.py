@@ -16,7 +16,7 @@ else:  # pragma: no cover - non-Windows stubs for CI unit tests
     winreg = None  # type: ignore[assignment]
 
 APP_NAME = "Hyper Set Tools"
-APP_VERSION = "4.0.5"
+APP_VERSION = "4.0.6"
 APP_PUBLISHER = "Chotu TPP"
 APP_EXE_NAME = "HyperVideoWin.exe"
 UNINSTALL_EXE_NAME = "HyperSetTools_Uninstall.exe"
