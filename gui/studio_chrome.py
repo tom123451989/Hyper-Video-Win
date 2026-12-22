@@ -24,14 +24,18 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtWidgets import (
+    QApplication,
+    QColorDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMainWindow,
     QMenu,
     QPushButton,
     QScrollArea,
     QSplitter,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -42,8 +46,8 @@ from gui.components import (
     get_current_theme,
     sync_theme_selector,
 )
-from gui.icons import get_svg_icon, render_svg_pixmap
-from gui.theme import get_theme_tokens, is_dark_theme
+from gui.icons import get_duotone_svg_icon, get_svg_icon, render_svg_pixmap
+from gui.theme import ACCENT_PRESETS, get_theme_tokens, is_dark_theme
 from gui.workspace_registry import (
     WORKSPACE_SPECS,
     WorkspaceSpec,
@@ -81,12 +85,17 @@ class StudioTopBar(QFrame):
     tab_closed = Signal(str)
     home_requested = Signal()
     split_toggled = Signal()
+    popout_requested = Signal()
     focus_toggled = Signal()
     command_palette_requested = Signal()
     theme_selected = Signal(str)
+    accent_selected = Signal(str)
     theme_toggle_requested = Signal()
     about_requested = Signal()
     drawer_toggled = Signal()
+    minimize_requested = Signal()
+    maximize_restore_requested = Signal()
+    close_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -102,6 +111,8 @@ class StudioTopBar(QFrame):
         self._tab_close_buttons: Dict[str, QPushButton] = {}
         self._tab_containers: List[QWidget] = []
         self._current_theme: str = get_current_theme()
+        self._is_maximized: bool = False
+        self._drag_offset = None
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(SPACING["sm"], 4, SPACING["sm"], 4)
@@ -174,6 +185,15 @@ class StudioTopBar(QFrame):
         self.btn_split.clicked.connect(self.split_toggled.emit)
         lay.addWidget(self.btn_split)
 
+        # Pop-Out workspace to dedicated multi-monitor window
+        self.btn_popout = QPushButton()
+        self.btn_popout.setObjectName("HeaderPillBtn")
+        self.btn_popout.setFixedSize(30, 28)
+        self.btn_popout.setCursor(Qt.PointingHandCursor)
+        self.btn_popout.setToolTip("Pop out active workspace into an independent window (Multi-Monitor)")
+        self.btn_popout.clicked.connect(self.popout_requested.emit)
+        lay.addWidget(self.btn_popout)
+
         # Focus Mode (F11)
         self.btn_focus = QPushButton()
         self.btn_focus.setObjectName("HeaderPillBtn")
@@ -184,11 +204,26 @@ class StudioTopBar(QFrame):
         self.btn_focus.clicked.connect(self.focus_toggled.emit)
         lay.addWidget(self.btn_focus)
 
-        # Theme picker + quick toggle
+        # Theme picker + Dynamic Accent Menu + Quick Toggle
         self.combo_theme = create_theme_selector(self.theme_selected.emit, parent=self)
         self.combo_theme.setFixedHeight(28)
         self.combo_theme.setMaximumWidth(142)
         lay.addWidget(self.combo_theme)
+
+        self.btn_accent = QToolButton()
+        self.btn_accent.setObjectName("HeaderPillBtn")
+        self.btn_accent.setFixedSize(30, 28)
+        self.btn_accent.setPopupMode(QToolButton.InstantPopup)
+        self.btn_accent.setCursor(Qt.PointingHandCursor)
+        self.btn_accent.setToolTip("Customize Dynamic Accent Color")
+        accent_menu = QMenu(self)
+        for hex_col, label in ACCENT_PRESETS:
+            accent_menu.addAction(f"{label} ({hex_col})", lambda _=False, c=hex_col: self.accent_selected.emit(c))
+        accent_menu.addSeparator()
+        accent_menu.addAction("Custom Hex Color...", self._pick_custom_accent)
+        accent_menu.addAction("Reset Theme Default Accent", lambda: self.accent_selected.emit(""))
+        self.btn_accent.setMenu(accent_menu)
+        lay.addWidget(self.btn_accent)
 
         self.btn_theme_quick = QPushButton()
         self.btn_theme_quick.setObjectName("HeaderPillBtn")
@@ -217,7 +252,83 @@ class StudioTopBar(QFrame):
         self.btn_drawer.clicked.connect(self.drawer_toggled.emit)
         lay.addWidget(self.btn_drawer)
 
+        # Integrated Frameless Windows 11 Caption Buttons (Minimize / Maximize-Restore / Close)
+        self.btn_win_min = QPushButton()
+        self.btn_win_min.setObjectName("WindowCtrlBtn")
+        self.btn_win_min.setFixedSize(32, 28)
+        self.btn_win_min.setCursor(Qt.PointingHandCursor)
+        self.btn_win_min.setToolTip("Minimize")
+        self.btn_win_min.clicked.connect(self.minimize_requested.emit)
+        lay.addWidget(self.btn_win_min)
+
+        self.btn_win_max = QPushButton()
+        self.btn_win_max.setObjectName("WindowCtrlBtn")
+        self.btn_win_max.setFixedSize(32, 28)
+        self.btn_win_max.setCursor(Qt.PointingHandCursor)
+        self.btn_win_max.setToolTip("Maximize / Restore")
+        self.btn_win_max.clicked.connect(self.maximize_restore_requested.emit)
+        lay.addWidget(self.btn_win_max)
+
+        self.btn_win_close = QPushButton()
+        self.btn_win_close.setObjectName("WindowCloseBtn")
+        self.btn_win_close.setFixedSize(32, 28)
+        self.btn_win_close.setCursor(Qt.PointingHandCursor)
+        self.btn_win_close.setToolTip("Close Window")
+        self.btn_win_close.clicked.connect(self.close_requested.emit)
+        lay.addWidget(self.btn_win_close)
+
         self.update_theme_ui(self._current_theme)
+
+    def _pick_custom_accent(self) -> None:
+        chosen = QColorDialog.getColor(parent=self.window(), title="Choose HyperNova Accent Color")
+        if chosen.isValid():
+            self.accent_selected.emit(chosen.name())
+
+    def set_window_maximized_state(self, maximized: bool) -> None:
+        self._is_maximized = bool(maximized)
+        tokens = get_theme_tokens(self._current_theme)
+        self.btn_win_max.setIcon(
+            get_svg_icon("restore" if self._is_maximized else "maximize", tokens.text_secondary, 13)
+        )
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            child = self.childAt(event.position().toPoint())
+            if not isinstance(child, (QPushButton, QToolButton)):
+                win = self.window()
+                if win is not None and win.windowHandle() is not None:
+                    try:
+                        if win.windowHandle().startSystemMove():
+                            event.accept()
+                            return
+                    except Exception:
+                        pass
+                self._drag_offset = event.globalPosition().toPoint() - win.frameGeometry().topLeft()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_offset is not None and (event.buttons() & Qt.LeftButton):
+            win = self.window()
+            if win is not None and not win.isMaximized():
+                win.move(event.globalPosition().toPoint() - self._drag_offset)
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            child = self.childAt(event.position().toPoint())
+            if not isinstance(child, (QPushButton, QToolButton)):
+                self.maximize_restore_requested.emit()
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
 
     def _clear_tab_strip(self) -> None:
         for container in self._tab_containers:
@@ -344,27 +455,42 @@ class StudioTopBar(QFrame):
         )
         self.btn_palette.setIcon(get_svg_icon("search", tokens.text_secondary, 14))
         self.btn_split.setIcon(get_svg_icon("split", tokens.text_secondary, 14))
+        self.btn_popout.setIcon(get_svg_icon("popout", tokens.text_secondary, 14))
         self.btn_focus.setIcon(get_svg_icon("focus", tokens.text_secondary, 14))
+        self.btn_accent.setIcon(get_svg_icon("palette", tokens.accent, 14))
         self.btn_theme_quick.setIcon(get_svg_icon("sun" if dark else "moon", tokens.text_secondary, 14))
         self.btn_about.setIcon(get_svg_icon("info", tokens.text_secondary, 14))
         self.btn_drawer.setIcon(get_svg_icon("bell", tokens.text_secondary, 14))
+        self.btn_win_min.setIcon(get_svg_icon("minimize", tokens.text_secondary, 13))
+        self.btn_win_max.setIcon(
+            get_svg_icon("restore" if self._is_maximized else "maximize", tokens.text_secondary, 13)
+        )
+        self.btn_win_close.setIcon(get_svg_icon("close", tokens.text_secondary, 13))
 
         for btn in (
             self.btn_palette,
             self.btn_split,
+            self.btn_popout,
             self.btn_focus,
+            self.btn_accent,
             self.btn_theme_quick,
             self.btn_about,
             self.btn_drawer,
         ):
             btn.setIconSize(QSize(14, 14))
+        for btn in (self.btn_win_min, self.btn_win_max, self.btn_win_close):
+            btn.setIconSize(QSize(13, 13))
 
         # Re-tint currently displayed workspace tab icons & close buttons
         for key, btn in self._tab_buttons.items():
             spec = get_workspace_spec(key)
             icon_name = spec.icon_name if spec else key
             is_active = key == self._active_key or key in self._split_keys
-            btn.setIcon(get_svg_icon(icon_name, tokens.accent if is_active else tokens.text_muted, 15))
+            btn.setIcon(
+                get_duotone_svg_icon(icon_name, tokens.accent, tokens.accent, 16)
+                if is_active
+                else get_svg_icon(icon_name, tokens.text_muted, 15)
+            )
         for close_btn in self._tab_close_buttons.values():
             self._style_tab_close_btn(close_btn, tokens)
 
@@ -865,6 +991,42 @@ class WorkspaceTabHost(QWidget):
         self.active_changed.emit(self._active_key)
         return True
 
+    def detach_workspace(self, key: str) -> Optional[QWidget]:
+        """Detach a mounted workspace without disposing it (for PopoutWorkspaceWindow)."""
+        norm = resolve_workspace_key(key)
+        if norm not in self._mounted:
+            return None
+        if self.is_split_active() and norm in self._split_pair:
+            self.disable_split()
+
+        widget = self._mounted.pop(norm)
+        if norm in self._open_order:
+            self._open_order.remove(norm)
+        self._single_stack.removeWidget(widget)
+        widget.setParent(None)
+
+        if self._active_key == norm:
+            next_key = self._open_order[-1] if self._open_order else "welcome"
+            self._active_key = next_key
+            self._show_single_widget(next_key)
+
+        self.tabs_changed.emit(list(self._open_order))
+        self.active_changed.emit(self._active_key)
+        return widget
+
+    def reattach_workspace(self, key: str, widget: QWidget) -> None:
+        """Re-attach a detached workspace widget back into WorkspaceTabHost."""
+        norm = resolve_workspace_key(key)
+        if not norm or widget is None:
+            return
+        self._mounted[norm] = widget
+        if norm not in self._open_order:
+            self._open_order.append(norm)
+        if self._single_stack.indexOf(widget) < 0:
+            self._single_stack.addWidget(widget)
+        self.tabs_changed.emit(list(self._open_order))
+        self.activate(norm)
+
     def flush_all_mounted(self) -> None:
         """Flush state for all currently mounted workspaces."""
         for widget in list(self._mounted.values()):
@@ -1256,3 +1418,68 @@ class ActivityDrawer(QFrame):
         self._current_theme = theme_name or "dark"
         self.btn_cloud_backup.setIcon(get_svg_icon("cloud", "#FFFFFF", 16))
         self.btn_cloud_backup.setIconSize(QSize(16, 16))
+
+
+class PopoutWorkspaceWindow(QMainWindow):
+    """Detached multi-monitor window hosting a single workspace cleanly until re-docked."""
+
+    redock_requested = Signal(str)
+
+    def __init__(
+        self,
+        app_key: str,
+        title: str,
+        workspace_widget: QWidget,
+        stylesheet: str = "",
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.app_key = app_key
+        self._workspace_widget = workspace_widget
+        self._redocked = False
+        self.setWindowTitle(f"{title} — Detached Window (HyperNova Studio)")
+        self.resize(1120, 740)
+        if stylesheet:
+            self.setStyleSheet(stylesheet)
+
+        central = QWidget(self)
+        self.setCentralWidget(central)
+        lay = QVBoxLayout(central)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        bar = QFrame(central)
+        bar.setObjectName("StudioTopBar")
+        bar.setFixedHeight(36)
+        bh = QHBoxLayout(bar)
+        bh.setContentsMargins(12, 4, 12, 4)
+        bh.setSpacing(8)
+        lbl = _transparent_label(f"Detached Workspace: {title}", "ChipTitle")
+        bh.addWidget(lbl, 1)
+
+        btn_dock = QPushButton("↙ Dock Back to Hub")
+        btn_dock.setObjectName("HeaderPillBtn")
+        btn_dock.setCursor(Qt.PointingHandCursor)
+        btn_dock.clicked.connect(self.close)
+        bh.addWidget(btn_dock)
+        lay.addWidget(bar)
+
+        workspace_widget.setParent(central)
+        lay.addWidget(workspace_widget, 1)
+        workspace_widget.show()
+
+    def release_workspace(self) -> Optional[QWidget]:
+        w = self._workspace_widget
+        self._workspace_widget = None  # type: ignore[assignment]
+        if w is not None:
+            central = self.centralWidget()
+            if central is not None and central.layout() is not None:
+                central.layout().removeWidget(w)
+            w.setParent(None)
+        return w
+
+    def closeEvent(self, event) -> None:
+        if not self._redocked:
+            self._redocked = True
+            self.redock_requested.emit(self.app_key)
+        super().closeEvent(event)

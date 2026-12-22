@@ -560,6 +560,12 @@ class PdfViewerWorkspace(QWidget):
         self.btn_combine_pdfs.clicked.connect(self._on_combine_pdfs)
         cl.addWidget(self.btn_combine_pdfs)
 
+        self.btn_dual_page = QPushButton("📖 Dual Page")
+        self.btn_dual_page.setCheckable(True)
+        self.btn_dual_page.setToolTip("Toggle side-by-side 2-page spread reading layout")
+        self.btn_dual_page.toggled.connect(self._on_dual_page_toggled)
+        cl.addWidget(self.btn_dual_page)
+
         btn_clear = QPushButton("Clear")
         btn_clear.clicked.connect(self._on_clear)
         cl.addWidget(btn_clear)
@@ -697,6 +703,8 @@ class PdfViewerWorkspace(QWidget):
 
     def flush_to_db(self) -> None:
         self.db.set_setting(SETTINGS_KEY, json.dumps(self.engine.to_dict(), ensure_ascii=False))
+        if hasattr(self, "btn_dual_page"):
+            self.db.set_setting("pdfviewer4_dual_page", "1" if self.btn_dual_page.isChecked() else "0")
 
     def flush_state_to_db(self) -> None:
         self.flush_to_db()
@@ -740,6 +748,11 @@ class PdfViewerWorkspace(QWidget):
         idx = self.combo_size.findData(self.engine.thumb_width)
         self.combo_size.setCurrentIndex(idx if idx >= 0 else 1)
         self.combo_size.blockSignals(False)
+        if hasattr(self, "btn_dual_page"):
+            dual = str(self.db.get_setting("pdfviewer4_dual_page", "0") or "0") == "1"
+            self.btn_dual_page.blockSignals(True)
+            self.btn_dual_page.setChecked(dual)
+            self.btn_dual_page.blockSignals(False)
         self._refresh_recent()
         if self.engine.last_pdf_path:
             self._load_pdf(self.engine.last_pdf_path, persist=False)
@@ -859,20 +872,32 @@ class PdfViewerWorkspace(QWidget):
         if self.edit_pdf_search.text().strip():
             self._on_search_text_changed(self.edit_pdf_search.text())
 
+    def _on_dual_page_toggled(self, _checked: bool) -> None:
+        self.flush_to_db()
+        if self._current_pdf_path and os.path.isfile(self._current_pdf_path):
+            self._clear_pixmap_caches()
+            self._rebuild_tiles()
+
     def _rebuild_tiles(self) -> None:
         self._clear_grid()
         total = self.doc.pageCount()
         if total <= 0:
             return
-        cell_w = self.engine.thumb_width + 24
+        dual = hasattr(self, "btn_dual_page") and self.btn_dual_page.isChecked()
         avail = max(320, self.scroll.viewport().width() - 24)
-        cols = max(1, avail // cell_w)
+        if dual:
+            cols = 2
+            render_w = max(180, min(520, (avail - 36) // 2))
+        else:
+            render_w = self.engine.thumb_width
+            cell_w = render_w + 24
+            cols = max(1, avail // cell_w)
 
         pdf_path = self._current_pdf_path
         tokens = get_theme_tokens(self._theme_name)
         for idx in range(total):
             pt = self.doc.pagePointSize(idx)
-            tw, th = compute_thumb_size(pt.width(), pt.height(), self.engine.thumb_width)
+            tw, th = compute_thumb_size(pt.width(), pt.height(), render_w)
             tile = PdfPageTile(idx, tw, th, parent=self.grid_host)
             tile.apply_theme(tokens)
             tile.clicked.connect(self._open_page_inspector)

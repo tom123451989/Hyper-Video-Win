@@ -53,6 +53,7 @@ from core.mantra_jaap_engine import (
     add_physical_malas,
     clear_custom_shortcut,
     compute_highlighted_line,
+    detect_acoustic_beat_peak,
     compute_mala_progress,
     compute_practice_heatmap,
     compute_streak_stats,
@@ -501,6 +502,68 @@ class FloatingMantraMiniWindow(QWidget):
     def sync_display(self, title: str, count: int, malas: int) -> None:
         self.lbl_mini_title.setText(f"{title} • {malas} malas")
         self.lbl_mini_count.setText(f"{count:,}")
+
+
+class _MilestoneCelebrationOverlay(QWidget):
+    """60fps transparent golden lotus/petal celebration overlay when Sankalp reaches 100%."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self._progress: float = 0.0
+        self._caption: str = "🌸 Sankalp Complete!"
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+        self.hide()
+
+    def fire(self, caption: str = "🌸 Sankalp Complete!") -> None:
+        self._caption = caption
+        self._progress = 0.0
+        if self.parentWidget() is not None:
+            self.setGeometry(self.parentWidget().rect())
+        self.show()
+        self.raise_()
+        self._timer.start()
+
+    def _tick(self) -> None:
+        self._progress += 0.03
+        if self._progress >= 1.0:
+            self._timer.stop()
+            self.hide()
+            return
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        if not self.isVisible():
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        alpha = max(0, min(255, int(235 * (1.0 - self._progress))))
+        radius = 40.0 + self._progress * min(self.width(), self.height()) * 0.35
+        for i in range(12):
+            ang = (2.0 * math.pi * i) / 12.0 + self._progress * 1.4
+            px = cx + math.cos(ang) * radius
+            py = cy + math.sin(ang) * radius
+            col = QColor("#F59E0B" if i % 2 == 0 else "#38BDF8")
+            col.setAlpha(alpha)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(QRectF(px - 6, py - 6, 12, 12))
+        badge_col = QColor(15, 23, 42, min(220, alpha + 20))
+        box = QRectF(cx - 150, cy - 28, 300, 56)
+        p.setBrush(badge_col)
+        p.drawRoundedRect(box, 14, 14)
+        txt_col = QColor("#FDE68A")
+        txt_col.setAlpha(min(255, alpha + 40))
+        p.setPen(txt_col)
+        p.setFont(QFont("Segoe UI", 14, QFont.Bold))
+        p.drawText(box, Qt.AlignCenter, self._caption)
+        p.end()
+
 
 
 class MantraJaapWorkspace(QWidget):
@@ -1117,6 +1180,25 @@ class MantraJaapWorkspace(QWidget):
         sk_layout.addWidget(self.sankalp_progress)
         cb_layout.addWidget(sankalp_frame)
 
+        # Optional Acoustic Beat Detection button (safe under offscreen / missing mic)
+        beat_row = QHBoxLayout()
+        beat_row.setSpacing(8)
+        self.btn_voice_beat = QPushButton("🎙️ Acoustic Beat Trigger: OFF")
+        self.btn_voice_beat.setCheckable(True)
+        self.btn_voice_beat.setToolTip("Optional offline microphone RMS beat trigger (no audio saved or sent online)")
+        self.btn_voice_beat.toggled.connect(self._toggle_voice_beat)
+        beat_row.addWidget(self.btn_voice_beat)
+        self.lbl_voice_rms = QLabel("")
+        self.lbl_voice_rms.setObjectName("CardSub")
+        beat_row.addWidget(self.lbl_voice_rms, 1)
+        cb_layout.addLayout(beat_row)
+
+        self._sankalp_prev_met: bool = False
+        self._celebration_overlay: Optional[_MilestoneCelebrationOverlay] = None
+        self._audio_source = None
+        self._audio_io = None
+        self._last_beat_ms: float = -1e9
+
         card_counter.add_widget(counter_box)
         card_mantra.sub_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         card_counter.sub_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
@@ -1387,7 +1469,13 @@ class MantraJaapWorkspace(QWidget):
             self.lbl_sankalp_status.setText(
                 f"Today: {sk['todayCount']:,} / {tgt:,} ({status_mark}) • Streak: {sk['streakDays']}d"
             )
+            if sk["targetMet"] and not getattr(self, "_sankalp_prev_met", False) and not getattr(self, "_is_loading_ui", False):
+                self._sankalp_prev_met = True
+                self.trigger_milestone_celebration("🎯 Sankalp Complete!")
+            elif not sk["targetMet"]:
+                self._sankalp_prev_met = False
         else:
+            self._sankalp_prev_met = False
             self.sankalp_progress.setValue(0)
             self.lbl_sankalp_status.setText(f"Today: {sk['todayCount']:,} • Streak: {sk['streakDays']}d")
 
@@ -1913,6 +2001,69 @@ class MantraJaapWorkspace(QWidget):
     def toggle_nav_rail(self) -> None:
         """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
         pass
+
+    def trigger_milestone_celebration(self, caption: str = "🌸 Sankalp Complete!") -> None:
+        """Launch a 60fps QPainter golden lotus & petal celebration overlay briefly."""
+        if getattr(self, "_celebration_overlay", None) is None:
+            self._celebration_overlay = _MilestoneCelebrationOverlay(self)
+        self._celebration_overlay.fire(caption)
+
+    def _toggle_voice_beat(self, enabled: bool) -> None:
+        if not enabled:
+            self._stop_voice_beat()
+            self.btn_voice_beat.setText("🎙️ Acoustic Beat Trigger: OFF")
+            if hasattr(self, "lbl_voice_rms"):
+                self.lbl_voice_rms.setText("")
+            return
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            self.btn_voice_beat.setChecked(False)
+            self.show_toast("Acoustic trigger paused under offscreen mode")
+            return
+        try:
+            from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
+            dev = QMediaDevices.defaultAudioInput()
+            if dev.isNull():
+                raise RuntimeError("No default microphone found")
+            fmt = QAudioFormat()
+            fmt.setSampleRate(16000)
+            fmt.setChannelCount(1)
+            fmt.setSampleFormat(QAudioFormat.Int16)
+            src = QAudioSource(dev, fmt, self)
+            io = src.start()
+            if io is None:
+                raise RuntimeError("Could not open audio stream")
+            io.readyRead.connect(self._on_voice_pcm_ready)
+            self._audio_source = src
+            self._audio_io = io
+            self.btn_voice_beat.setText("🎙️ Acoustic Beat Trigger: ON")
+        except Exception as exc:
+            self._stop_voice_beat()
+            self.btn_voice_beat.setChecked(False)
+            self.btn_voice_beat.setText("🎙️ Acoustic Beat Trigger: OFF")
+            self.show_toast(f"Mic unavailable: {exc}")
+
+    def _on_voice_pcm_ready(self) -> None:
+        io = getattr(self, "_audio_io", None)
+        if io is None:
+            return
+        raw = bytes(io.readAll())
+        import time as _time
+        now_ms = _time.monotonic() * 1000.0
+        hit, rms, new_last = detect_acoustic_beat_peak(raw, sample_width=2, now_ms=now_ms, last_beat_ms=self._last_beat_ms)
+        self._last_beat_ms = new_last
+        if hasattr(self, "lbl_voice_rms"):
+            self.lbl_voice_rms.setText(f"RMS {rms:.2f}")
+        if hit:
+            self._on_count_clicked()
+
+    def _stop_voice_beat(self) -> None:
+        if getattr(self, "_audio_source", None) is not None:
+            try:
+                self._audio_source.stop()
+            except Exception:
+                pass
+            self._audio_source = None
+        self._audio_io = None
 
     def apply_theme(self, theme_name: str) -> None:
         self.update_theme_ui(theme_name)

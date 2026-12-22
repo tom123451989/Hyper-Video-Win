@@ -12,7 +12,7 @@ import os
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPixmapCache
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPixmapCache
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -193,6 +193,11 @@ class ImageGridWorkspace(QWidget):
         self.chk_border.toggled.connect(self._on_settings_changed)
         cl.addWidget(self.chk_border)
 
+        self.btn_export_collage = QPushButton("🖼️ Export 4K Collage...")
+        self.btn_export_collage.setToolTip("Render all tile copies into a crisp 4K PNG/JPG/WebP sprite sheet")
+        self.btn_export_collage.clicked.connect(self._on_export_collage)
+        cl.addWidget(self.btn_export_collage)
+
         btn_clear = QPushButton("Clear")
         btn_clear.clicked.connect(self._on_clear)
         cl.addWidget(btn_clear)
@@ -363,3 +368,67 @@ class ImageGridWorkspace(QWidget):
             show_border=self.engine.show_border,
             dark=self._dark,
         )
+
+    def export_collage_image(self, output_path: str, target_width: int = 3840) -> str:
+        """Render the current grid tiles to a high-res PNG/JPG/WebP collage image."""
+        if self._src_pixmap is None or self._src_pixmap.isNull():
+            raise ValueError("Load an image first before exporting a collage.")
+        cols, _rows, _ = compute_grid_geometry(
+            max(800, int(target_width)),
+            self.engine.copy_count,
+            self.engine.tile_size,
+            gap=5,
+            padding=16,
+        )
+        cols = max(1, cols)
+        rows = max(1, (self.engine.copy_count + cols - 1) // cols)
+        tile_px = max(32, int((target_width - 32 - (cols - 1) * 6) // cols))
+        tile_px = min(256, max(tile_px, self.engine.tile_size))
+        gap = 6
+        pad = 16
+        img_w = pad * 2 + cols * tile_px + max(0, cols - 1) * gap
+        img_h = pad * 2 + rows * tile_px + max(0, rows - 1) * gap
+        # Cap total surface area safely (< ~48MP) so Qt QImage allocation always succeeds cleanly
+        while img_w * img_h > 48_000_000 and tile_px > 24:
+            tile_px = max(24, int(tile_px * 0.8))
+            img_w = pad * 2 + cols * tile_px + max(0, cols - 1) * gap
+            img_h = pad * 2 + rows * tile_px + max(0, rows - 1) * gap
+
+        cx, cy, cs, _ = compute_cover_crop_rect(self._src_pixmap.width(), self._src_pixmap.height())
+        cropped = self._src_pixmap.copy(cx, cy, cs, cs).scaled(tile_px, tile_px, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        canvas = QImage(img_w, img_h, QImage.Format_ARGB32)
+        canvas.fill(QColor("#0F1219" if self._dark else "#F8FAFC"))
+        p = QPainter(canvas)
+        if self.engine.show_border:
+            p.setPen(QPen(QColor("#475569" if self._dark else "#333333"), 1))
+        step = tile_px + gap
+        for i in range(self.engine.copy_count):
+            r = i // cols
+            c = i % cols
+            x = pad + c * step
+            y = pad + r * step
+            p.drawPixmap(x, y, cropped)
+            if self.engine.show_border:
+                p.drawRect(x, y, tile_px - 1, tile_px - 1)
+        p.end()
+        if not canvas.save(output_path):
+            raise RuntimeError(f"Failed to save collage image to {output_path}")
+        return output_path
+
+    def _on_export_collage(self) -> None:
+        if self._src_pixmap is None or self._src_pixmap.isNull():
+            QMessageBox.information(self, "Export 4K Collage", "Please upload an image first.")
+            return
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export 4K Collage",
+            "collage_500i_4k.png",
+            "PNG Image (*.png);;JPEG Image (*.jpg);;WebP Image (*.webp)",
+        )
+        if not out_path:
+            return
+        try:
+            saved = self.export_collage_image(out_path)
+            self.lbl_meta.setText(f"Saved 4K collage: {os.path.basename(saved)}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Export Failed", str(exc))

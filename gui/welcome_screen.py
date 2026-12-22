@@ -43,8 +43,8 @@ from gui.components import (
     get_current_theme,
     sync_theme_selector,
 )
-from gui.icons import get_svg_icon, render_svg_pixmap
-from gui.theme import get_theme_tokens, is_dark_theme
+from gui.icons import get_svg_icon, render_duotone_pixmap, render_svg_pixmap
+from gui.theme import ACCENT_PRESETS, get_theme_tokens, is_dark_theme, normalize_hex_color
 from gui.workspace_registry import (
     CATEGORY_LABELS,
     WORKSPACE_SPECS,
@@ -420,6 +420,9 @@ class WelcomeScreen(QWidget):
     global_db_open_dir_requested = Signal()
     cloud_backup_requested = Signal()
     workflows_requested = Signal()
+    accent_selected = Signal(str)
+    popout_requested = Signal(str)
+    global_search_requested = Signal()
 
     def __init__(
         self,
@@ -438,6 +441,7 @@ class WelcomeScreen(QWidget):
         self._card_icons: Dict[str, QLabel] = {}
         self._card_shortcut_buttons: Dict[str, QPushButton] = {}
         self._category_buttons: Dict[str, QPushButton] = {}
+        self._accent_buttons: Dict[str, QPushButton] = {}
         self._recent_buttons: List[QPushButton] = []
 
         self._build_ui()
@@ -531,28 +535,105 @@ class WelcomeScreen(QWidget):
             lbl_hero_ico.setPixmap(QPixmap(icon_p).scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             lbl_hero_ico.setStyleSheet("background: transparent; border: none;")
             badge_row.addWidget(lbl_hero_ico)
-        lbl_badge = QLabel("v5.0.0  •  Aurora Studio 11-App Edition")
+        lbl_badge = QLabel("v6.0.0  •  HyperNova Studio 11-App Edition")
         lbl_badge.setObjectName("WelcomeVersionBadge")
         badge_row.addWidget(lbl_badge)
         badge_row.addStretch()
         hero_box.addLayout(badge_row)
 
-        lbl_hero = QLabel("Aurora Studio Workspace Hub")
+        lbl_hero = QLabel("HyperNova Studio Hub")
         lbl_hero.setObjectName("WelcomeHeroTitle")
         lbl_hero.setAlignment(Qt.AlignCenter)
         hero_box.addWidget(lbl_hero)
 
         self.lbl_sub = QLabel(
-            "Search, filter by category, drop any file below, or open multiple workspaces side-by-side."
+            "Search, filter by category, pop out apps to any monitor, or customize accents cleanly."
         )
         self.lbl_sub.setObjectName("WelcomeHeroSub")
         self.lbl_sub.setAlignment(Qt.AlignCenter)
         self.lbl_sub.setWordWrap(True)
         self.lbl_sub.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        self.lbl_sub.setMinimumHeight(24)
+        self.lbl_sub.setMinimumHeight(22)
         hero_box.addWidget(self.lbl_sub)
 
         root.addLayout(hero_box)
+
+        # 2b. Bento Hero Pulse Row (Quick Resume + Hardware & Accent Pulse)
+        bento_hero = QHBoxLayout()
+        bento_hero.setSpacing(10)
+
+        self.hero_resume_card = QFrame(self)
+        self.hero_resume_card.setObjectName("BentoHeroCard")
+        res_lay = QVBoxLayout(self.hero_resume_card)
+        res_lay.setContentsMargins(14, 10, 14, 10)
+        res_lay.setSpacing(6)
+
+        res_hdr = QHBoxLayout()
+        self.lbl_resume_hdr = QLabel("🔥 Quick Resume & Recent Activity")
+        self.lbl_resume_hdr.setObjectName("ChipTitle")
+        self.lbl_resume_hdr.setStyleSheet("background: transparent; border: none;")
+        res_hdr.addWidget(self.lbl_resume_hdr, 1)
+        self.btn_global_search = QPushButton("Omni-Search (Ctrl+Shift+F)")
+        self.btn_global_search.setObjectName("CategoryPill")
+        self.btn_global_search.setCursor(Qt.PointingHandCursor)
+        self.btn_global_search.clicked.connect(self.global_search_requested.emit)
+        res_hdr.addWidget(self.btn_global_search)
+        res_lay.addLayout(res_hdr)
+
+        self.recent_strip = QFrame(self.hero_resume_card)
+        self.recent_strip.setObjectName("Card")
+        recent_lay = QHBoxLayout(self.recent_strip)
+        recent_lay.setContentsMargins(8, 6, 8, 6)
+        recent_lay.setSpacing(6)
+        self.lbl_recent_title = QLabel("Recent:")
+        self.lbl_recent_title.setObjectName("ChipTitle")
+        self.lbl_recent_title.setStyleSheet("background: transparent; border: none;")
+        recent_lay.addWidget(self.lbl_recent_title)
+        self._recent_items_layout = QHBoxLayout()
+        self._recent_items_layout.setContentsMargins(0, 0, 0, 0)
+        self._recent_items_layout.setSpacing(6)
+        recent_lay.addLayout(self._recent_items_layout, 1)
+        self.recent_strip.hide()
+        res_lay.addWidget(self.recent_strip)
+
+        self.lbl_resume_empty = QLabel("Launch any workspace below to build your instant resume trail.")
+        self.lbl_resume_empty.setObjectName("CardSub")
+        self.lbl_resume_empty.setStyleSheet("background: transparent; border: none;")
+        res_lay.addWidget(self.lbl_resume_empty)
+        bento_hero.addWidget(self.hero_resume_card, 3)
+
+        self.hero_pulse_card = QFrame(self)
+        self.hero_pulse_card.setObjectName("BentoHeroCard")
+        pulse_lay = QVBoxLayout(self.hero_pulse_card)
+        pulse_lay.setContentsMargins(14, 10, 14, 10)
+        pulse_lay.setSpacing(6)
+
+        pulse_hdr = QHBoxLayout()
+        self.lbl_pulse_hdr = QLabel("💻 Hardware Pulse & Accent Studio")
+        self.lbl_pulse_hdr.setObjectName("ChipTitle")
+        self.lbl_pulse_hdr.setStyleSheet("background: transparent; border: none;")
+        pulse_hdr.addWidget(self.lbl_pulse_hdr, 1)
+
+        for hex_col, label in ACCENT_PRESETS:
+            sw = QPushButton()
+            sw.setObjectName("AccentSwatchBtn")
+            sw.setFixedSize(16, 16)
+            sw.setCursor(Qt.PointingHandCursor)
+            sw.setToolTip(f"Accent: {label} ({hex_col})")
+            sw.setStyleSheet(f"background-color: {hex_col}; border-radius: 7px;")
+            sw.clicked.connect(lambda _=False, c=hex_col: self.accent_selected.emit(c))
+            self._accent_buttons[hex_col] = sw
+            pulse_hdr.addWidget(sw)
+        pulse_lay.addLayout(pulse_hdr)
+
+        self.lbl_pulse_stats = QLabel("Hardware ready • SQLite WAL active • Live Telemetry monitoring")
+        self.lbl_pulse_stats.setObjectName("CardSub")
+        self.lbl_pulse_stats.setStyleSheet("background: transparent; border: none;")
+        self.lbl_pulse_stats.setWordWrap(True)
+        pulse_lay.addWidget(self.lbl_pulse_stats)
+        bento_hero.addWidget(self.hero_pulse_card, 2)
+
+        root.addLayout(bento_hero)
 
         # 3. Live Search + Category Filter Pills
         filter_row = QHBoxLayout()
@@ -577,23 +658,6 @@ class WelcomeScreen(QWidget):
             filter_row.addWidget(btn)
 
         root.addLayout(filter_row)
-
-        # 4. Continue Recent Strip (hidden when empty)
-        self.recent_strip = QFrame(self)
-        self.recent_strip.setObjectName("Card")
-        recent_lay = QHBoxLayout(self.recent_strip)
-        recent_lay.setContentsMargins(12, 8, 12, 8)
-        recent_lay.setSpacing(8)
-        self.lbl_recent_title = QLabel("Continue Recent:")
-        self.lbl_recent_title.setObjectName("ChipTitle")
-        self.lbl_recent_title.setStyleSheet("background: transparent; border: none;")
-        recent_lay.addWidget(self.lbl_recent_title)
-        self._recent_items_layout = QHBoxLayout()
-        self._recent_items_layout.setContentsMargins(0, 0, 0, 0)
-        self._recent_items_layout.setSpacing(6)
-        recent_lay.addLayout(self._recent_items_layout, 1)
-        self.recent_strip.hide()
-        root.addWidget(self.recent_strip)
 
         # 5. Scrollable Balanced Card Grid + Universal Drop Zone
         self._cards_scroll = QScrollArea()
@@ -799,6 +863,13 @@ class WelcomeScreen(QWidget):
         best = self.hardware_mgr.select_best_device()
         hw_text = f"{best.vendor}: {best.name}" if best.vendor != "CPU" else best.name
         self.lbl_hw.setText(hw_text)
+        if hasattr(self, "lbl_pulse_stats"):
+            self.lbl_pulse_stats.setText(f"Primary Engine: {hw_text} • SQLite WAL + Parallel Scheduler Ready")
+
+    def refresh_hardware_pulse(self, summary: str) -> None:
+        """Update the Bento Hero live telemetry summary line cleanly."""
+        if hasattr(self, "lbl_pulse_stats") and summary:
+            self.lbl_pulse_stats.setText(summary)
 
     def refresh_recent_strip(self, db=None) -> None:
         """Populate the Continue Recent strip from recent workbooks, video presets, and jobs."""
@@ -844,8 +915,12 @@ class WelcomeScreen(QWidget):
 
         if not entries:
             self.recent_strip.hide()
+            if hasattr(self, "lbl_resume_empty"):
+                self.lbl_resume_empty.show()
             return
 
+        if hasattr(self, "lbl_resume_empty"):
+            self.lbl_resume_empty.hide()
         tokens = get_theme_tokens(self._current_theme)
         for app_key, label, payload in entries[:6]:
             spec = get_workspace_spec(app_key)
@@ -881,10 +956,17 @@ class WelcomeScreen(QWidget):
         for spec in WORKSPACE_SPECS:
             lbl_ico = self._card_icons.get(spec.key)
             if lbl_ico is not None:
-                lbl_ico.setPixmap(render_svg_pixmap(spec.icon_name, tokens.accent, 22))
+                lbl_ico.setPixmap(render_duotone_pixmap(spec.icon_name, tokens.accent, tokens.accent, 26))
             btn_pin = self._card_shortcut_buttons.get(spec.key)
             if btn_pin is not None:
                 btn_pin.setIcon(get_svg_icon("pin", tokens.text_secondary, 13))
+
+        cur_accent = normalize_hex_color(tokens.accent)
+        for hex_col, sw in self._accent_buttons.items():
+            active = (hex_col.upper() == cur_accent)
+            sw.setProperty("active", active)
+            border = f"2px solid {tokens.text_primary}" if active else f"1.5px solid {tokens.border_card}"
+            sw.setStyleSheet(f"background-color: {hex_col}; border-radius: 7px; border: {border};")
 
         self.drop_zone.update_theme_ui(self._current_theme)
 

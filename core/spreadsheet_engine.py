@@ -2411,6 +2411,26 @@ def evaluate_conditional_rules(
         target = str(rule.get("value") or "").strip()
         t_num = _try_float(target)
         matched = False
+        if op == "color_scale" and num is not None:
+            lo = _try_float(rule.get("min_val"))
+            hi = _try_float(rule.get("max_val"))
+            if lo is None:
+                lo = 0.0
+            if hi is None or hi <= lo:
+                hi = lo + 100.0
+            t = max(0.0, min(1.0, (float(num) - lo) / (hi - lo)))
+            # Smooth emerald (#22C55E) -> amber (#F59E0B) -> coral (#EF4444) or vice versa
+            if t <= 0.5:
+                f = t * 2.0
+                r_c = int(round(34 + (245 - 34) * f))
+                g_c = int(round(197 + (158 - 197) * f))
+                b_c = int(round(94 + (11 - 94) * f))
+            else:
+                f = (t - 0.5) * 2.0
+                r_c = int(round(245 + (239 - 245) * f))
+                g_c = int(round(158 + (68 - 158) * f))
+                b_c = int(round(11 + (68 - 11) * f))
+            return {"bg": f"#{r_c:02X}{g_c:02X}{b_c:02X}", "fg": "#111827"}
         if op == "not_empty":
             matched = disp.strip() != ""
         elif op == "contains":

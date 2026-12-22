@@ -17,9 +17,11 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QPushButton,
     QSlider,
@@ -168,6 +170,37 @@ class Loop100Workspace(QWidget):
         r2.addWidget(self.btn_pause_all)
         cl.addLayout(r2)
 
+        # A-B Loop Range Markers & Saved Audio Track Presets
+        r_ab = QHBoxLayout()
+        self.chk_ab_loop = QCheckBox("A-B Loop")
+        self.chk_ab_loop.toggled.connect(lambda _c: self.flush_to_db())
+        r_ab.addWidget(self.chk_ab_loop)
+        self.spin_ab_start = QDoubleSpinBox()
+        self.spin_ab_start.setRange(0.0, 86400.0)
+        self.spin_ab_start.setDecimals(1)
+        self.spin_ab_start.setPrefix("A: ")
+        self.spin_ab_start.setSuffix("s")
+        self.spin_ab_start.valueChanged.connect(lambda _v: self.flush_to_db())
+        r_ab.addWidget(self.spin_ab_start)
+        self.spin_ab_end = QDoubleSpinBox()
+        self.spin_ab_end.setRange(0.0, 86400.0)
+        self.spin_ab_end.setDecimals(1)
+        self.spin_ab_end.setPrefix("B: ")
+        self.spin_ab_end.setSuffix("s")
+        self.spin_ab_end.valueChanged.connect(lambda _v: self.flush_to_db())
+        r_ab.addWidget(self.spin_ab_end)
+        r_ab.addWidget(QLabel("Presets:"))
+        self.combo_playlists = QComboBox()
+        self.combo_playlists.setMinimumWidth(150)
+        self.combo_playlists.addItem("-- Saved Track Presets --", -1)
+        self.combo_playlists.currentIndexChanged.connect(self._on_playlist_selected)
+        r_ab.addWidget(self.combo_playlists, 1)
+        self.btn_save_playlist = QPushButton("💾 Save Preset")
+        self.btn_save_playlist.clicked.connect(self._save_playlist_dialog)
+        r_ab.addWidget(self.btn_save_playlist)
+        cl.addLayout(r_ab)
+        self._playlists: list = []
+
         # 10 Batch-of-10 Range Buttons (Play X-Y / Pause X-Y)
         batch_grid = QGridLayout()
         batch_grid.setSpacing(6)
@@ -273,6 +306,75 @@ class Loop100Workspace(QWidget):
 
     def flush_to_db(self) -> None:
         self.db.set_setting(SETTINGS_KEY, json.dumps(self.engine.to_dict(), ensure_ascii=False))
+        if hasattr(self, "chk_ab_loop"):
+            self.db.set_setting(
+                "loop100_ab_loop_json",
+                json.dumps({
+                    "enabled": bool(self.chk_ab_loop.isChecked()),
+                    "a": float(self.spin_ab_start.value()),
+                    "b": float(self.spin_ab_end.value()),
+                }),
+            )
+
+    def _load_ab_and_playlists(self) -> None:
+        ab_raw = self.db.get_setting("loop100_ab_loop_json", "")
+        if ab_raw and hasattr(self, "chk_ab_loop"):
+            try:
+                ab = json.loads(ab_raw)
+                self.chk_ab_loop.setChecked(bool(ab.get("enabled", False)))
+                self.spin_ab_start.setValue(float(ab.get("a") or 0.0))
+                self.spin_ab_end.setValue(float(ab.get("b") or 0.0))
+            except Exception:
+                pass
+        pl_raw = self.db.get_setting("loop100_playlists_json", "")
+        try:
+            self._playlists = json.loads(pl_raw) if pl_raw else []
+        except Exception:
+            self._playlists = []
+        self._refresh_playlists_combo()
+
+    def _refresh_playlists_combo(self) -> None:
+        if not hasattr(self, "combo_playlists"):
+            return
+        self.combo_playlists.blockSignals(True)
+        self.combo_playlists.clear()
+        self.combo_playlists.addItem("-- Saved Track Presets --", -1)
+        for i, pl in enumerate(self._playlists):
+            self.combo_playlists.addItem(f"{pl.get('name', 'Preset')} ({pl.get('count', 100)}x)", i)
+        self.combo_playlists.blockSignals(False)
+
+    def save_playlist_preset(self, name: str) -> None:
+        clean = (name or "").strip() or "Loop100 Preset"
+        entry = {
+            "name": clean,
+            "audio_path": self.engine.last_audio_path,
+            "count": int(self.spin_count.value()),
+            "volume_pct": int(self.slider_vol.value()),
+            "ab_enabled": bool(self.chk_ab_loop.isChecked()),
+            "ab_a": float(self.spin_ab_start.value()),
+            "ab_b": float(self.spin_ab_end.value()),
+        }
+        self._playlists = [p for p in self._playlists if p.get("name") != clean] + [entry]
+        self.db.set_setting("loop100_playlists_json", json.dumps(self._playlists, ensure_ascii=False))
+        self._refresh_playlists_combo()
+
+    def _save_playlist_dialog(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save Loop100 Track Preset", "Preset name:")
+        if ok and name.strip():
+            self.save_playlist_preset(name.strip())
+
+    def _on_playlist_selected(self, idx: int) -> None:
+        pidx = self.combo_playlists.itemData(idx)
+        if pidx is None or int(pidx) < 0 or int(pidx) >= len(self._playlists):
+            return
+        pl = self._playlists[int(pidx)]
+        self.spin_count.setValue(int(pl.get("count") or 100))
+        self.slider_vol.setValue(int(pl.get("volume_pct") or 100))
+        self.chk_ab_loop.setChecked(bool(pl.get("ab_enabled", False)))
+        self.spin_ab_start.setValue(float(pl.get("ab_a") or 0.0))
+        self.spin_ab_end.setValue(float(pl.get("ab_b") or 0.0))
+        if pl.get("audio_path") and os.path.isfile(str(pl["audio_path"])):
+            self.open_file(str(pl["audio_path"]))
 
     def flush_state_to_db(self) -> None:
         self.flush_to_db()
@@ -323,6 +425,7 @@ class Loop100Workspace(QWidget):
         self.native_pool.set_loop(self.engine.loop_enabled)
         self._sync_backend_view()
         self._refresh_recent()
+        self._load_ab_and_playlists()
         self._dirty_audio = bool(self.engine.last_audio_path)
         self.btn_reload_audio.setVisible(False)
         if self.engine.last_audio_path:

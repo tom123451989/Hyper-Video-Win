@@ -930,3 +930,32 @@ class SoundChimePlayer:
 
     def ambient_kind(self) -> str:
         return self._ambient_kind if self._ambient_playing else ""
+
+
+def detect_acoustic_beat_peak(
+    pcm_samples: bytes,
+    sample_width: int = 2,
+    threshold: float = 0.22,
+    now_ms: float = 0.0,
+    last_beat_ms: float = -1e9,
+    cooldown_ms: float = 280.0,
+) -> Tuple[bool, float, float]:
+    """Compute normalized RMS amplitude [0..1] from mono PCM bytes and trigger beat with debounce."""
+    if not pcm_samples or sample_width not in (1, 2):
+        return False, 0.0, last_beat_ms
+    if sample_width == 2:
+        n = len(pcm_samples) // 2
+        if n <= 0:
+            return False, 0.0, last_beat_ms
+        samples = struct.unpack(f"<{n}h", pcm_samples[: n * 2])
+        sq_sum = sum((s / 32768.0) ** 2 for s in samples)
+    else:
+        n = len(pcm_samples)
+        if n <= 0:
+            return False, 0.0, last_beat_ms
+        sq_sum = sum(((b - 128) / 128.0) ** 2 for b in pcm_samples)
+    rms = math.sqrt(sq_sum / float(n))
+    if rms >= float(threshold) and (float(now_ms) - float(last_beat_ms)) >= float(cooldown_ms):
+        return True, round(rms, 4), float(now_ms)
+    return False, round(rms, 4), last_beat_ms
+

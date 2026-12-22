@@ -5,6 +5,7 @@ live preview, conflict detection, two-phase undo, and CSV export.
 
 from __future__ import annotations
 import os
+import re
 from datetime import datetime
 from typing import Optional, List, Dict
 from PySide6.QtWidgets import (
@@ -41,6 +42,7 @@ class RenamerWorkspace(QWidget):
         self.presets: List[Dict] = RenamerEngine.load_presets(self.db)
         self._media_meta_cache: Dict[str, Dict[str, str]] = {}
         self._probing_media = False
+        self._probe_thread = None
         self._disposed = False
         self._media_probe_ready.connect(self.refresh_preview)
 
@@ -193,7 +195,7 @@ class RenamerWorkspace(QWidget):
         lbl_tpl.setStyleSheet("font-weight: 600;")
         self.edit_template = QLineEdit("{prefix}{number}")
         self.edit_template.textChanged.connect(self.refresh_preview)
-        lbl_tokens = QLabel("Tokens: {prefix} {suffix} {number} {name} {ext} {date} {parent} {duration_s} {resolution} {fps}")
+        lbl_tokens = QLabel("Tokens: {prefix} {suffix} {number} {name} {ext} {date} {parent} {width} {height} {duration} {duration_s} {resolution} {fps}")
         lbl_tokens.setObjectName("CardSub")
         lbl_tokens.setWordWrap(True)
 
@@ -215,8 +217,11 @@ class RenamerWorkspace(QWidget):
         self.edit_regex_replace.textChanged.connect(self.refresh_preview)
         rx_row.addWidget(self.edit_regex_find, 1)
         rx_row.addWidget(self.edit_regex_replace, 1)
+        self.lbl_regex_status = QLabel("Regex: inactive")
+        self.lbl_regex_status.setObjectName("CardSub")
         card_settings.add_widget(lbl_rx)
         card_settings.add_layout(rx_row)
+        card_settings.add_widget(self.lbl_regex_status)
 
         lbl_case = QLabel("Case Transform:")
         lbl_case.setStyleSheet("font-weight: 600;")
@@ -518,7 +523,7 @@ class RenamerWorkspace(QWidget):
             return
 
         tpl = self.edit_template.text()
-        needs_media = any(tok in tpl for tok in ("{duration_s}", "{resolution}", "{fps}"))
+        needs_media = any(tok in tpl for tok in ("{duration_s}", "{duration}", "{resolution}", "{width}", "{height}", "{fps}"))
         if needs_media and not self._probing_media:
             missing = [f for f in self.files if f not in self._media_meta_cache]
             if missing:
@@ -540,7 +545,9 @@ class RenamerWorkspace(QWidget):
                         if not self._disposed:
                             self._media_probe_ready.emit()
 
-                threading.Thread(target=_probe_bg, daemon=True).start()
+                th = threading.Thread(target=_probe_bg, daemon=True)
+                self._probe_thread = th
+                th.start()
 
         try:
             self.preview_rows = RenamerEngine.build_preview(
@@ -563,8 +570,17 @@ class RenamerWorkspace(QWidget):
 
             planned = 0
             conflicts = 0
+            rx_pat = self.edit_regex_find.text()
+            compiled_rx = re.compile(rx_pat) if rx_pat else None
+            rx_matches = 0
             for idx, row in enumerate(self.preview_rows):
-                self.table_preview.setItem(idx, 0, QTableWidgetItem(row.old_name))
+                old_item = QTableWidgetItem(row.old_name)
+                if compiled_rx is not None:
+                    stem_txt, _ext = os.path.splitext(row.old_name)
+                    if compiled_rx.search(stem_txt):
+                        rx_matches += 1
+                        old_item.setForeground(QColor("#38BDF8" if is_dark else "#0284C7"))
+                self.table_preview.setItem(idx, 0, old_item)
                 self.table_preview.setItem(idx, 1, QTableWidgetItem(row.new_name))
 
                 st_item = QTableWidgetItem(row.status)
@@ -579,6 +595,14 @@ class RenamerWorkspace(QWidget):
                     st_item.setForeground(QColor("#888888" if is_dark else "#666666"))
                 self.table_preview.setItem(idx, 2, st_item)
 
+            if hasattr(self, "lbl_regex_status"):
+                if compiled_rx is not None:
+                    self.lbl_regex_status.setStyleSheet("color: #38BDF8; font-weight: 600;" if rx_matches else "")
+                    self.lbl_regex_status.setText(f"Regex matched {rx_matches}/{len(self.preview_rows)} filename(s)")
+                else:
+                    self.lbl_regex_status.setStyleSheet("")
+                    self.lbl_regex_status.setText("Regex: inactive")
+
             msg = f"{len(self.preview_rows)} file(s) • {planned} planned rename(s)"
             if conflicts:
                 msg += f" • ⚠️ {conflicts} conflict(s)"
@@ -586,6 +610,9 @@ class RenamerWorkspace(QWidget):
             self.lbl_status.setText(msg)
         except Exception as exc:
             err_col = "#FF6B6B" if is_dark_theme(get_current_theme()) else "#D13438"
+            if hasattr(self, "lbl_regex_status") and self.edit_regex_find.text():
+                self.lbl_regex_status.setStyleSheet(f"color: {err_col}; font-weight: 600;")
+                self.lbl_regex_status.setText(f"Regex error: {exc}")
             self.lbl_status.setStyleSheet(f"color: {err_col}; font-weight: 700;")
             self.lbl_status.setText(f"Settings error: {exc}")
 
@@ -695,3 +722,17 @@ class RenamerWorkspace(QWidget):
             QMessageBox.information(self, "Export Successful", f"Preview exported to:\n{path}")
         except Exception as exc:
             QMessageBox.warning(self, "Export Failed", str(exc))
+
+    def dispose_workspace(self) -> None:
+        self._disposed = True
+        th = getattr(self, "_probe_thread", None)
+        if th is not None and th.is_alive():
+            try:
+                th.join(timeout=1.5)
+            except Exception:
+                pass
+        self._probe_thread = None
+
+    def closeEvent(self, event) -> None:
+        self.dispose_workspace()
+        super().closeEvent(event)

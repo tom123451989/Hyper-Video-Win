@@ -1,4 +1,4 @@
-"""Verified In-App GitHub Releases Updater for Hyper Set Tools v5.0.0.
+"""Verified In-App GitHub Releases Updater for Hyper Set Tools v6.0.0.
 
 Queries the GitHub Releases API, selects the exact platform/architecture
 installer binary, downloads to a temporary `.part` file, verifies file size
@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.process_utils import get_silent_flags, open_path
 
-APP_VERSION = "5.0.0"
+APP_VERSION = "6.0.0"
 RELEASE_REPO = "tom123451989/Hyper-Video-Win"
 DOCS_URL = f"https://github.com/{RELEASE_REPO}#readme"
 RELEASES_URL = f"https://github.com/{RELEASE_REPO}/releases"
@@ -28,7 +28,7 @@ ALLOWED_INSTALLER_EXTENSIONS = (".exe", ".msi", ".deb", ".dmg", ".zip", ".tar.gz
 
 
 def parse_semver(ver: str) -> Tuple[int, ...]:
-    """Extract numeric version tuple (e.g. 'v5.0.0' -> (5, 0, 0))."""
+    """Extract numeric version tuple (e.g. 'v6.0.0' -> (6, 0, 0))."""
     nums = [int(p) for p in re.findall(r"\d+", str(ver or ""))]
     return tuple(nums) if nums else (0,)
 

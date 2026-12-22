@@ -526,6 +526,8 @@ class VideoEngine:
         trim_end = max(0.0, float(opts.get("trim_end_sec") or 0.0)) if apply_pre_edits else 0.0
         crop_preset = normalize_crop_preset(opts.get("crop_preset")) if apply_pre_edits else "none"
         target_size_mb = max(0.0, float(opts.get("target_size_mb") or 0.0))
+        lossless_cut = bool(opts.get("lossless_cut", False))
+        use_hwaccel = bool(opts.get("use_hwaccel", False))
 
         # Compute trimmed input window duration
         if trim_end > trim_start:
@@ -537,6 +539,29 @@ class VideoEngine:
             effective_in = input_duration
 
         expected_duration = effective_in / speed_factor if (speed_factor > 0 and effective_in > 0) else effective_in
+
+        # Lossless Smart Cut fast-path (-c copy) when 1.0x speed, no crop, and trim range requested
+        can_stream_copy_cut = (
+            lossless_cut
+            and apply_pre_edits
+            and abs(float(speed_factor) - 1.0) < 1e-6
+            and crop_preset == "none"
+            and (trim_start > 0 or trim_end > trim_start)
+            and target_size_mb <= 0.0
+        )
+        if can_stream_copy_cut:
+            cut_cmd: List[str] = [self.ffmpeg_bin, "-y", "-threads", "0"]
+            if trim_start > 0:
+                cut_cmd += ["-ss", _format_sec(trim_start)]
+            if trim_end > trim_start:
+                cut_cmd += ["-to", _format_sec(trim_end)]
+            cut_cmd += ["-i", input_file, "-c:v", "copy"]
+            if include_audio:
+                cut_cmd += ["-c:a", "copy"]
+            else:
+                cut_cmd += ["-an"]
+            cut_cmd.append(output_file)
+            return cut_cmd, effective_in, expected_duration
 
         v_filters = [f"setpts=PTS/{speed_factor}"]
         crop_filter = build_crop_filter(crop_preset)
@@ -577,6 +602,14 @@ class VideoEngine:
             "-threads", "0",
             "-filter_threads", "0",
         ]
+        if use_hwaccel:
+            codec_low = (codec or "").lower()
+            if "nvenc" in codec_low:
+                cmd += ["-hwaccel", "cuda"]
+            elif "videotoolbox" in codec_low:
+                cmd += ["-hwaccel", "videotoolbox"]
+            elif ("amf" in codec_low or "qsv" in codec_low) and sys.platform == "win32":
+                cmd += ["-hwaccel", "d3d11va"]
         if trim_start > 0:
             cmd += ["-ss", _format_sec(trim_start)]
         if trim_end > trim_start:

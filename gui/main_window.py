@@ -50,13 +50,22 @@ from gui.components import (
 from gui.icons import get_svg_icon
 from gui.studio_chrome import (
     ActivityDrawer,
+    PopoutWorkspaceWindow,
     StudioAppDock,
     StudioTopBar,
     ToastOverlay,
     WorkspaceTabHost,
 )
 from gui.system_tray import FloatingTelemetryHUD, StudioTrayController
-from gui.theme import apply_theme_effects, get_theme_stylesheet, get_theme_tokens, is_dark_theme
+from gui.theme import (
+    ACCENT_PRESETS,
+    apply_theme_effects,
+    get_theme_stylesheet,
+    get_theme_tokens,
+    is_dark_theme,
+    normalize_hex_color,
+    set_active_accent,
+)
 from gui.welcome_screen import WelcomeScreen
 from gui.workspace_registry import (
     WORKSPACE_SPECS,
@@ -153,6 +162,13 @@ class MainWindow(QMainWindow):
     def __init__(self, db_path: Optional[str] = None):
         super().__init__()
         self.setWindowTitle("Hyper Set Tools - Production Edition")
+        self.setWindowFlags(
+            Qt.Window
+            | Qt.FramelessWindowHint
+            | Qt.WindowMinimizeButtonHint
+            | Qt.WindowMaximizeButtonHint
+            | Qt.WindowSystemMenuHint
+        )
         self.resize(1240, 800)
         self.setMinimumSize(960, 640)
         self._closing = False
@@ -163,6 +179,7 @@ class MainWindow(QMainWindow):
         self._tray_queue_paused = False
         self._last_telemetry: Any = None
         self.floating_hud: Optional[FloatingTelemetryHUD] = None
+        self._popout_windows: Dict[str, PopoutWorkspaceWindow] = {}
 
         # Core managers (deferred hardware probe for <300ms boot)
         self.db = JobDatabase(db_path)
@@ -175,6 +192,8 @@ class MainWindow(QMainWindow):
         self.scheduler = JobScheduler(self.db, self.hardware_mgr, self.video_engine, max_concurrent_jobs=concurrency)
 
         self.current_theme = (self.db.get_setting("theme", "dark") or "dark").lower()
+        self.current_accent = normalize_hex_color(self.db.get_setting("accent_color", ""))
+        set_active_accent(self.current_accent)
 
         # Lazy HyperVideo internal state (allocated only when "hypervideo" is mounted)
         self._hypervideo_mounted = False
@@ -253,6 +272,8 @@ class MainWindow(QMainWindow):
         self.shortcut_rail.activated.connect(lambda: self.dock.toggle_collapsed(animate=True))
         self.shortcut_focus = QShortcut(QKeySequence("F11"), self)
         self.shortcut_focus.activated.connect(self.toggle_focus_mode)
+        self.shortcut_global_search = QShortcut(QKeySequence("Ctrl+Shift+F"), self)
+        self.shortcut_global_search.activated.connect(self.open_global_search_dialog)
 
         # Startup target & theme
         self._apply_startup_target()
@@ -293,12 +314,17 @@ class MainWindow(QMainWindow):
         self.header_bar.tab_selected.connect(self.switch_app)
         self.header_bar.tab_closed.connect(self.close_workspace_tab)
         self.header_bar.split_toggled.connect(self.toggle_split_view)
+        self.header_bar.popout_requested.connect(self.popout_workspace)
         self.header_bar.focus_toggled.connect(self.toggle_focus_mode)
         self.header_bar.command_palette_requested.connect(self.open_command_palette)
         self.header_bar.theme_selected.connect(self.set_theme)
+        self.header_bar.accent_selected.connect(self.set_accent_color)
         self.header_bar.theme_toggle_requested.connect(self._toggle_theme)
         self.header_bar.about_requested.connect(self._open_context_about)
         self.header_bar.drawer_toggled.connect(self._toggle_activity_drawer)
+        self.header_bar.minimize_requested.connect(self.showMinimized)
+        self.header_bar.maximize_restore_requested.connect(self._toggle_maximize_restore)
+        self.header_bar.close_requested.connect(self.close)
 
         self.dock.app_requested.connect(self.switch_app)
         self.dock.pin_toggled.connect(lambda _k: self._save_dock_pins())
@@ -315,6 +341,8 @@ class MainWindow(QMainWindow):
         self.welcome_screen.global_db_open_dir_requested.connect(self._open_db_directory)
         self.welcome_screen.cloud_backup_requested.connect(self.open_cloud_backup_dialog)
         self.welcome_screen.workflows_requested.connect(self.open_workflow_pipelines_dialog)
+        self.welcome_screen.accent_selected.connect(self.set_accent_color)
+        self.welcome_screen.global_search_requested.connect(self.open_global_search_dialog)
 
         self.tab_host.active_changed.connect(lambda _k: self._sync_chrome_state())
         self.tab_host.tabs_changed.connect(lambda _ks: self._sync_chrome_state())
@@ -1073,6 +1101,79 @@ class MainWindow(QMainWindow):
     # Theme Management
     # ------------------------------------------------------------------
 
+    def _toggle_maximize_restore(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+        self.header_bar.set_window_maximized_state(self.isMaximized())
+
+    def popout_workspace(self, app_key: Optional[str] = None) -> Optional[PopoutWorkspaceWindow]:
+        """Detach ``app_key`` (or active workspace) into an independent multi-monitor window."""
+        target_key = resolve_workspace_key(app_key or self.tab_host.active_key())
+        if not target_key or target_key in ("welcome", "home"):
+            self.toast_overlay.show_toast(
+                "Pop-Out Window",
+                "Open a workspace tab first before detaching it.",
+                level="info",
+                duration_ms=2600,
+            )
+            return None
+
+        if target_key in self._popout_windows:
+            win = self._popout_windows[target_key]
+            win.showNormal()
+            win.raise_()
+            win.activateWindow()
+            return win
+
+        if not self.tab_host.is_mounted(target_key):
+            self._ensure_workspace(target_key)
+
+        widget = self.tab_host.detach_workspace(target_key)
+        if widget is None:
+            return None
+
+        spec = get_workspace_spec(target_key)
+        title = spec.title if spec else target_key
+        pop = PopoutWorkspaceWindow(
+            app_key=target_key,
+            title=title,
+            workspace_widget=widget,
+            stylesheet=self.styleSheet(),
+            parent=None,
+        )
+        pop.redock_requested.connect(self._redock_popout)
+        self._popout_windows[target_key] = pop
+        pop.show()
+        self._sync_chrome_state()
+        return pop
+
+    def _redock_popout(self, app_key: str) -> None:
+        pop = self._popout_windows.pop(app_key, None)
+        if pop is None:
+            return
+        widget = pop.release_workspace()
+        if widget is not None and not self._closing:
+            self.tab_host.reattach_workspace(app_key, widget)
+        elif widget is not None and self._closing:
+            if hasattr(widget, "flush_state_to_db"):
+                widget.flush_state_to_db()
+            elif hasattr(widget, "flush_to_db"):
+                widget.flush_to_db()
+            if hasattr(widget, "dispose_workspace"):
+                widget.dispose_workspace()
+            widget.deleteLater()
+        self._sync_chrome_state()
+
+    def set_accent_color(self, accent_hex: str) -> None:
+        """Apply dynamic user accent override across the active theme and all open chrome/tabs."""
+        norm = normalize_hex_color(accent_hex)
+        self.current_accent = norm
+        set_active_accent(norm)
+        self.db.set_setting("accent_color", norm)
+        self.set_theme(self.current_theme)
+
     def _toggle_theme(self) -> None:
         new_theme = "dark" if self.current_theme in ("light", "neumorphism") else "light"
         self.set_theme(new_theme)
@@ -1081,8 +1182,13 @@ class MainWindow(QMainWindow):
         self.current_theme = (theme_name or "dark").lower()
         self.db.set_setting("theme", self.current_theme)
         set_current_theme(self.current_theme)
-        self.setStyleSheet(get_theme_stylesheet(self.current_theme))
+        set_active_accent(self.current_accent)
+        qss = get_theme_stylesheet(self.current_theme, self.current_accent)
+        self.setStyleSheet(qss)
         apply_theme_effects(self, self.current_theme)
+
+        for pop in list(self._popout_windows.values()):
+            pop.setStyleSheet(qss)
 
         light = not is_dark_theme(self.current_theme)
         self._legacy_theme_btn.setText("🌙 Dark Mode" if light else "☀️ Light Mode")
@@ -1263,6 +1369,66 @@ class MainWindow(QMainWindow):
 
     def open_command_palette(self) -> None:
         dlg = self.build_command_palette()
+        dlg.exec()
+
+    def build_global_search_dialog(self) -> QDialog:
+        """Build the SQLite FTS5 Cross-App Omni-Search dialog (Ctrl+Shift+F)."""
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+
+        self.flush_all_workspaces_to_db()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Global Omni-Search Across All 11 Apps (Ctrl+Shift+F)")
+        dlg.resize(640, 440)
+        dlg.setStyleSheet(self.styleSheet())
+
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 16, 16, 14)
+        lay.setSpacing(10)
+
+        lbl = QLabel("Search Jobs, Presets, HyperSheets, Notes (Unlocked), Mantras, PDFs & Workflows")
+        lbl.setStyleSheet("font-size: 13px; font-weight: 700; background: transparent; border: none;")
+        lay.addWidget(lbl)
+
+        dlg.search_edit = QLineEdit(dlg)
+        dlg.search_edit.setPlaceholderText("Type any keyword across all workspaces...")
+        lay.addWidget(dlg.search_edit)
+
+        dlg.list_results = QListWidget(dlg)
+        lay.addWidget(dlg.list_results, 1)
+
+        def _run_search(text: str) -> None:
+            dlg.list_results.clear()
+            hits = self.db.search_global(text, limit=35) if text.strip() else []
+            for h in hits:
+                item = QListWidgetItem(f"[{h['kind']}] {h['title']}  —  {h['snippet']}")
+                item.setData(Qt.UserRole, h)
+                dlg.list_results.addItem(item)
+            if dlg.list_results.count() > 0:
+                dlg.list_results.setCurrentRow(0)
+
+        def _open_selected() -> None:
+            item = dlg.list_results.currentItem()
+            if item is None:
+                return
+            meta = item.data(Qt.UserRole) or {}
+            app_key = str(meta.get("app_key") or "welcome")
+            target_id = str(meta.get("target_id") or "")
+            dlg.accept()
+            if app_key == "spreadsheet" and target_id:
+                self._open_workbook_from_palette(target_id)
+            elif meta.get("kind") == "Workflow Pipeline":
+                self.open_workflow_pipelines_dialog()
+            else:
+                self.switch_app(app_key)
+
+        dlg.search_edit.textChanged.connect(_run_search)
+        dlg.search_edit.returnPressed.connect(_open_selected)
+        dlg.list_results.itemActivated.connect(lambda _it: _open_selected())
+        dlg.search_edit.setFocus()
+        return dlg
+
+    def open_global_search_dialog(self) -> None:
+        dlg = self.build_global_search_dialog()
         dlg.exec()
 
     def show_about_dialog(self, active_app: str = "Hyper Set Tools") -> None:
@@ -1809,6 +1975,7 @@ class MainWindow(QMainWindow):
             f"HDD/SSD: Busy {hdd_u:.0f}% | Used {hdd_used:.1f} / {hdd_tot:.1f} GB | Temp: {hdd_t}"
         )
         self.header_bar.set_telemetry(pill_text, tooltip=tip)
+        self.welcome_screen.refresh_hardware_pulse(f"{pill_text}  •  GPU: {gpu_name}")
 
         if self._hypervideo_mounted and self._hv_tab_hardware is not None:
             self._hv_tab_hardware.update_telemetry(telem)
@@ -2110,6 +2277,11 @@ class MainWindow(QMainWindow):
 
         self._closing = True
         try:
+            for key in list(self._popout_windows.keys()):
+                pop = self._popout_windows.get(key)
+                if pop is not None:
+                    pop.close()
+
             for timer_attr in ("telemetry_timer", "_hw_boot_timer", "_recovery_timer", "_auto_backup_timer"):
                 tmr = getattr(self, timer_attr, None)
                 if tmr is not None:

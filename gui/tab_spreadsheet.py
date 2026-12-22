@@ -1915,7 +1915,30 @@ class SpreadsheetWorkspace(QWidget):
 
         self.table.currentCellChanged.connect(self._on_current_cell_changed)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        m_layout.addLayout(grid_g) if False else None
+        self.grid_container = grid_container
+        self.inline_chart_card = QFrame(grid_container)
+        self.inline_chart_card.setObjectName("Card")
+        self.inline_chart_card.setFixedSize(330, 210)
+        self.inline_chart_card.setVisible(False)
+        _ic_l = QVBoxLayout(self.inline_chart_card)
+        _ic_l.setContentsMargins(8, 6, 8, 6)
+        _ic_l.setSpacing(4)
+        _ic_hdr = QHBoxLayout()
+        _ic_hdr.addWidget(QLabel("📊 Inline Chart Overlay"))
+        _ic_hdr.addStretch()
+        _ic_close = QPushButton("✕")
+        _ic_close.setFixedSize(22, 22)
+        _ic_close.clicked.connect(lambda: self.inline_chart_card.setVisible(False))
+        _ic_hdr.addWidget(_ic_close)
+        _ic_l.addLayout(_ic_hdr)
+        self.lbl_inline_chart = QLabel()
+        self.lbl_inline_chart.setAlignment(Qt.AlignCenter)
+        _ic_l.addWidget(self.lbl_inline_chart, 1)
+        grid_g.addWidget(self.inline_chart_card, 1, 1, Qt.AlignBottom | Qt.AlignRight)
+
         self.table.horizontalHeader().sectionResized.connect(self._on_col_resized)
+        self.table.horizontalHeader().sectionDoubleClicked.connect(self._autofit_column_index)
         self.table.verticalHeader().sectionResized.connect(self._on_row_resized)
 
         self.table.copyRequested.connect(self.copy_selection)
@@ -2077,6 +2100,7 @@ class SpreadsheetWorkspace(QWidget):
         m.addAction("🗑 Delete Selected Column(s)", self._delete_selected_cols)
         m.addSeparator()
         m.addAction("📊 Insert Chart from Selection...", self._open_chart_dialog)
+        m.addAction("📌 Toggle Floating Inline Chart", self._toggle_inline_chart_overlay)
         m.addAction("📈 Insert Sparkline from Selection", self._insert_sparkline_formula)
         m.addSeparator()
         m.addAction("📄 Add New Sheet", self._on_add_sheet)
@@ -2270,6 +2294,8 @@ class SpreadsheetWorkspace(QWidget):
                 self._applied_layout_sig = layout_sig
 
             self._sync_frozen_top_overlay(sh, rc, cc, default_w, default_h, force=did_reset)
+            if hasattr(self, "inline_chart_card") and self.inline_chart_card.isVisible():
+                self._refresh_inline_chart_overlay()
 
             if did_reset or not preserve_cursor:
                 self.table.setCurrentCell(min(cur_r, rc - 1), min(cur_c, cc - 1))
@@ -2898,6 +2924,31 @@ class SpreadsheetWorkspace(QWidget):
         else:
             self.frozen_corner_table.setVisible(False)
 
+    def _toggle_inline_chart_overlay(self) -> None:
+        if not hasattr(self, "inline_chart_card"):
+            return
+        show = not self.inline_chart_card.isVisible()
+        self.inline_chart_card.setVisible(show)
+        if show:
+            self._refresh_inline_chart_overlay()
+
+    def _refresh_inline_chart_overlay(self) -> None:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        if top == bottom and left == right:
+            max_r, max_c = 0, 0
+            for ref in sh.get("cells", {}):
+                rc = parse_cell_ref(ref)
+                if rc:
+                    max_r = max(max_r, rc[0])
+                    max_c = max(max_c, rc[1])
+            top, left, bottom, right = 0, 0, max_r, max_c
+        series = extract_chart_series(sh, self.evaluated, top, left, bottom, right)
+        helper = SheetChartDialog(series, parent=self)
+        pix = helper._render_pixmap(310, 165)
+        helper.close()
+        self.lbl_inline_chart.setPixmap(pix)
+
     def _open_chart_dialog(self) -> None:
         top, left, bottom, right = self._selected_box()
         sh = active_sheet(self.workbook)
@@ -2922,7 +2973,7 @@ class SpreadsheetWorkspace(QWidget):
             self,
             "Conditional Formatting Rule",
             f"Target range: {rng_str}\nCondition operator (select 'clear' to remove rules on sheet):",
-            [">", "<", ">=", "<=", "==", "!=", "contains", "not_empty", "clear_all"],
+            [">", "<", ">=", "<=", "==", "!=", "contains", "not_empty", "color_scale", "clear_all"],
             0,
             False,
         )
@@ -2931,6 +2982,25 @@ class SpreadsheetWorkspace(QWidget):
         if op == "clear_all":
             self._push_undo()
             sh["condRules"] = []
+            self._render_sheet_to_grid()
+            self.schedule_save()
+            return
+        if op == "color_scale":
+            nums: List[float] = []
+            for rr in range(top, bottom + 1):
+                for cc in range(left, right + 1):
+                    v = self.evaluated.get(format_cell_ref(rr, cc), {}).get("numeric")
+                    if v is not None:
+                        nums.append(float(v))
+            lo_v = min(nums) if nums else 0.0
+            hi_v = max(nums) if nums else 100.0
+            self._push_undo()
+            sh.setdefault("condRules", []).append({
+                "range": rng_str,
+                "op": "color_scale",
+                "min_val": lo_v,
+                "max_val": hi_v if hi_v > lo_v else lo_v + 100.0,
+            })
             self._render_sheet_to_grid()
             self.schedule_save()
             return
@@ -3287,6 +3357,19 @@ class SpreadsheetWorkspace(QWidget):
         fn = dispatch.get(action_key)
         if fn:
             fn()
+
+    def _autofit_column_index(self, col: int) -> None:
+        sh = active_sheet(self.workbook)
+        fm = self.table.fontMetrics()
+        self._push_undo()
+        w = 70
+        for r in range(sh["rowCount"]):
+            disp = str(self.evaluated.get(format_cell_ref(r, col), {}).get("display") or "")
+            if disp:
+                w = max(w, min(520, fm.horizontalAdvance(disp) + 28))
+        sh.setdefault("colWidths", {})[str(col)] = w
+        self._render_sheet_to_grid()
+        self.schedule_save()
 
     def _autofit_selected_columns(self) -> None:
         sh = active_sheet(self.workbook)

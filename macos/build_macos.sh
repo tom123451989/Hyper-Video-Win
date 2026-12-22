@@ -2,13 +2,13 @@
 # ==============================================================================
 # Hyper Set Tools - Native macOS .app & .dmg Builder (By Chotu TPP)
 # Must be executed on macOS with Python 3, PyInstaller, sips, iconutil, hdiutil.
-# Outputs: dist/Hyper Set Tools.app and HyperSetTools_5.0.0_macOS_<arch>.dmg
+# Outputs: dist/Hyper Set Tools.app and HyperSetTools_6.0.0_macOS_<arch>.dmg
 # ==============================================================================
 
 set -euo pipefail
 
 APP_NAME="Hyper Set Tools"
-VERSION="5.0.0"
+VERSION="6.0.0"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -112,7 +112,7 @@ cp "${ROOT_DIR}/install_macos.command" "${DMG_STAGE}/Install Dependencies & App 
 chmod +x "${DMG_STAGE}/Install Dependencies & App (Terminal).command"
 
 cat > "${DMG_STAGE}/README.txt" <<'EOF'
-Hyper Set Tools v5.0.0 Aurora Studio - macOS Edition (By Chotu TPP)
+Hyper Set Tools v6.0.0 HyperNova Studio - macOS Edition (By Chotu TPP)
 ===================================================================
 
 1. Drag "Hyper Set Tools.app" into the "Applications" folder shortcut.

@@ -145,7 +145,7 @@ def test_custom_installer_ui_steps():
     _app()
     from installer_app.setup_ui import APP_VERSION, CustomSetupWindow
 
-    assert APP_VERSION == "5.0.0"
+    assert APP_VERSION == "6.0.0"
     setup = CustomSetupWindow()
     assert setup.stack.count() == 3
     assert setup.stack.currentIndex() == 0

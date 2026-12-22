@@ -126,6 +126,15 @@ _EXTRA_SVG_PATHS: Dict[str, str] = {
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "chevron_left": '<polyline points="15,18 9,12 15,6"/>',
     "chevron_right": '<polyline points="9,18 15,12 9,6"/>',
+    "popout": '<path d="M14 4h6v6M10 14L20 4"/><path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5"/>',
+    "palette": '<circle cx="13.5" cy="6.5" r=".8"/><circle cx="17.5" cy="10.5" r=".8"/><circle cx="8.5" cy="7.5" r=".8"/><circle cx="6.5" cy="12.5" r=".8"/><path d="M12 2a10 10 0 1 0 0 20c1.7 0 2.5-1 2.5-2 0-.6-.2-1.1-.6-1.5-.4-.4-.6-.9-.6-1.5a2 2 0 0 1 2-2H17a5 5 0 0 0 5-5c0-4.4-4.5-8-10-8z"/>',
+    "minimize": '<path d="M5 12h14"/>',
+    "maximize": '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+    "restore": '<rect x="7" y="7" width="11" height="11" rx="1.8"/><path d="M10 7V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 20 5v7a1.5 1.5 0 0 1-1.5 1.5H18"/>',
+    "sparkle": '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>',
+    "globe": '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/>',
+    "sliders": '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/>',
+    "bolt": '<polygon points="13,2 4,14 11,14 10,22 20,10 13,10"/>',
 }
 
 _PIXMAP_CACHE: Dict[Tuple[str, str, int, float], QPixmap] = {}
@@ -223,4 +232,60 @@ def get_svg_icon(icon_name: str, color: str = "#F1F5F9", size: int = 20) -> QIco
     icon = QIcon()
     icon.addPixmap(_render_scaled_pixmap(icon_name, color, size, scale=1.0))
     icon.addPixmap(_render_scaled_pixmap(icon_name, color, size, scale=2.0))
+    return icon
+
+
+def render_duotone_pixmap(
+    icon_name: str,
+    primary_color: str = "#38BDF8",
+    secondary_color: str = "",
+    size: int = 24,
+) -> QPixmap:
+    """Render a duotone rounded-squircle badge around a crisp centered SVG glyph."""
+    safe_size = max(12, int(size))
+    bg_hex = secondary_color or primary_color
+    cache_key = (f"duotone:{(icon_name or 'welcome').lower()}", f"{primary_color}|{bg_hex}", safe_size, 1.0)
+    cached = _PIXMAP_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    pm = QPixmap(safe_size, safe_size)
+    pm.fill(Qt.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+    bg_col = QColor(bg_hex)
+    if not bg_col.isValid():
+        bg_col = QColor("#38BDF8")
+    fill_col = QColor(bg_col.red(), bg_col.green(), bg_col.blue(), 42)
+    border_col = QColor(bg_col.red(), bg_col.green(), bg_col.blue(), 120)
+
+    rect = QRectF(0.75, 0.75, float(safe_size) - 1.5, float(safe_size) - 1.5)
+    radius = max(4.0, safe_size * 0.28)
+    painter.setBrush(fill_col)
+    painter.setPen(QPen(border_col, 1.1))
+    painter.drawRoundedRect(rect, radius, radius)
+
+    glyph_size = max(8, int(round(safe_size * 0.62)))
+    glyph_pm = _render_scaled_pixmap(icon_name, primary_color, glyph_size, scale=1.0)
+    offset = (safe_size - glyph_size) / 2.0
+    painter.drawPixmap(QPointF(offset, offset), glyph_pm)
+    painter.end()
+
+    if len(_PIXMAP_CACHE) >= _CACHE_MAX_ENTRIES:
+        _PIXMAP_CACHE.clear()
+    _PIXMAP_CACHE[cache_key] = pm
+    return pm
+
+
+def get_duotone_svg_icon(
+    icon_name: str,
+    primary_color: str = "#38BDF8",
+    secondary_color: str = "",
+    size: int = 24,
+) -> QIcon:
+    """Build a duotone badge QIcon for Hub tiles, Dock pins, and v6 headers."""
+    icon = QIcon()
+    icon.addPixmap(render_duotone_pixmap(icon_name, primary_color, secondary_color, size))
     return icon

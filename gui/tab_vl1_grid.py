@@ -16,8 +16,10 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -173,6 +175,38 @@ class Vl1GridWorkspace(QWidget):
         row2.addWidget(btn_clear)
         cl.addLayout(row2)
 
+        # Row 3: A-B Loop Range Markers & Saved Multi-Stream Playlist Presets
+        row3 = QHBoxLayout()
+        self.chk_ab_loop = QCheckBox("A-B Loop")
+        self.chk_ab_loop.toggled.connect(lambda _c: self.flush_to_db())
+        row3.addWidget(self.chk_ab_loop)
+        self.spin_ab_start = QDoubleSpinBox()
+        self.spin_ab_start.setRange(0.0, 86400.0)
+        self.spin_ab_start.setDecimals(1)
+        self.spin_ab_start.setPrefix("A: ")
+        self.spin_ab_start.setSuffix("s")
+        self.spin_ab_start.valueChanged.connect(lambda _v: self.flush_to_db())
+        row3.addWidget(self.spin_ab_start)
+        self.spin_ab_end = QDoubleSpinBox()
+        self.spin_ab_end.setRange(0.0, 86400.0)
+        self.spin_ab_end.setDecimals(1)
+        self.spin_ab_end.setPrefix("B: ")
+        self.spin_ab_end.setSuffix("s")
+        self.spin_ab_end.valueChanged.connect(lambda _v: self.flush_to_db())
+        row3.addWidget(self.spin_ab_end)
+
+        row3.addWidget(QLabel("Playlists:"))
+        self.combo_playlists = QComboBox()
+        self.combo_playlists.setMinimumWidth(150)
+        self.combo_playlists.addItem("-- Saved Playlists --", -1)
+        self.combo_playlists.currentIndexChanged.connect(self._on_playlist_selected)
+        row3.addWidget(self.combo_playlists, 1)
+        self.btn_save_playlist = QPushButton("💾 Save Playlist")
+        self.btn_save_playlist.clicked.connect(self._save_playlist_dialog)
+        row3.addWidget(self.btn_save_playlist)
+        cl.addLayout(row3)
+        self._playlists: list = []
+
         self.banner_row = QHBoxLayout()
         self.lbl_status = QLabel("Pick a local video file or paste a YouTube/video URL to build a grid.")
         self.lbl_status.setStyleSheet("font-size: 12px; color: #94a3b8;")
@@ -248,6 +282,15 @@ class Vl1GridWorkspace(QWidget):
 
     def flush_to_db(self) -> None:
         self.db.set_setting(SETTINGS_KEY, json.dumps(self.engine.to_dict(), ensure_ascii=False))
+        if hasattr(self, "chk_ab_loop"):
+            self.db.set_setting(
+                "vl1_ab_loop_json",
+                json.dumps({
+                    "enabled": bool(self.chk_ab_loop.isChecked()),
+                    "a": float(self.spin_ab_start.value()),
+                    "b": float(self.spin_ab_end.value()),
+                }),
+            )
 
     def flush_state_to_db(self) -> None:
         self.flush_to_db()
@@ -309,6 +352,7 @@ class Vl1GridWorkspace(QWidget):
         self.native_panel.set_muted_all(self.engine.muted_all)
         self._sync_backend_view()
         self._refresh_recent()
+        self._load_ab_and_playlists()
         self._dirty_grid = self.engine.source_type != "none"
         self.btn_reload_media.setVisible(False)
         if self.engine.source_type != "none":
@@ -344,6 +388,68 @@ class Vl1GridWorkspace(QWidget):
 
     def _apply_count_preset(self, n: int) -> None:
         self.spin_count.setValue(n)
+
+    def _load_ab_and_playlists(self) -> None:
+        ab_raw = self.db.get_setting("vl1_ab_loop_json", "")
+        if ab_raw and hasattr(self, "chk_ab_loop"):
+            try:
+                ab = json.loads(ab_raw)
+                self.chk_ab_loop.setChecked(bool(ab.get("enabled", False)))
+                self.spin_ab_start.setValue(float(ab.get("a") or 0.0))
+                self.spin_ab_end.setValue(float(ab.get("b") or 0.0))
+            except Exception:
+                pass
+        pl_raw = self.db.get_setting("vl1_playlists_json", "")
+        try:
+            self._playlists = json.loads(pl_raw) if pl_raw else []
+        except Exception:
+            self._playlists = []
+        self._refresh_playlists_combo()
+
+    def _refresh_playlists_combo(self) -> None:
+        if not hasattr(self, "combo_playlists"):
+            return
+        self.combo_playlists.blockSignals(True)
+        self.combo_playlists.clear()
+        self.combo_playlists.addItem("-- Saved Playlists --", -1)
+        for i, pl in enumerate(self._playlists):
+            self.combo_playlists.addItem(f"{pl.get('name', 'Playlist')} ({pl.get('count', 4)}x)", i)
+        self.combo_playlists.blockSignals(False)
+
+    def save_playlist_preset(self, name: str) -> None:
+        clean = (name or "").strip() or "VL1 Playlist"
+        entry = {
+            "name": clean,
+            "source_type": self.engine.source_type,
+            "source_value": self.engine.source_value,
+            "count": int(self.spin_count.value()),
+            "repeat_all": bool(self.btn_repeat.isChecked()),
+            "ab_enabled": bool(self.chk_ab_loop.isChecked()),
+            "ab_a": float(self.spin_ab_start.value()),
+            "ab_b": float(self.spin_ab_end.value()),
+        }
+        self._playlists = [p for p in self._playlists if p.get("name") != clean] + [entry]
+        self.db.set_setting("vl1_playlists_json", json.dumps(self._playlists, ensure_ascii=False))
+        self._refresh_playlists_combo()
+
+    def _save_playlist_dialog(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save VL1 Playlist Preset", "Playlist name:")
+        if ok and name.strip():
+            self.save_playlist_preset(name.strip())
+
+    def _on_playlist_selected(self, idx: int) -> None:
+        pidx = self.combo_playlists.itemData(idx)
+        if pidx is None or int(pidx) < 0 or int(pidx) >= len(self._playlists):
+            return
+        pl = self._playlists[int(pidx)]
+        self.spin_count.setValue(int(pl.get("count") or 4))
+        self.chk_ab_loop.setChecked(bool(pl.get("ab_enabled", False)))
+        self.spin_ab_start.setValue(float(pl.get("ab_a") or 0.0))
+        self.spin_ab_end.setValue(float(pl.get("ab_b") or 0.0))
+        if pl.get("source_type") == "url" and pl.get("source_value"):
+            self.open_file(str(pl["source_value"]))
+        elif pl.get("source_type") == "local" and pl.get("source_value"):
+            self.open_file(str(pl["source_value"]))
 
     def _on_count_changed(self, n: int) -> None:
         prev = self.engine.player_count

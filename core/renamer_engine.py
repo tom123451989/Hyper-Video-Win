@@ -74,7 +74,9 @@ class RenamerEngine:
     def _tokens_from_probe_payload(obj: Dict[str, Any]) -> Dict[str, str]:
         dur = float(obj.get("format", {}).get("duration") or 0.0)
         vs = next((s for s in obj.get("streams", []) if s.get("codec_type") == "video"), None)
-        res_str = f"{int(vs.get('width', 0))}x{int(vs.get('height', 0))}" if vs else "0x0"
+        w = int(vs.get("width", 0)) if vs else 0
+        h = int(vs.get("height", 0)) if vs else 0
+        res_str = f"{w}x{h}" if vs else "0x0"
         fps_str = "0fps"
         if vs and vs.get("r_frame_rate"):
             parts = str(vs["r_frame_rate"]).split("/")
@@ -82,7 +84,15 @@ class RenamerEngine:
                 fps_str = f"{round(float(parts[0]) / float(parts[1]))}fps"
             elif parts[0].isdigit():
                 fps_str = f"{parts[0]}fps"
-        return {"duration_s": f"{int(round(dur))}s", "resolution": res_str, "fps": fps_str}
+        dur_s = f"{int(round(dur))}s"
+        return {
+            "duration_s": dur_s,
+            "duration": dur_s,
+            "width": str(w),
+            "height": str(h),
+            "resolution": res_str,
+            "fps": fps_str,
+        }
 
     @staticmethod
     def probe_media_tokens(
@@ -90,8 +100,8 @@ class RenamerEngine:
         ffprobe_bin: Optional[str] = None,
         db: Optional[JobDatabase] = None,
     ) -> Dict[str, str]:
-        """Extract {duration_s}, {resolution}, {fps} cleanly via ffprobe (sharing SQLite media_probe_cache)."""
-        defaults = {"duration_s": "0s", "resolution": "0x0", "fps": "0fps"}
+        """Extract {duration_s}, {duration}, {width}, {height}, {resolution}, {fps} cleanly via ffprobe (sharing SQLite media_probe_cache)."""
+        defaults = {"duration_s": "0s", "duration": "0s", "width": "0", "height": "0", "resolution": "0x0", "fps": "0fps"}
         if not path or not os.path.isfile(path):
             return defaults
         cached: Optional[Dict[str, Any]] = None
@@ -103,9 +113,15 @@ class RenamerEngine:
                 if isinstance(cached, dict):
                     tok = cached.get("renamer_tokens")
                     if isinstance(tok, dict) and {"duration_s", "resolution", "fps"}.issubset(tok):
+                        res_val = str(tok["resolution"])
+                        rw, _, rh = res_val.partition("x")
+                        dur_val = str(tok["duration_s"])
                         return {
-                            "duration_s": str(tok["duration_s"]),
-                            "resolution": str(tok["resolution"]),
+                            "duration_s": dur_val,
+                            "duration": str(tok.get("duration", dur_val)),
+                            "width": str(tok.get("width", rw if rw.isdigit() else "0")),
+                            "height": str(tok.get("height", rh if rh.isdigit() else "0")),
+                            "resolution": res_val,
                             "fps": str(tok["fps"]),
                         }
                     if "streams" in cached or "format" in cached:
@@ -214,6 +230,9 @@ class RenamerEngine:
         if mode == "Sequential":
             new_stem = f"{prefix}{number}{suffix}"
         else:
+            res_str = meta.get("resolution", "0x0")
+            rw, _, rh = res_str.partition("x")
+            dur_val = meta.get("duration_s", "0s")
             new_stem = template.format(
                 prefix=prefix,
                 suffix=suffix,
@@ -222,8 +241,11 @@ class RenamerEngine:
                 ext=ext.lstrip("."),
                 date=mtime_str,
                 parent=parent_name,
-                duration_s=meta.get("duration_s", "0s"),
-                resolution=meta.get("resolution", "0x0"),
+                duration_s=dur_val,
+                duration=meta.get("duration", dur_val),
+                width=meta.get("width", rw if rw.isdigit() else "0"),
+                height=meta.get("height", rh if rh.isdigit() else "0"),
+                resolution=res_str,
                 fps=meta.get("fps", "0fps"),
             )
         new_stem = RenamerEngine.apply_case_transform(new_stem, case_mode)

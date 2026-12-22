@@ -5,6 +5,7 @@ split preview, inline find/replace, export, and optional asynchronous purge arch
 """
 
 from __future__ import annotations
+import difflib
 import json
 import os
 import re
@@ -656,6 +657,20 @@ class TextWriterWorkspace(QWidget):
         self.lbl_purged_stat = QLabel("Auto-purged: 0 chars")
         self.lbl_purged_stat.setStyleSheet("font-size: 11px; color: #E8A838; font-weight: 600;")
         buf_row.addWidget(self.lbl_purged_stat)
+
+        buf_row.addWidget(QLabel("Goal:"))
+        self.spin_word_goal = QSpinBox()
+        self.spin_word_goal.setRange(0, 500000)
+        self.spin_word_goal.setSingleStep(100)
+        self.spin_word_goal.setSpecialValueText("Off")
+        self.spin_word_goal.setToolTip("Daily Word Goal (0 = Off)")
+        self.spin_word_goal.valueChanged.connect(lambda _v: (self._update_stats(), self._save_settings()))
+        buf_row.addWidget(self.spin_word_goal)
+
+        self.lbl_word_goal = QLabel("")
+        self.lbl_word_goal.setObjectName("CardSub")
+        self.lbl_word_goal.setStyleSheet("font-size: 11px; font-weight: 600;")
+        buf_row.addWidget(self.lbl_word_goal)
         buf_row.addStretch()
         ctrl_col.addLayout(buf_row)
 
@@ -706,6 +721,19 @@ class TextWriterWorkspace(QWidget):
         self.btn_sync_scroll.setStyleSheet("padding: 2px 8px; font-size: 12px; font-weight: 600;")
         self.btn_sync_scroll.toggled.connect(self._on_sync_scroll_toggled)
         tb_layout.addWidget(self.btn_sync_scroll)
+
+        self.btn_zen_mode = QPushButton("🧘 Zen")
+        self.btn_zen_mode.setCheckable(True)
+        self.btn_zen_mode.setFocusPolicy(Qt.NoFocus)
+        self.btn_zen_mode.setToolTip("Zen Typewriter Mode: keeps active cursor line vertically centered")
+        self.btn_zen_mode.setCursor(Qt.PointingHandCursor)
+        self.btn_zen_mode.setFixedHeight(28)
+        self.btn_zen_mode.setStyleSheet("padding: 2px 8px; font-size: 12px; font-weight: 600;")
+        self.btn_zen_mode.toggled.connect(lambda _c: (self._on_cursor_pos_zen(), self._save_settings()))
+        tb_layout.addWidget(self.btn_zen_mode)
+
+        self.btn_compare_tabs = add_md_btn("🆚 Diff", "Compare two note tabs side-by-side (unified diff)", self._open_tab_diff_dialog)
+        self.btn_compare_tabs.setFocusPolicy(Qt.NoFocus)
 
         self.btn_vault_lock = add_md_btn(
             "🔒 Vault",
@@ -811,6 +839,7 @@ class TextWriterWorkspace(QWidget):
         self.editor.setTabStopDistance(28)
         self.highlighter = MarkdownHighlighter(self.editor.document(), theme=get_current_theme())
         self.editor.textChanged.connect(self._on_editor_text_changed)
+        self.editor.cursorPositionChanged.connect(self._on_cursor_pos_zen)
         self.editor.verticalScrollBar().valueChanged.connect(self._on_editor_scroll_changed)
         ed_l.addWidget(self.editor, 1)
 
@@ -1003,6 +1032,14 @@ class TextWriterWorkspace(QWidget):
         self.lbl_words_stat.setText(f"Words: {stats.words:,}  •  Lines: {stats.lines:,}")
         line_note = f" • {self._purged_lines_offset:,} lines" if self._purged_lines_offset > 0 else ""
         self.lbl_purged_stat.setText(f"Auto-purged: {self.total_purged_chars:,} chars{line_note}")
+        if hasattr(self, "spin_word_goal") and hasattr(self, "lbl_word_goal"):
+            goal = int(self.spin_word_goal.value())
+            if goal > 0:
+                pct_g = min(100, int(round((stats.words / float(goal)) * 100.0)))
+                mark = " ✅" if stats.words >= goal else ""
+                self.lbl_word_goal.setText(f"{stats.words:,}/{goal:,} ({pct_g}%){mark}")
+            else:
+                self.lbl_word_goal.setText("")
 
     def _update_preview(self) -> None:
         if self.preview_container.isHidden():
@@ -1276,6 +1313,19 @@ class TextWriterWorkspace(QWidget):
             self._custom_paste_key_code = None
             self._custom_paste_key_label = ""
         self._refresh_custom_paste_ui()
+
+        if hasattr(self, "spin_word_goal"):
+            try:
+                wg = max(0, int(self.db.get_setting("textwriter_daily_word_goal", "0") or "0"))
+            except ValueError:
+                wg = 0
+            self.spin_word_goal.blockSignals(True)
+            self.spin_word_goal.setValue(wg)
+            self.spin_word_goal.blockSignals(False)
+        if hasattr(self, "btn_zen_mode"):
+            self.btn_zen_mode.blockSignals(True)
+            self.btn_zen_mode.setChecked(self.db.get_setting("textwriter_zen_mode", "0") == "1")
+            self.btn_zen_mode.blockSignals(False)
 
     # ------------------------------------------------------------------
     # Sync Scroll & PBKDF2 Note Vault Helpers
@@ -1732,7 +1782,76 @@ class TextWriterWorkspace(QWidget):
             str(self._custom_paste_key_code) if self._custom_paste_key_code is not None else "",
         )
         self.db.set_setting("textwriter_custom_paste_key_label", self._custom_paste_key_label or "")
+        if hasattr(self, "spin_word_goal"):
+            self.db.set_setting("textwriter_daily_word_goal", str(self.spin_word_goal.value()))
+        if hasattr(self, "btn_zen_mode"):
+            self.db.set_setting("textwriter_zen_mode", "1" if self.btn_zen_mode.isChecked() else "0")
         self.db.set_setting("textwriter_draft", self._active_draft_for_storage())
+
+    def _on_cursor_pos_zen(self) -> None:
+        if hasattr(self, "btn_zen_mode") and self.btn_zen_mode.isChecked():
+            try:
+                self.editor.centerCursor()
+            except Exception:
+                pass
+
+    def build_tab_diff_text(self, idx_a: int, idx_b: int) -> str:
+        """Return unified diff between two unlocked note tabs (skipping locked vault tabs)."""
+        self._sync_active_tab_from_editor()
+        if not (0 <= idx_a < len(self._note_tabs) and 0 <= idx_b < len(self._note_tabs)):
+            return ""
+        ta = self._note_tabs[idx_a]
+        tb = self._note_tabs[idx_b]
+        if self._is_tab_locked(ta) or self._is_tab_locked(tb):
+            return "[Locked vault tabs cannot be diffed until unlocked.]"
+        a_lines = str(ta.get("content") or "").splitlines(keepends=True)
+        b_lines = str(tb.get("content") or "").splitlines(keepends=True)
+        diff = list(difflib.unified_diff(
+            a_lines,
+            b_lines,
+            fromfile=str(ta.get("title") or f"Tab {idx_a + 1}"),
+            tofile=str(tb.get("title") or f"Tab {idx_b + 1}"),
+            n=3,
+        ))
+        return "".join(diff) if diff else "No differences between selected tabs."
+
+    def _open_tab_diff_dialog(self) -> None:
+        self._sync_active_tab_from_editor()
+        if len(self._note_tabs) < 2:
+            QMessageBox.information(self, "Compare Note Tabs", "Create at least 2 note tabs to compare differences.")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Compare Note Tabs (Unified Diff)")
+        dlg.resize(680, 440)
+        lay = QVBoxLayout(dlg)
+        top = QHBoxLayout()
+        cb_a = QComboBox()
+        cb_b = QComboBox()
+        for i, tab in enumerate(self._note_tabs):
+            title = str(tab.get("title") or f"Note {i + 1}")
+            cb_a.addItem(title, i)
+            cb_b.addItem(title, i)
+        cb_a.setCurrentIndex(0)
+        cb_b.setCurrentIndex(min(1, len(self._note_tabs) - 1))
+        top.addWidget(QLabel("From:"))
+        top.addWidget(cb_a, 1)
+        top.addWidget(QLabel("To:"))
+        top.addWidget(cb_b, 1)
+        lay.addLayout(top)
+        txt = QPlainTextEdit()
+        txt.setReadOnly(True)
+        lay.addWidget(txt, 1)
+
+        def _refresh() -> None:
+            txt.setPlainText(self.build_tab_diff_text(int(cb_a.currentData() or 0), int(cb_b.currentData() or 0)))
+
+        cb_a.currentIndexChanged.connect(lambda _i: _refresh())
+        cb_b.currentIndexChanged.connect(lambda _i: _refresh())
+        _refresh()
+        btn_ok = QPushButton("Close")
+        btn_ok.clicked.connect(dlg.accept)
+        lay.addWidget(btn_ok, 0, Qt.AlignRight)
+        dlg.exec()
 
     # ------------------------------------------------------------------
     # Markdown Editing & Formatting Helpers

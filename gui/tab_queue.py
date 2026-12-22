@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QFrame, QMessageBox, QInputDialog
 )
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap, QPainter, QColor, QPen
 
 from core.database import JobDatabase
 from core.hardware import HardwareManager
@@ -46,6 +46,92 @@ CHAIN_ACTIONS = [
     ("Auto-Rename Output (Renamer)", "renamer_preset"),
     ("Send to MP4Auto Folder", "mp4auto_drop"),
 ]
+
+
+class _TrimTimelineWidget(QWidget):
+    """Interactive visual trim scrubber bar: Left-click sets Trim In; Shift+Click or Right-click sets Trim Out."""
+    trim_range_changed = Signal(float, float)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setFixedHeight(22)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Click bar to set Trim In • Shift+Click or Right-Click to set Trim Out")
+        self._total_sec: float = 60.0
+        self._start_sec: float = 0.0
+        self._end_sec: float = 0.0
+
+    def set_range(self, start_sec: float, end_sec: float, total_sec: float = 0.0) -> None:
+        base_total = max(1.0, float(total_sec or 0.0), float(end_sec or 0.0), float(start_sec or 0.0) + 1.0, 60.0)
+        self._total_sec = base_total
+        self._start_sec = max(0.0, min(base_total, float(start_sec or 0.0)))
+        self._end_sec = max(0.0, min(base_total, float(end_sec or 0.0)))
+        self.update()
+
+    def mousePressEvent(self, event) -> None:
+        w = max(1, self.width())
+        ratio = max(0.0, min(1.0, float(event.position().x()) / float(w)))
+        sec = round(ratio * self._total_sec, 2)
+        is_end = (event.button() == Qt.RightButton) or bool(event.modifiers() & Qt.ShiftModifier)
+        if is_end:
+            new_start = min(self._start_sec, sec)
+            new_end = max(sec, new_start + 0.1)
+        else:
+            new_start = sec
+            new_end = self._end_sec if (self._end_sec <= 0 or self._end_sec > new_start) else 0.0
+        self._start_sec = new_start
+        self._end_sec = new_end
+        self.update()
+        self.trim_range_changed.emit(new_start, new_end)
+        super().mousePressEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        r = self.rect().adjusted(1, 3, -1, -3)
+        painter.setPen(QPen(QColor("#3C3C4A"), 1))
+        painter.setBrush(QColor("#1B1D28"))
+        painter.drawRoundedRect(r, 5, 5)
+        span_end = self._end_sec if self._end_sec > self._start_sec else self._total_sec
+        x1 = int(r.left() + (self._start_sec / self._total_sec) * r.width())
+        x2 = int(r.left() + (span_end / self._total_sec) * r.width())
+        sel_w = max(4, x2 - x1)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#38BDF8"))
+        painter.drawRoundedRect(x1, r.top() + 1, sel_w, max(2, r.height() - 2), 4, 4)
+        painter.end()
+
+
+def _overlay_crop_guide(pm: QPixmap, crop_preset: str) -> QPixmap:
+    """Draw visual target aspect crop reticle over preview pixmap without mutating the source."""
+    if pm.isNull() or not crop_preset or crop_preset == "none":
+        return pm
+    ratios = {"16:9": 16.0 / 9.0, "9:16": 9.0 / 16.0, "1:1": 1.0, "4:3": 4.0 / 3.0}
+    target_ar = ratios.get(crop_preset)
+    if not target_ar:
+        return pm
+    out = QPixmap(pm)
+    w, h = out.width(), out.height()
+    if w <= 4 or h <= 4:
+        return out
+    cur_ar = w / float(h)
+    if cur_ar > target_ar:
+        ch = h - 4
+        cw = max(8, int(round(ch * target_ar)))
+    else:
+        cw = w - 4
+        ch = max(8, int(round(cw / target_ar)))
+    cx = (w - cw) // 2
+    cy = (h - ch) // 2
+    p = QPainter(out)
+    p.fillRect(0, 0, w, cy, QColor(0, 0, 0, 110))
+    p.fillRect(0, cy + ch, w, h - (cy + ch), QColor(0, 0, 0, 110))
+    p.fillRect(0, cy, cx, ch, QColor(0, 0, 0, 110))
+    p.fillRect(cx + cw, cy, w - (cx + cw), ch, QColor(0, 0, 0, 110))
+    p.setPen(QPen(QColor("#38BDF8"), 2, Qt.DashLine))
+    p.drawRect(cx, cy, max(1, cw - 1), max(1, ch - 1))
+    p.end()
+    return out
 
 
 class VideoDropLineEdit(QLineEdit):
@@ -361,6 +447,7 @@ class TabQueue(QWidget):
         self.combo_crop_preset = QComboBox()
         for label, key in CROP_PRESET_ITEMS:
             self.combo_crop_preset.addItem(label, key)
+        self.combo_crop_preset.currentIndexChanged.connect(self._refresh_preview_crop_overlay)
         trim_crop_row.addWidget(self.combo_crop_preset)
 
         self.btn_preview_frame = QPushButton("🎞️ Preview Frame")
@@ -369,6 +456,25 @@ class TabQueue(QWidget):
         trim_crop_row.addWidget(self.btn_preview_frame)
 
         pre_controls_col.addLayout(trim_crop_row)
+
+        self.trim_timeline = _TrimTimelineWidget()
+        self.trim_timeline.trim_range_changed.connect(self._on_timeline_trim_changed)
+        self.spin_trim_start.valueChanged.connect(self._sync_timeline_from_spins)
+        self.spin_trim_end.valueChanged.connect(self._sync_timeline_from_spins)
+        pre_controls_col.addWidget(self.trim_timeline)
+
+        smart_row = QHBoxLayout()
+        smart_row.setSpacing(12)
+        self.chk_lossless_cut = QCheckBox("Lossless Smart Cut (-c copy)")
+        self.chk_lossless_cut.setToolTip("Zero re-encode stream copy when Speed = 1.0x, Crop = None, Target MB = 0, and Trim range is set")
+        self.chk_use_hwaccel = QCheckBox("HW Decode (-hwaccel)")
+        self.chk_use_hwaccel.setToolTip("Enable GPU hardware frame decoding (CUDA / D3D11VA / VideoToolbox) when matching GPU encoder is used")
+        smart_row.addWidget(self.chk_lossless_cut)
+        smart_row.addWidget(self.chk_use_hwaccel)
+        smart_row.addStretch(1)
+        pre_controls_col.addLayout(smart_row)
+
+        self._raw_preview_pixmap: Optional[QPixmap] = None
 
         target_row = QHBoxLayout()
         target_row.setSpacing(10)
@@ -680,6 +786,8 @@ class TabQueue(QWidget):
             "trim_end_sec": float(self.spin_trim_end.value()),
             "crop_preset": str(self.combo_crop_preset.currentData() or "none"),
             "target_size_mb": float(self.spin_target_mb.value()),
+            "lossless_cut": bool(self.chk_lossless_cut.isChecked()),
+            "use_hwaccel": bool(self.chk_use_hwaccel.isChecked()),
         }
         pid = self.db.save_video_preset(preset_id, name, cfg)
         self.reload_presets()
@@ -727,6 +835,11 @@ class TabQueue(QWidget):
                 self.combo_crop_preset.setCurrentIndex(cidx)
         if "target_size_mb" in cfg:
             self.spin_target_mb.setValue(max(0.0, float(cfg["target_size_mb"] or 0.0)))
+        if "lossless_cut" in cfg:
+            self.chk_lossless_cut.setChecked(bool(cfg["lossless_cut"]))
+        if "use_hwaccel" in cfg:
+            self.chk_use_hwaccel.setChecked(bool(cfg["use_hwaccel"]))
+        self._sync_timeline_from_spins()
         self._update_target_bitrate_hint()
 
     def apply_preset_by_id(self, preset_id: str) -> bool:
@@ -875,15 +988,11 @@ class TabQueue(QWidget):
             self.btn_preview_frame.setEnabled(True)
             pm = QPixmap(img_path)
             if pm.isNull():
+                self._raw_preview_pixmap = None
                 self.lbl_preview_thumb.setText("Invalid frame")
                 return
-            scaled = pm.scaled(
-                self.lbl_preview_thumb.size(),
-                Qt.KeepAspectRatio,
-                Qt.SmoothTransformation,
-            )
-            self.lbl_preview_thumb.setText("")
-            self.lbl_preview_thumb.setPixmap(scaled)
+            self._raw_preview_pixmap = pm
+            self._refresh_preview_crop_overlay()
 
         def _on_err(_err: str) -> None:
             if getattr(self, "_disposed", False):
@@ -995,8 +1104,39 @@ class TabQueue(QWidget):
             "trim_end_sec": float(self.spin_trim_end.value()),
             "crop_preset": str(self.combo_crop_preset.currentData() or "none"),
             "target_size_mb": float(self.spin_target_mb.value()),
+            "lossless_cut": bool(self.chk_lossless_cut.isChecked()),
+            "use_hwaccel": bool(self.chk_use_hwaccel.isChecked()),
             "status": "queued",
         }
+
+    def _on_timeline_trim_changed(self, start_sec: float, end_sec: float) -> None:
+        self.spin_trim_start.blockSignals(True)
+        self.spin_trim_end.blockSignals(True)
+        self.spin_trim_start.setValue(max(0.0, float(start_sec)))
+        self.spin_trim_end.setValue(max(0.0, float(end_sec)))
+        self.spin_trim_start.blockSignals(False)
+        self.spin_trim_end.blockSignals(False)
+        self._update_target_bitrate_hint()
+
+    def _sync_timeline_from_spins(self) -> None:
+        if not hasattr(self, "trim_timeline"):
+            return
+        dur = float(getattr(self, "_probe_duration_sec", 0.0) or 0.0)
+        total = max(dur if dur > 0 else 60.0, float(self.spin_trim_end.value()), 60.0)
+        self.trim_timeline.set_range(float(self.spin_trim_start.value()), float(self.spin_trim_end.value()), total)
+
+    def _refresh_preview_crop_overlay(self) -> None:
+        pm = getattr(self, "_raw_preview_pixmap", None)
+        if pm is None or pm.isNull():
+            return
+        crop_key = str(self.combo_crop_preset.currentData() or "none")
+        scaled = pm.scaled(
+            self.lbl_preview_thumb.size(),
+            Qt.KeepAspectRatio,
+            Qt.SmoothTransformation,
+        )
+        self.lbl_preview_thumb.setText("")
+        self.lbl_preview_thumb.setPixmap(_overlay_crop_guide(scaled, crop_key))
 
     def _create_job_clicked(self, start_now: bool) -> None:
         files = self.get_selected_input_files()

@@ -16,7 +16,7 @@ import time
 from typing import Any, Optional
 
 from PySide6.QtCore import QBuffer, QByteArray, QDate, QEvent, QIODevice, Qt, QTimer, Signal
-from PySide6.QtGui import QImage, QKeySequence, QPixmap
+from PySide6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -431,6 +431,11 @@ class HyperMantraWorkspace(QWidget):
         act_row.addWidget(btn_hist)
         act_row.addWidget(self.btn_heatmap)
         cl.addLayout(act_row)
+        self._celebrate_banner = QLabel("")
+        self._celebrate_banner.setAlignment(Qt.AlignCenter)
+        self._celebrate_banner.setVisible(False)
+        self._celebrate_banner.setStyleSheet("font-size: 13px; font-weight: 800; color: #F59E0B; padding: 4px;")
+        cl.addWidget(self._celebrate_banner)
         top_grid.addWidget(card_counter, 1)
         c_lay.addLayout(top_grid)
 
@@ -835,6 +840,12 @@ class HyperMantraWorkspace(QWidget):
         self.btn_auto_repeat.setText("Start Auto Repeat")
         if flush:
             self.flush_to_db()
+
+    def trigger_milestone_celebration(self, caption: str = "✨ Hyper Milestone Reached!") -> None:
+        if hasattr(self, "_celebrate_banner"):
+            self._celebrate_banner.setText(caption)
+            self._celebrate_banner.setVisible(True)
+            QTimer.singleShot(1400, lambda: self._celebrate_banner.setVisible(False) if hasattr(self, "_celebrate_banner") else None)
 
     def _on_ar_tick(self) -> None:
         if self.engine.reconcile_auto_repeat(time.time() * 1000.0) > 0:

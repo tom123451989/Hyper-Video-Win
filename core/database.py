@@ -8,6 +8,7 @@ import sqlite3
 import os
 import sys
 import json
+import re
 import uuid
 import datetime
 import math
@@ -248,10 +249,13 @@ class JobDatabase:
 
         chain_action = str(params.get("chain_action") or "none")
         raw_chain_cfg = params.get("chain_config_json", "{}")
-        has_extra = any(k in params for k in ("trim_start_sec", "trim_end_sec", "crop_preset", "target_size_mb"))
+        has_extra = any(
+            k in params
+            for k in ("trim_start_sec", "trim_end_sec", "crop_preset", "target_size_mb", "lossless_cut", "use_hwaccel")
+        )
         if isinstance(raw_chain_cfg, dict):
             chain_cfg_dict = dict(raw_chain_cfg)
-            for extra_key in ("trim_start_sec", "trim_end_sec", "crop_preset", "target_size_mb"):
+            for extra_key in ("trim_start_sec", "trim_end_sec", "crop_preset", "target_size_mb", "lossless_cut", "use_hwaccel"):
                 if extra_key in params:
                     chain_cfg_dict[extra_key] = params[extra_key]
             chain_config_json = json.dumps(chain_cfg_dict, ensure_ascii=False)
@@ -261,7 +265,7 @@ class JobDatabase:
                 chain_cfg_dict = parsed if isinstance(parsed, dict) else {}
             except Exception:
                 chain_cfg_dict = {}
-            for extra_key in ("trim_start_sec", "trim_end_sec", "crop_preset", "target_size_mb"):
+            for extra_key in ("trim_start_sec", "trim_end_sec", "crop_preset", "target_size_mb", "lossless_cut", "use_hwaccel"):
                 if extra_key in params:
                     chain_cfg_dict[extra_key] = params[extra_key]
             chain_config_json = json.dumps(chain_cfg_dict, ensure_ascii=False)
@@ -367,6 +371,8 @@ class JobDatabase:
         d.setdefault("trim_end_sec", float(cfg.get("trim_end_sec") or 0.0))
         d.setdefault("crop_preset", str(cfg.get("crop_preset") or "none"))
         d.setdefault("target_size_mb", float(cfg.get("target_size_mb") or 0.0))
+        d.setdefault("lossless_cut", bool(cfg.get("lossless_cut", False)))
+        d.setdefault("use_hwaccel", bool(cfg.get("use_hwaccel", False)))
         return d
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
@@ -959,3 +965,186 @@ class JobDatabase:
                     )
 
             return {"format": info["format"], "mode": mode, "counts": imported_counts, "safety_backup": safety_path}
+
+    def optimize_wal(self) -> None:
+        """Run SQLite query planner optimize and passive WAL checkpoint."""
+        with self._lock:
+            conn = self.get_connection()
+            try:
+                conn.execute("PRAGMA optimize;")
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            except Exception:
+                pass
+
+    def _collect_searchable_documents(self) -> List[Tuple[str, str, str, str, str]]:
+        """Gather `(app_key, kind, target_id, title, body)` docs without exposing encrypted vault notes."""
+        docs: List[Tuple[str, str, str, str, str]] = []
+        conn = self.get_connection()
+
+        for row in conn.execute("SELECT id, name, input_file, status FROM jobs ORDER BY created_at DESC LIMIT 250;").fetchall():
+            docs.append((
+                "hypervideo",
+                "Video Job",
+                str(row["id"] or ""),
+                str(row["name"] or "Video Job"),
+                f"{row['input_file'] or ''} {row['status'] or ''}".strip(),
+            ))
+
+        for row in conn.execute("SELECT id, name FROM video_presets ORDER BY updated_at DESC LIMIT 100;").fetchall():
+            docs.append(("hypervideo", "Video Preset", str(row["id"] or ""), str(row["name"] or "Preset"), "HyperVideo Preset"))
+
+        for row in conn.execute("SELECT id, name, data_json FROM spreadsheets ORDER BY updated_at DESC LIMIT 100;").fetchall():
+            vals: List[str] = []
+            try:
+                wb = json.loads(row["data_json"] or "{}")
+                for sh in (wb.get("sheets") or [])[:12]:
+                    if isinstance(sh, dict):
+                        vals.append(str(sh.get("name") or ""))
+                        for cell in list((sh.get("cells") or {}).values())[:250]:
+                            if isinstance(cell, dict):
+                                v = cell.get("v")
+                                if v is not None and not isinstance(v, (dict, list)):
+                                    vals.append(str(v))
+                            elif cell is not None:
+                                vals.append(str(cell))
+            except Exception:
+                pass
+            docs.append(("spreadsheet", "HyperSheet", str(row["id"] or ""), str(row["name"] or "Workbook"), " ".join(vals)[:4000]))
+
+        setting_rows = {
+            r["key"]: r["value"]
+            for r in conn.execute(
+                "SELECT key, value FROM app_settings WHERE key IN ("
+                "'mantra_jaap_state', 'mc6_counter_state', 'textwriter_notes_json', "
+                "'textwriter_draft', 'pdf_bookmarks_json', 'workflow_pipelines_json');"
+            ).fetchall()
+        }
+
+        if setting_rows.get("textwriter_notes_json"):
+            try:
+                tabs = json.loads(setting_rows["textwriter_notes_json"])
+                if isinstance(tabs, list):
+                    for idx, tab in enumerate(tabs):
+                        if not isinstance(tab, dict):
+                            continue
+                        content = str(tab.get("content") or tab.get("text") or "")
+                        if bool(tab.get("locked")) or content.startswith("HSTVAULT1:"):
+                            continue
+                        docs.append(("textwriter", "Note Tab", str(tab.get("id") or idx), str(tab.get("title") or f"Note {idx + 1}"), content[:4000]))
+            except Exception:
+                pass
+
+        for s_key, app_k, kind_lbl in (
+            ("mantra_jaap_state", "mantrajaap", "Mantra"),
+            ("mc6_counter_state", "mc6", "MC6 Mantra"),
+            ("pdf_bookmarks_json", "pdfviewer4", "PDF Bookmark"),
+            ("workflow_pipelines_json", "welcome", "Workflow Pipeline"),
+        ):
+            raw = setting_rows.get(s_key, "")
+            if not raw:
+                continue
+            try:
+                parsed = json.loads(raw)
+                items = parsed.get("mantras") if isinstance(parsed, dict) else parsed
+                if isinstance(items, list):
+                    for item in items[:150]:
+                        if isinstance(item, dict):
+                            title = str(item.get("name") or item.get("title") or item.get("pdf_path") or kind_lbl)
+                            body = json.dumps(
+                                {k: v for k, v in item.items() if k not in ("imageData", "image_b64", "deityImage")},
+                                ensure_ascii=False,
+                            )
+                            docs.append((app_k, kind_lbl, str(item.get("id") or ""), title, body[:3000]))
+                elif isinstance(parsed, dict):
+                    docs.append((app_k, kind_lbl, s_key, kind_lbl, json.dumps(parsed, ensure_ascii=False)[:3000]))
+            except Exception:
+                pass
+
+        return docs
+
+    def rebuild_global_search_index(self) -> int:
+        """Rebuild the unified SQLite FTS5 cross-app index (falling back cleanly if FTS5 is absent)."""
+        with self._lock:
+            self.flush_pending_settings()
+            conn = self.get_connection()
+            docs = self._collect_searchable_documents()
+            use_fts = True
+            try:
+                conn.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS global_search_fts "
+                    "USING fts5(app_key UNINDEXED, kind UNINDEXED, target_id UNINDEXED, title, body, tokenize='unicode61');"
+                )
+                with conn:
+                    conn.execute("DELETE FROM global_search_fts;")
+                    conn.executemany(
+                        "INSERT INTO global_search_fts (app_key, kind, target_id, title, body) VALUES (?, ?, ?, ?, ?);",
+                        docs,
+                    )
+                return len(docs)
+            except sqlite3.OperationalError:
+                use_fts = False
+
+            if not use_fts:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS global_search_fallback ("
+                    "app_key TEXT, kind TEXT, target_id TEXT, title TEXT, body TEXT);"
+                )
+                with conn:
+                    conn.execute("DELETE FROM global_search_fallback;")
+                    conn.executemany(
+                        "INSERT INTO global_search_fallback (app_key, kind, target_id, title, body) VALUES (?, ?, ?, ?, ?);",
+                        docs,
+                    )
+            return len(docs)
+
+    def search_global(self, query: str, limit: int = 25) -> List[Dict[str, str]]:
+        """Search indexed items across all unlocked workspaces safely."""
+        clean = (query or "").strip()
+        if not clean:
+            return []
+        self.rebuild_global_search_index()
+
+        # Strip non-word characters for safe FTS5 prefix tokens while falling back cleanly
+        tokens = [t for t in re.findall(r"[0-9A-Za-z_]+", clean) if t]
+        max_rows = max(1, min(100, int(limit or 25)))
+
+        with self._lock:
+            conn = self.get_connection()
+            rows = []
+            try:
+                if tokens:
+                    fts_expr = " AND ".join(f'"{t}"*' for t in tokens[:6])
+                    rows = conn.execute(
+                        "SELECT app_key, kind, target_id, title, body FROM global_search_fts "
+                        "WHERE global_search_fts MATCH ? LIMIT ?;",
+                        (fts_expr, max_rows),
+                    ).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+
+            if not rows:
+                like_pat = f"%{clean.lower()}%"
+                tbl = "global_search_fts"
+                try:
+                    rows = conn.execute(
+                        f"SELECT app_key, kind, target_id, title, body FROM {tbl} "
+                        "WHERE LOWER(title) LIKE ? OR LOWER(body) LIKE ? LIMIT ?;",
+                        (like_pat, like_pat, max_rows),
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = conn.execute(
+                        "SELECT app_key, kind, target_id, title, body FROM global_search_fallback "
+                        "WHERE LOWER(title) LIKE ? OR LOWER(body) LIKE ? LIMIT ?;",
+                        (like_pat, like_pat, max_rows),
+                    ).fetchall()
+
+            return [
+                {
+                    "app_key": str(r["app_key"] or "welcome"),
+                    "kind": str(r["kind"] or "Item"),
+                    "target_id": str(r["target_id"] or ""),
+                    "title": str(r["title"] or ""),
+                    "snippet": str(r["body"] or "")[:140],
+                }
+                for r in rows
+            ]

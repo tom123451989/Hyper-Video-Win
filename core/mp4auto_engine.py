@@ -757,3 +757,31 @@ class MP4AutoEngine:
 
         log("All cycles completed successfully.")
         return results
+
+
+MP4AUTO_WATCH_PROFILES_KEY = "mp4auto_watch_profiles_json"
+
+
+def load_watch_profiles(db: Any) -> List[Dict[str, Any]]:
+    """Load saved MP4Auto multi-watch folder/prefix profiles from SQLite."""
+    if db is None:
+        return []
+    try:
+        raw = db.get_setting(MP4AUTO_WATCH_PROFILES_KEY, "")
+        if not raw:
+            return []
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return [dict(item) for item in data if isinstance(item, dict) and item.get("name")]
+    except Exception:
+        pass
+    return []
+
+
+def save_watch_profiles(db: Any, profiles: List[Dict[str, Any]]) -> None:
+    """Persist MP4Auto multi-watch profiles cleanly to SQLite app_settings."""
+    if db is None:
+        return
+    clean = [dict(item) for item in profiles if isinstance(item, dict) and item.get("name")]
+    db.set_setting(MP4AUTO_WATCH_PROFILES_KEY, json.dumps(clean, ensure_ascii=False))
+

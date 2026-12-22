@@ -841,24 +841,24 @@ def test_app_updater_asset_selection_sha256_and_version_bump(tmp_path, monkeypat
     from gui import about_dialog
     from installer_app import setup_ui, win_integration
 
-    assert app_updater.APP_VERSION == "5.0.0"
-    assert about_dialog.APP_VERSION == "5.0.0"
-    assert build_release.VERSION == "5.0.0"
-    assert setup_ui.APP_VERSION == "5.0.0"
-    assert win_integration.APP_VERSION == "5.0.0"
+    assert app_updater.APP_VERSION == "6.0.0"
+    assert about_dialog.APP_VERSION == "6.0.0"
+    assert build_release.VERSION == "6.0.0"
+    assert setup_ui.APP_VERSION == "6.0.0"
+    assert win_integration.APP_VERSION == "6.0.0"
 
     sample_assets = [
         {"name": "HyperSetTools_Setup.exe", "browser_download_url": "https://example.com/Setup.exe", "size": 100},
         {"name": "HyperSetTools_WinARM64_Setup.exe", "browser_download_url": "https://example.com/ARM64.exe", "size": 100},
-        {"name": "HyperSetTools_5.0.0_linux_amd64.deb", "browser_download_url": "https://example.com/app.deb", "size": 100},
-        {"name": "HyperSetTools_5.0.0_macOS_arm64.dmg", "browser_download_url": "https://example.com/app.dmg", "size": 100},
+        {"name": "HyperSetTools_6.0.0_linux_amd64.deb", "browser_download_url": "https://example.com/app.deb", "size": 100},
+        {"name": "HyperSetTools_6.0.0_macOS_arm64.dmg", "browser_download_url": "https://example.com/app.dmg", "size": 100},
         {"name": "HyperSetTools_Setup.exe.sha256", "browser_download_url": "https://example.com/Setup.sha256", "size": 64},
     ]
 
     assert app_updater.select_release_asset(sample_assets, "win32", "AMD64")["name"] == "HyperSetTools_Setup.exe"
     assert app_updater.select_release_asset(sample_assets, "win32", "ARM64")["name"] == "HyperSetTools_WinARM64_Setup.exe"
-    assert app_updater.select_release_asset(sample_assets, "linux", "x86_64")["name"] == "HyperSetTools_5.0.0_linux_amd64.deb"
-    assert app_updater.select_release_asset(sample_assets, "darwin", "arm64")["name"] == "HyperSetTools_5.0.0_macOS_arm64.dmg"
+    assert app_updater.select_release_asset(sample_assets, "linux", "x86_64")["name"] == "HyperSetTools_6.0.0_linux_amd64.deb"
+    assert app_updater.select_release_asset(sample_assets, "darwin", "arm64")["name"] == "HyperSetTools_6.0.0_macOS_arm64.dmg"
 
     payload = b"MZ-hyper-set-tools-installer-bytes"
     good_sha = hashlib.sha256(payload).hexdigest()

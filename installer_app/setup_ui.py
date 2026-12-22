@@ -1,4 +1,4 @@
-"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v5.0.0 (Aurora Studio).
+"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v6.0.0 (HyperNova Studio).
 
 Native Single-Pass Architecture:
   - Step 1: Hero Welcome screen (Icon, Version, Install CTA, Customize options drawer)
@@ -59,7 +59,7 @@ except ImportError:
         stop_running_app,
     )
 
-APP_SUBTITLE = "Aurora Studio • 11-in-1 Desktop Video, Mantra, Markdown, PDF, Grid & Spreadsheet Suite"
+APP_SUBTITLE = "HyperNova Studio • 11-in-1 Desktop Video, Mantra, Markdown, PDF, Grid & Spreadsheet Suite"
 
 
 def _res_path(rel_path: str) -> str:

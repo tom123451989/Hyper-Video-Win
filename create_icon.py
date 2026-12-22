@@ -126,71 +126,95 @@ def _build_squircle_base(
 
 
 def create_app_icon(output_dir: str = "resources") -> Dict[str, str]:
-    """Render the flagship Aurora Prism v5.0 squircle icon (512x512 PNG + multi-res ICO)."""
+    """Render the flagship v6.0 Prism Core 3D squircle icon (512x512 PNG + multi-res ICO)."""
     os.makedirs(output_dir, exist_ok=True)
     size = 1024
-    palette = _APP_BADGE_PALETTES["hypervideo"]
+    # Deep obsidian-indigo-cyan obsidian glass chassis
+    chassis_palette = ((8, 11, 22), (26, 39, 86), (12, 110, 148))
     img, mask = _build_squircle_base(
         size=size,
         pad=64,
-        radius=216,
-        palette=palette,
-        shadow_offset=22,
-        shadow_blur=34,
+        radius=220,
+        palette=chassis_palette,
+        shadow_offset=24,
+        shadow_blur=36,
     )
 
-    # 1. Subtle faceted crystal prism backdrop
+    # 1. Iridescent dual-rim inner bezel glow (violet top-left, cyan bottom-right)
+    rim = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    rm_draw = ImageDraw.Draw(rim)
+    rm_draw.rounded_rectangle([72, 72, size - 72, size - 72], radius=210, outline=(129, 140, 248, 115), width=6)
+    rm_draw.rounded_rectangle([84, 84, size - 84, size - 84], radius=198, outline=(34, 211, 238, 95), width=4)
+    img = Image.alpha_composite(img, rim)
+
+    # 2. Volumetric crystal octagon prism backdrop
     prism_layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     p_draw = ImageDraw.Draw(prism_layer)
     cx, cy = 512, 512
-    top_pt = (cx, 176)
-    right_pt = (836, cy)
-    bot_pt = (cx, 848)
-    left_pt = (188, cy)
-    p_draw.polygon([top_pt, right_pt, (cx, cy)], fill=(255, 255, 255, 36))
-    p_draw.polygon([top_pt, (cx, cy), left_pt], fill=(125, 211, 252, 46))
-    p_draw.polygon([left_pt, (cx, cy), bot_pt], fill=(56, 189, 248, 28))
-    p_draw.polygon([(cx, cy), right_pt, bot_pt], fill=(165, 243, 252, 42))
-    p_draw.line([top_pt, right_pt, bot_pt, left_pt, top_pt], fill=(224, 242, 254, 110), width=4)
-    p_draw.line([top_pt, bot_pt], fill=(255, 255, 255, 75), width=3)
-    p_draw.line([left_pt, right_pt], fill=(255, 255, 255, 75), width=3)
+    top_pt = (cx, 162)
+    right_pt = (852, cy)
+    bot_pt = (cx, 862)
+    left_pt = (172, cy)
+    p_draw.polygon([top_pt, right_pt, (cx, cy)], fill=(129, 140, 248, 54))
+    p_draw.polygon([top_pt, (cx, cy), left_pt], fill=(255, 255, 255, 42))
+    p_draw.polygon([left_pt, (cx, cy), bot_pt], fill=(34, 211, 238, 38))
+    p_draw.polygon([(cx, cy), right_pt, bot_pt], fill=(56, 189, 248, 62))
+    p_draw.line([top_pt, right_pt, bot_pt, left_pt, top_pt], fill=(224, 242, 254, 140), width=5)
+    p_draw.line([top_pt, bot_pt], fill=(255, 255, 255, 90), width=3)
+    p_draw.line([left_pt, right_pt], fill=(255, 255, 255, 90), width=3)
 
     prism_clipped = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     prism_clipped.paste(prism_layer, (0, 0), mask)
     img = Image.alpha_composite(img, prism_clipped)
 
-    # 2. Glowing aurora core ring
+    # 3. Orbital Prism Aperture Ring (frosted violet-cyan halo)
     ring_glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     rg_draw = ImageDraw.Draw(ring_glow)
-    ring_box = [248, 248, 776, 776]
-    rg_draw.ellipse(ring_box, outline=(0, 229, 255, 195), width=26)
-    ring_glow = ring_glow.filter(ImageFilter.GaussianBlur(20))
+    rg_draw.ellipse([218, 218, 806, 806], outline=(56, 189, 248, 175), width=32)
+    rg_draw.ellipse([236, 236, 788, 788], outline=(167, 139, 250, 150), width=20)
+    ring_glow = ring_glow.filter(ImageFilter.GaussianBlur(22))
     img = Image.alpha_composite(img, ring_glow)
 
     ring_crisp = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    ImageDraw.Draw(ring_crisp).ellipse([256, 256, 768, 768], outline=(186, 230, 253, 180), width=10)
+    rc_draw = ImageDraw.Draw(ring_crisp)
+    rc_draw.ellipse([230, 230, 794, 794], outline=(186, 230, 253, 195), width=12)
+    rc_draw.ellipse([248, 248, 776, 776], outline=(196, 181, 253, 120), width=5)
     img = Image.alpha_composite(img, ring_crisp)
 
-    # 3. Dual kinetic chevrons with luminous glow
-    p1 = [(332, 304), (534, 512), (332, 720)]
-    p2 = [(526, 304), (728, 512), (526, 720)]
+    # 4. Sculpted 3D-Faceted Dual Hyper-Prism Chevrons
+    p1 = [(316, 286), (534, 512), (316, 738)]
+    p2 = [(514, 286), (738, 512), (514, 738)]
+    # Ambient shadow underneath foreground chevrons for 3D lift
+    fg_shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    fs_draw = ImageDraw.Draw(fg_shadow)
+    fs_draw.polygon([(x, y + 14) for x, y in p1], fill=(5, 10, 24, 150))
+    fs_draw.polygon([(x, y + 14) for x, y in p2], fill=(5, 10, 24, 150))
+    fg_shadow = fg_shadow.filter(ImageFilter.GaussianBlur(14))
+    img = Image.alpha_composite(img, fg_shadow)
 
     chev_glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     cg_draw = ImageDraw.Draw(chev_glow)
-    cg_draw.polygon(p1, fill=(0, 229, 255, 200))
-    cg_draw.polygon(p2, fill=(56, 189, 248, 200))
-    chev_glow = chev_glow.filter(ImageFilter.GaussianBlur(26))
+    cg_draw.polygon(p1, fill=(129, 140, 248, 195))
+    cg_draw.polygon(p2, fill=(34, 211, 238, 215))
+    chev_glow = chev_glow.filter(ImageFilter.GaussianBlur(24))
     img = Image.alpha_composite(img, chev_glow)
 
     fg = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     fg_draw = ImageDraw.Draw(fg)
-    fg_draw.polygon(p1, fill=(255, 255, 255, 248))
-    fg_draw.polygon(p2, fill=(224, 247, 255, 244))
-    # Subtle facet edge on leading chevron
-    fg_draw.line([p2[0], p2[1], p2[2]], fill=(103, 232, 249, 230), width=5)
+    # 3D upper & lower split facets per chevron
+    p1_top = [p1[0], p1[1], (316, 512)]
+    p1_bot = [(316, 512), p1[1], p1[2]]
+    fg_draw.polygon(p1_top, fill=(255, 255, 255, 250))
+    fg_draw.polygon(p1_bot, fill=(199, 210, 254, 242))
+
+    p2_top = [p2[0], p2[1], (514, 512)]
+    p2_bot = [(514, 512), p2[1], p2[2]]
+    fg_draw.polygon(p2_top, fill=(224, 247, 255, 250))
+    fg_draw.polygon(p2_bot, fill=(103, 232, 249, 245))
+    fg_draw.line([p2[0], p2[1], p2[2]], fill=(255, 255, 255, 220), width=5)
     img = Image.alpha_composite(img, fg)
 
-    # 4. Downsample to 512x512 Lanczos + multi-resolution ICO
+    # 5. Downsample to 512x512 Lanczos + multi-resolution ICO
     master_512 = img.resize((512, 512), Image.Resampling.LANCZOS)
     png_path = os.path.join(output_dir, "icon.png")
     ico_path = os.path.join(output_dir, "icon.ico")

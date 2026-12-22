@@ -1,4 +1,4 @@
-"""Visual Workflow Pipelines Dialog for Hyper Set Tools v5.0.0.
+"""Visual Workflow Pipelines Dialog for Hyper Set Tools v6.0.0.
 
 Lets users create, edit, reorder, persist, and run multi-step local
 automations across HyperVideo Win, MP4Auto, HyperBatch Renamer, Cloud Backup,

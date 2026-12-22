@@ -14,9 +14,18 @@ from PySide6.QtWidgets import QFrame, QWidget
 
 THEME_CHOICES: List[Tuple[str, str]] = [
     ("dark", "🌑 Dark Fluent"),
+    ("midnight_oled", "🌌 Midnight OLED"),
     ("light", "☀️ Light Fluent"),
     ("liquid_glass", "💎 Liquid Glass"),
     ("neumorphism", "🫧 Neumorphism"),
+]
+
+ACCENT_PRESETS: List[Tuple[str, str]] = [
+    ("#38BDF8", "Cyber Cyan"),
+    ("#818CF8", "Prism Violet"),
+    ("#34D399", "Emerald Mint"),
+    ("#F59E0B", "Saffron Ember"),
+    ("#FB7185", "Crimson Rose"),
 ]
 
 
@@ -300,14 +309,128 @@ THEME_TOKENS: Dict[str, ThemeTokens] = {
         dwm_caption=0x00ECE2DC,
         dwm_border=0x00DBCEC4,
     ),
+    "midnight_oled": ThemeTokens(
+        key="midnight_oled",
+        is_dark=True,
+        window_bg="#05070C",
+        canvas_bg="#05070C",
+        chrome_bg="#030408",
+        surface_bg="#0B101C",
+        surface_hover_bg="#111829",
+        surface_alt_bg="#080C16",
+        input_bg="#03050A",
+        input_focus_bg="#080D1A",
+        dropdown_bg="#0B101C",
+        text_primary="#F8FAFC",
+        text_secondary="#CBD5E1",
+        text_muted="#8A99B3",
+        accent="#38BDF8",
+        accent_soft_bg="rgba(56, 189, 248, 0.16)",
+        accent_border="rgba(56, 189, 248, 0.48)",
+        selection_bg="#0284C7",
+        selection_fg="#FFFFFF",
+        primary_btn_bg="qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284C7, stop:1 #6366F1)",
+        primary_btn_hover="#38BDF8",
+        primary_btn_pressed="#0369A1",
+        primary_btn_border="#38BDF8",
+        secondary_btn_bg="#0F172A",
+        secondary_btn_hover="#1A243C",
+        secondary_btn_border="#22304C",
+        danger_bg="#991B1B",
+        danger_hover="#DC2626",
+        danger_border="#DC2626",
+        border_subtle="#131C2E",
+        border_card="#1D2A42",
+        border_card_hover="#38BDF8",
+        border_input="#24324E",
+        progress_bg="#0C1322",
+        progress_chunk="qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #38BDF8, stop:1 #818CF8)",
+        log_bg="#020306",
+        log_fg="#7DD3FC",
+        toast_bg="#0B101C",
+        toast_info="#38BDF8",
+        toast_success="#22C55E",
+        toast_warning="#F59E0B",
+        toast_error="#EF4444",
+        scroll_bg="#05070C",
+        scroll_handle="#1D2A42",
+        scroll_handle_hover="#33476D",
+        card_radius=13,
+        welcome_radius=14,
+        btn_radius=8,
+        input_radius=7,
+        card_bevel_css="border-top: 1px solid rgba(255, 255, 255, 0.08);",
+        font_family="'Segoe UI Variable', 'Segoe UI', sans-serif",
+        dwm_caption=0x00080403,
+        dwm_border=0x002E1C13,
+    ),
 }
 
-_COMPILED_QSS_CACHE: Dict[str, str] = {}
+_COMPILED_QSS_CACHE: Dict[Tuple[str, str], str] = {}
+_ACTIVE_ACCENT_HEX: Optional[str] = None
+
+
+def normalize_hex_color(value: Optional[str]) -> str:
+    """Validate and normalize a ``#RRGGBB`` hex color string, or return empty string."""
+    import re
+
+    raw = (value or "").strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", raw):
+        return raw.upper()
+    return ""
+
+
+def _hex_to_rgb_tuple(hex_color: str) -> Tuple[int, int, int]:
+    clean = hex_color.lstrip("#")
+    return int(clean[0:2], 16), int(clean[2:4], 16), int(clean[4:6], 16)
+
+
+def set_active_accent(hex_color: Optional[str]) -> str:
+    """Set global dynamic accent override (empty string resets to theme default)."""
+    global _ACTIVE_ACCENT_HEX
+    norm = normalize_hex_color(hex_color)
+    _ACTIVE_ACCENT_HEX = norm or None
+    return norm
+
+
+def get_active_accent() -> str:
+    """Return active dynamic accent override or empty string."""
+    return _ACTIVE_ACCENT_HEX or ""
+
+
+def with_accent(tokens: ThemeTokens, accent_hex: Optional[str]) -> ThemeTokens:
+    """Return a copy of ``tokens`` with dynamic accent colors applied cleanly."""
+    norm = normalize_hex_color(accent_hex)
+    if not norm or norm == tokens.accent.upper():
+        return tokens
+    from dataclasses import replace
+
+    r, g, b = _hex_to_rgb_tuple(norm)
+    r2 = max(0, min(255, int(r * 0.78)))
+    g2 = max(0, min(255, int(g * 0.78)))
+    b2 = max(0, min(255, int(b * 0.78)))
+    darker = f"#{r2:02X}{g2:02X}{b2:02X}"
+    soft_alpha = 0.16 if tokens.is_dark else 0.12
+    return replace(
+        tokens,
+        accent=norm,
+        accent_soft_bg=f"rgba({r}, {g}, {b}, {soft_alpha:.2f})",
+        accent_border=f"rgba({r}, {g}, {b}, 0.55)",
+        primary_btn_bg=f"qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {darker}, stop:1 {norm})",
+        primary_btn_hover=norm,
+        primary_btn_pressed=darker,
+        primary_btn_border=norm,
+        border_card_hover=norm,
+        progress_chunk=f"qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {darker}, stop:1 {norm})",
+        toast_info=norm,
+    )
 
 
 def normalize_theme_key(theme_name: str) -> str:
-    """Resolve theme aliases to one of the four canonical theme keys."""
+    """Resolve theme aliases to one of the five canonical theme keys."""
     key = (theme_name or "dark").lower().strip()
+    if key in ("midnight_oled", "oled", "midnight", "hypernova"):
+        return "midnight_oled"
     if key == "light":
         return "light"
     if key in ("liquid_glass", "glass", "liquid"):
@@ -317,9 +440,11 @@ def normalize_theme_key(theme_name: str) -> str:
     return "dark"
 
 
-def get_theme_tokens(theme_name: str) -> ThemeTokens:
-    """Return the immutable ``ThemeTokens`` instance for ``theme_name``."""
-    return THEME_TOKENS[normalize_theme_key(theme_name)]
+def get_theme_tokens(theme_name: str, accent_hex: Optional[str] = None) -> ThemeTokens:
+    """Return the immutable ``ThemeTokens`` instance for ``theme_name`` (with optional accent)."""
+    base = THEME_TOKENS[normalize_theme_key(theme_name)]
+    eff_accent = accent_hex if accent_hex is not None else _ACTIVE_ACCENT_HEX
+    return with_accent(base, eff_accent)
 
 
 def is_dark_theme(theme_name: str) -> bool:
@@ -588,14 +713,14 @@ QFrame#Card {{
 QFrame#Card:hover {{
     border: {card_hover_bw} solid {t.border_card_hover};
 }}
-QFrame#WelcomeCard {{
+QFrame#WelcomeCard, QFrame#BentoHeroCard {{
     background: {t.surface_bg};
     border: 1px solid {t.border_card};
     {t.card_bevel_css}
     border-radius: {t.welcome_radius}px;
     padding: 18px;
 }}
-QFrame#WelcomeCard:hover {{
+QFrame#WelcomeCard:hover, QFrame#BentoHeroCard:hover {{
     background: {t.surface_hover_bg};
     border: {card_hover_bw} solid {t.accent};
 }}
@@ -864,23 +989,63 @@ QTabBar::tab:selected {{
     color: {t.accent};
     border-bottom: 2px solid {t.accent};
 }}
-QTextBrowser {{
-    background-color: {t.surface_alt_bg};
+QPushButton#WindowCtrlBtn, QPushButton#WindowCloseBtn {{
+    background: transparent;
     border: none;
-    color: {t.text_primary};
-    padding: 10px;
+    border-radius: 6px;
+    color: {t.text_secondary};
+    padding: 0px;
 }}
+QPushButton#WindowCtrlBtn:hover {{ background: {t.surface_hover_bg}; color: {t.text_primary}; }}
+QPushButton#WindowCloseBtn:hover {{ background: {t.danger_bg}; color: #FFFFFF; }}
+QPushButton#AccentSwatchBtn {{ border-radius: 7px; border: 1.5px solid {t.border_card}; padding: 0px; }}
+QPushButton#AccentSwatchBtn[active="true"] {{ border: 2px solid {t.text_primary}; }}
+QTextBrowser {{ background: {t.surface_alt_bg}; border: none; color: {t.text_primary}; padding: 10px; }}
 """.strip()
 
 
-def get_theme_stylesheet(theme_name: str) -> str:
-    """Return compiled compact QSS stylesheet for dark, light, liquid_glass, or neumorphism."""
+def _qss_disk_cache_path(cache_key: Tuple[str, str]) -> str:
+    import hashlib
+    import os
+    import tempfile
+
+    raw = f"v6|{cache_key[0]}|{cache_key[1]}".encode("utf-8")
+    digest = hashlib.sha1(raw).hexdigest()[:16]
+    d = os.path.join(tempfile.gettempdir(), "HyperSetTools_QSS_v6")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f"theme_{digest}.qss")
+
+
+def get_theme_stylesheet(theme_name: str, accent_hex: Optional[str] = None) -> str:
+    """Return compiled compact QSS stylesheet for all 5 themes with dynamic accent + disk cache."""
     key = normalize_theme_key(theme_name)
-    cached = _COMPILED_QSS_CACHE.get(key)
+    eff_accent = normalize_hex_color(accent_hex if accent_hex is not None else _ACTIVE_ACCENT_HEX)
+    cache_key = (key, eff_accent)
+    cached = _COMPILED_QSS_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    compiled = _compile_qss(THEME_TOKENS[key])
-    _COMPILED_QSS_CACHE[key] = compiled
+    cache_path = ""
+    try:
+        import os
+
+        cache_path = _qss_disk_cache_path(cache_key)
+        if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 1000:
+            disk_qss = open(cache_path, "r", encoding="utf-8").read()
+            if "#BentoHeroCard" in disk_qss and "#StudioTopBar" in disk_qss:
+                _COMPILED_QSS_CACHE[cache_key] = disk_qss
+                return disk_qss
+    except Exception:
+        cache_path = ""
+    raw_qss = _compile_qss(with_accent(THEME_TOKENS[key], eff_accent))
+    # Compact QSS whitespace cleanly for faster startup parsing & <18KB budget
+    compiled = "\n".join(line.strip() for line in raw_qss.splitlines() if line.strip())
+    _COMPILED_QSS_CACHE[cache_key] = compiled
+    if cache_path:
+        try:
+            with open(cache_path, "w", encoding="utf-8") as fh:
+                fh.write(compiled)
+        except Exception:
+            pass
     return compiled
 
 

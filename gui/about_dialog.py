@@ -267,12 +267,13 @@ class AboutDialog(QDialog):
     def _build_brief_guide_html(self) -> str:
         return """
         <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; padding: 6px;">
-          <h3 style="color: #38bdf8; margin-top: 4px;">✨ Aurora Studio v5.0.0 Flagship Architecture &amp; Automations</h3>
+          <h3 style="color: #38bdf8; margin-top: 4px;">✨ HyperNova Studio v6.0.0 Flagship Architecture &amp; Upgrades</h3>
           <ul>
-            <li><b>Aurora Prism Iconography &amp; Direct App Shortcuts:</b> Custom Aurora Prism v5.0 emblem and per-app SVG/ICO badges across all 11 workspaces with <code>--app &lt;key&gt;</code> Desktop &amp; Start Menu launchers.</li>
-            <li><b>System Tray, Floating HUD &amp; Thermal Guard:</b> Optional minimize-to-tray background runner, compact always-on-top CPU/RAM/GPU/HDD + Quick Jaap HUD, 5-minute `TabHardware` sparklines, and automatic hysteresis Thermal Guard queue throttling.</li>
+            <li><b>Prism Core 3D Identity &amp; Obsidian Prism Frameless Shell:</b> Custom <b>Prism Core 3D v6.0</b> icon + duotone chrome SVG icons, frameless Windows 11 window chrome (drag, maximize/restore, pop-out detachable workspace windows), 5 themes (including <b>Midnight OLED</b>), and 6 dynamic accent presets with instant QSS disk caching.</li>
+            <li><b>Bento Hero Hub &amp; FTS5 Global Search (<code>Ctrl+Shift+F</code>):</b> Dual hero Bento cards with live hardware pulse meters, category filters, and sub-millisecond SQLite FTS5 full-text search across HyperVideo jobs, HyperSheets workbooks, Mantra Jaap, and unlocked Text Writer tabs.</li>
+            <li><b>System Tray, Floating HUD &amp; Thermal Guard:</b> Optional minimize-to-tray background runner, compact always-on-top CPU/RAM/GPU/HDD + Quick Jaap HUD, 5-minute <code>TabHardware</code> sparklines, and automatic hysteresis Thermal Guard queue throttling.</li>
             <li><b>Native ARM64 Multimedia &amp; Visual Workflows:</b> Hardware-accelerated <code>QtMultimedia</code> grids for VL1/Loop100, cross-app SQLite Visual Workflow Pipelines, Scheduled Auto Cloud Backup with retention pruning, and SHA-256 Verified In-App Updater.</li>
-            <li><b>Studio Tool Upgrades:</b> HyperVideo Win pre-queue Trim/Crop/Target-MB bitrate calculator, MP4Auto Watch Auto-Pilot, Mantra Read View line-tracker + ambient tanpura/bowl synth + 365-day heatmap, Text Writer PBKDF2 Encrypted Vault &amp; Sync Scroll, HyperSheets <code>=SPARKLINE</code> / Named Ranges / Pivot Summary / Table Import, and PDFViewer4 full-text search / SQLite bookmarks / extract &amp; merge pages.</li>
+            <li><b>Studio v6.0 App Upgrades:</b> HyperVideo Win interactive timeline trim bar + crop reticle overlay + <b>Lossless Smart Cut (<code>-c copy</code>)</b> &amp; GPU <code>-hwaccel</code>; MP4Auto Multi-Watch Profiles; HyperBatch Renamer <code>{width}/{height}/{duration}</code> tokens &amp; live regex matcher; Text Writer Zen Typewriter Mode, Daily Word Goal &amp; Tab Diff Compare; Mantra Jaap Sankalp lotus celebration &amp; optional offline acoustic beat trigger; HyperSheets color-scale rules, double-click column Auto-Fit &amp; inline floating chart overlay; VL1 &amp; Loop100 A-B Loop markers &amp; playlists; PDFViewer4 Dual-Page reader; and 500i 4K Collage PNG/JPG/WebP exporter.</li>
           </ul>
 
           <h3 style="color: #3aa0ff;">⚡ 1. HyperVideo Win (Multi-Round Speed &amp; Concat + Auto-Chain)</h3>
@@ -371,11 +372,11 @@ class AboutDialog(QDialog):
         <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; padding: 6px;">
           <h3 style="color: #3aa0ff; margin-top: 4px;">📦 Application Details</h3>
           <ul>
-            <li><b>Suite Name:</b> Hyper Set Tools — Aurora Studio</li>
-            <li><b>Version:</b> 5.0.0 Aurora Studio Edition</li>
+            <li><b>Suite Name:</b> Hyper Set Tools — HyperNova Studio</li>
+            <li><b>Version:</b> 6.0.0 HyperNova Studio Edition</li>
             <li><b>Developer:</b> Chotu TPP</li>
             <li><b>Included Modules (11 Apps):</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap, HyperSheets Grid, Hyper Mantra Counter (MC6), MP4 Grid Player (VL1), PDF Thumbnail Viewer, 500x Image Grid &amp; 100x Audio Looper</li>
-            <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Aurora Studio UI)</li>
+            <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 HyperNova Studio UI)</li>
           </ul>
 
           <h3 style="color: #3aa0ff;">🔧 Media Binaries</h3>

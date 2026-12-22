@@ -1,4 +1,4 @@
-"""System Tray Controller and Floating Telemetry / Jaap HUD for Hyper Set Tools v5."""
+"""System Tray Controller and Floating Telemetry / Jaap HUD for Hyper Set Tools v6."""
 
 from __future__ import annotations
 
@@ -290,7 +290,7 @@ class StudioTrayController(QObject):
         self,
         parent: Optional[QObject] = None,
         icon: Optional[QIcon] = None,
-        tooltip: str = "Hyper Set Tools v5.0 — Aurora Studio",
+        tooltip: str = "Hyper Set Tools v6.0 — HyperNova Studio",
         auto_show: bool = True,
     ):
         super().__init__(parent)

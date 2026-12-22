@@ -1,8 +1,8 @@
-; Inno Setup 7 Script for Hyper Set Tools v5.0.0 (Aurora Studio) - Production Edition
+; Inno Setup 7 Script for Hyper Set Tools v6.0.0 (HyperNova Studio) - Production Edition
 ; Cross-app Fluent UI 11-App Suite (HyperVideo Win, MP4Auto, Renamer, Text Writer, Mantra Jaap, HyperSheets, MC6, VL1, PDFViewer4, 500i, Loop100)
 
 #define MyAppName "Hyper Set Tools"
-#define MyAppVersion "5.0.0"
+#define MyAppVersion "6.0.0"
 #define MyAppPublisher "Chotu TPP"
 #define MyAppExeName "HyperVideoWin.exe"
 #define MyAppUserModelId "HyperVideoWin.Production.Windows11.App"

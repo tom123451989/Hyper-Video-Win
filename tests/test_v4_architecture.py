@@ -315,7 +315,7 @@ def test_icons_and_compiled_aurora_theme(qapp):
             assert selector in qss, f"Missing selector {selector}"
 
     assert "#0E131F" in qss_dark and "#0B0F1A" in qss_dark
-    assert len(THEME_CHOICES) == 4
+    assert len(THEME_CHOICES) == 5
     assert isinstance(THEME_TOKENS["dark"], ThemeTokens)
 
     card = QFrame()
@@ -1527,7 +1527,14 @@ def test_final_fix_wave_shared_media_probe_cache(tmp_path, monkeypatch):
         monkeypatch.setattr("core.renamer_engine.run_silent", _fake_ren_run)
         tok1 = RenamerEngine.probe_media_tokens(str(clip), db=db)
         tok2 = RenamerEngine.probe_media_tokens(str(clip), db=db)
-        assert tok1 == {"duration_s": "12s", "resolution": "1920x1080", "fps": "60fps"}
+        assert tok1 == {
+            "duration_s": "12s",
+            "duration": "12s",
+            "width": "1920",
+            "height": "1080",
+            "resolution": "1920x1080",
+            "fps": "60fps",
+        }
         assert tok2 == tok1
         assert len(ren_calls) == 1
 
@@ -1567,6 +1574,9 @@ def test_final_fix_wave_shared_media_probe_cache(tmp_path, monkeypatch):
         assert len(ve_calls) == 2
         assert RenamerEngine.probe_media_tokens(str(clip2), db=db) == {
             "duration_s": "12s",
+            "duration": "12s",
+            "width": "1920",
+            "height": "1080",
             "resolution": "1920x1080",
             "fps": "60fps",
         }
@@ -1632,21 +1642,23 @@ def test_final_fix_wave_theme_spec_split_and_minor_fixes(qapp, tmp_path):
     from gui.theme import get_theme_stylesheet
     from PySide6.QtWidgets import QWidget
 
+    import re
     # 4. QLabel transparency + Neumorphism 2px hover border
-    for theme_name in ("dark", "light", "liquid_glass", "neumorphism"):
+    for theme_name in ("dark", "midnight_oled", "light", "liquid_glass", "neumorphism"):
         qss = get_theme_stylesheet(theme_name)
-        idx_qwidget = qss.index("QWidget {")
-        idx_qlabel = qss.index("QLabel {\n    background-color: transparent;\n}")
-        idx_pill = qss.index("QLabel#WorkerStatusPill {")
-        assert idx_qwidget < idx_qlabel < idx_pill
+        m_qw = re.search(r"QWidget\s*\{", qss)
+        m_ql = re.search(r"QLabel\s*\{\s*background-color:\s*transparent;\s*\}", qss)
+        m_pill = re.search(r"QLabel#WorkerStatusPill\s*\{", qss)
+        assert m_qw and m_ql and m_pill
+        assert m_qw.start() < m_ql.start() < m_pill.start()
 
     neu_qss = get_theme_stylesheet("neumorphism")
-    card_hover_block = neu_qss.split("QFrame#Card:hover {", 1)[1].split("}", 1)[0]
-    welcome_hover_block = neu_qss.split("QFrame#WelcomeCard:hover {", 1)[1].split("}", 1)[0]
-    assert "border: 2px solid" in card_hover_block
-    assert "border: 2px solid" in welcome_hover_block
-    assert "border: 1px solid" not in card_hover_block
-    assert "border: 1px solid" not in welcome_hover_block
+    card_hover_block = re.search(r"QFrame#Card:hover[^\{]*\{([^}]*)\}", neu_qss).group(1)
+    welcome_hover_block = re.search(r"QFrame#WelcomeCard:hover[^\{]*\{([^}]*)\}", neu_qss).group(1)
+    assert re.search(r"border:\s*2px\s+solid", card_hover_block)
+    assert re.search(r"border:\s*2px\s+solid", welcome_hover_block)
+    assert not re.search(r"border:\s*1px\s+solid", card_hover_block)
+    assert not re.search(r"border:\s*1px\s+solid", welcome_hover_block)
 
     # 5. SetupBootstrapper.spec resolves SPECPATH cleanly regardless of CWD
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

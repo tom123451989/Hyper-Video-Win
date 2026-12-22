@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QFileDialog, QSpinBox, QDoubleSpinBox, QComboBox,
     QTableWidget, QTableWidgetItem, QHeaderView, QScrollArea,
-    QFrame, QProgressBar, QPlainTextEdit, QMessageBox, QCheckBox
+    QFrame, QProgressBar, QPlainTextEdit, QMessageBox, QCheckBox, QInputDialog
 )
 from PySide6.QtCore import Qt, Signal, QObject, QTimer, QRunnable, QThreadPool
 
@@ -23,6 +23,8 @@ from core.mp4auto_engine import (
     MP4ScanResult,
     MP4CycleResult,
     MP4FolderWatcher,
+    load_watch_profiles,
+    save_watch_profiles,
 )
 from core.process_utils import open_path
 from gui.components import FluentCard, StatusBadge, BannerAlert
@@ -102,6 +104,7 @@ class MP4AutoWorkspace(QWidget):
         self._watch_last_signature: Tuple[str, ...] = ()
         self._watch_ignored_outputs: set[str] = set()
         self._watch_watcher = MP4FolderWatcher()
+        self._watch_profiles: List[Dict[str, Any]] = []
         self._loading_settings = False
         self._disposed = False
 
@@ -184,6 +187,24 @@ class MP4AutoWorkspace(QWidget):
             "📂 Source Folder & Cumulative Prefix Scanner",
             "Scans a local or synced Google Drive folder for numbered MP4 clips matching your exact filename prefix."
         )
+
+        # Saved Multi-Watch Profiles Row
+        prof_row = QHBoxLayout()
+        lbl_prof = QLabel("Watch Profile:")
+        lbl_prof.setFixedWidth(120)
+        lbl_prof.setStyleSheet("font-weight: 600;")
+        self.combo_watch_profiles = QComboBox()
+        self.combo_watch_profiles.addItem("-- Saved Watch Profiles --", -1)
+        self.combo_watch_profiles.currentIndexChanged.connect(self._on_watch_profile_selected)
+        self.btn_save_watch_profile = QPushButton("💾 Save Profile")
+        self.btn_save_watch_profile.clicked.connect(self._save_watch_profile_dialog)
+        self.btn_del_watch_profile = QPushButton("🗑️ Delete")
+        self.btn_del_watch_profile.clicked.connect(self._delete_watch_profile)
+        prof_row.addWidget(lbl_prof)
+        prof_row.addWidget(self.combo_watch_profiles, 1)
+        prof_row.addWidget(self.btn_save_watch_profile)
+        prof_row.addWidget(self.btn_del_watch_profile)
+        self.card_source.add_layout(prof_row)
 
         # Folder Row
         folder_row = QHBoxLayout()
@@ -515,10 +536,82 @@ class MP4AutoWorkspace(QWidget):
             if wi:
                 self.spin_watch_interval_sec.setValue(max(1, min(300, int(wi))))
             self.chk_auto_watch.setChecked(self.db.get_setting("mp4auto_watch_enabled", "0") == "1")
+            self._watch_profiles = load_watch_profiles(self.db)
+            self._refresh_watch_profiles_combo()
         except Exception:
             pass
         finally:
             self._loading_settings = False
+
+    def _refresh_watch_profiles_combo(self) -> None:
+        if not hasattr(self, "combo_watch_profiles"):
+            return
+        self.combo_watch_profiles.blockSignals(True)
+        self.combo_watch_profiles.clear()
+        self.combo_watch_profiles.addItem("-- Saved Watch Profiles --", -1)
+        for idx, p in enumerate(self._watch_profiles):
+            label = f"{p.get('name', 'Profile')} [{p.get('prefix', 'SSH')}]"
+            self.combo_watch_profiles.addItem(label, idx)
+        self.combo_watch_profiles.blockSignals(False)
+
+    def _on_watch_profile_selected(self, combo_idx: int) -> None:
+        pidx = self.combo_watch_profiles.itemData(combo_idx)
+        if pidx is None or int(pidx) < 0 or int(pidx) >= len(self._watch_profiles):
+            return
+        self.apply_watch_profile(self._watch_profiles[int(pidx)])
+
+    def apply_watch_profile(self, prof: Dict[str, Any]) -> None:
+        """Apply a saved MP4Auto Watch Profile cleanly."""
+        if "folder" in prof:
+            self.folder_edit.setText(str(prof["folder"]))
+        if "prefix" in prof:
+            self.prefix_edit.setText(str(prof["prefix"]))
+        if "target" in prof:
+            self.target_edit.setText(str(prof["target"]))
+        if "cycles" in prof:
+            self.spin_cycles.setValue(int(prof["cycles"]))
+        if "audio_boost" in prof:
+            self.spin_audio_boost.setValue(float(prof["audio_boost"]))
+        if "max_keep_enabled" in prof:
+            self.chk_max_keep.setChecked(bool(prof["max_keep_enabled"]))
+        if "max_keep" in prof:
+            self.spin_max_keep.setValue(int(prof["max_keep"]))
+        if "watch_interval" in prof:
+            self.spin_watch_interval_sec.setValue(max(1, min(300, int(prof["watch_interval"]))))
+        self._watch_watcher.reset()
+        self._save_settings()
+
+    def save_current_watch_profile(self, name: str) -> Dict[str, Any]:
+        """Save or overwrite a named MP4Auto Watch Profile and persist it."""
+        clean = (name or "").strip() or "Watch Profile"
+        prof = {
+            "name": clean,
+            "folder": self.folder_edit.text().strip(),
+            "prefix": self.prefix_edit.text().strip(),
+            "target": self.target_edit.text().strip(),
+            "cycles": int(self.spin_cycles.value()),
+            "audio_boost": float(self.spin_audio_boost.value()),
+            "max_keep_enabled": bool(self.chk_max_keep.isChecked()),
+            "max_keep": int(self.spin_max_keep.value()),
+            "watch_interval": int(self.spin_watch_interval_sec.value()),
+        }
+        self._watch_profiles = [p for p in self._watch_profiles if p.get("name") != clean] + [prof]
+        save_watch_profiles(self.db, self._watch_profiles)
+        self._refresh_watch_profiles_combo()
+        return prof
+
+    def _save_watch_profile_dialog(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save Watch Profile", "Profile name:")
+        if not ok or not name.strip():
+            return
+        self.save_current_watch_profile(name.strip())
+
+    def _delete_watch_profile(self) -> None:
+        pidx = self.combo_watch_profiles.currentData()
+        if pidx is not None and 0 <= int(pidx) < len(self._watch_profiles):
+            self._watch_profiles.pop(int(pidx))
+            save_watch_profiles(self.db, self._watch_profiles)
+            self._refresh_watch_profiles_combo()
 
     def reload_from_db(self) -> None:
         self._load_saved_settings()
