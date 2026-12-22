@@ -5,6 +5,7 @@ Completely silent execution with zero command prompt window flickers.
 """
 
 from __future__ import annotations
+import math
 import os
 import sys
 import json
@@ -1146,6 +1147,61 @@ class HardwareManager:
             hdd_temp_c=hdd_temp_c,
             gpu_devices=gpu_metrics,
         )
+
+    @staticmethod
+    def _valid_temp(raw: Any) -> Optional[float]:
+        """Return temperature in °C when finite numeric and >= 5.0°C, else None."""
+        if raw is None:
+            return None
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(val):
+            return None
+        return val if val >= 5.0 else None
+
+    @staticmethod
+    def evaluate_thermal_guard(
+        telem: Optional[HardwareTelemetry],
+        threshold_c: float = 85.0,
+        hysteresis_c: float = 5.0,
+        currently_paused: bool = False,
+    ) -> Tuple[bool, str]:
+        """Evaluate CPU/GPU temperature guard with hysteresis; returns ``(should_pause, reason)``."""
+        if telem is None:
+            return False, ""
+
+        temps: List[Tuple[str, float]] = []
+        cpu_val = HardwareManager._valid_temp(getattr(telem, "cpu_temp_c", None))
+        if cpu_val is not None:
+            temps.append(("CPU", cpu_val))
+
+        for idx, gpu in enumerate(getattr(telem, "gpu_devices", None) or ()):
+            if not isinstance(gpu, dict):
+                continue
+            gpu_val = HardwareManager._valid_temp(gpu.get("temp_c"))
+            if gpu_val is not None:
+                label = str(gpu.get("device_name") or f"GPU {gpu.get('device_id', idx)}").strip() or f"GPU {idx}"
+                temps.append((label, gpu_val))
+
+        if not temps:
+            if currently_paused:
+                return False, "No active thermal sensors (> 0°C); resuming"
+            return False, ""
+
+        hottest_src, max_temp = max(temps, key=lambda item: item[1])
+        limit = float(threshold_c)
+        resume_limit = limit - max(0.0, float(hysteresis_c))
+
+        if not currently_paused:
+            if max_temp >= limit:
+                return True, f"{hottest_src} temperature {max_temp:.1f}°C >= {limit:.0f}°C limit"
+            return False, ""
+
+        if max_temp > resume_limit:
+            return True, f"{hottest_src} cooling ({max_temp:.1f}°C > {resume_limit:.0f}°C resume)"
+        return False, f"{hottest_src} cooled to {max_temp:.1f}°C (<= {resume_limit:.0f}°C)"
 
     def select_best_device(self, preferred_device: str = "Auto") -> GPUDevice:
         """Select best compute device based on multi-GPU scheduling policy."""

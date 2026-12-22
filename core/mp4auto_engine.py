@@ -115,6 +115,104 @@ class MP4CycleResult:
     speed_multiplier: float
 
 
+@dataclass
+class WatchPollResult:
+    stable_paths: List[Path]
+    skipped_unstable: List[str]
+    should_trigger: bool
+    signature: Tuple[Tuple[str, int, int], ...]
+
+
+class MP4FolderWatcher:
+    """Non-blocking cross-tick file-stability watcher for MP4Auto Auto-Pilot."""
+
+    def __init__(self) -> None:
+        self._snapshots: Dict[str, Tuple[int, int]] = {}
+        self._last_triggered_items: Dict[str, Tuple[int, int]] = {}
+        self._last_triggered_signature: Tuple[Tuple[str, int, int], ...] = ()
+
+    def reset(self) -> None:
+        self._snapshots.clear()
+        self._last_triggered_items.clear()
+        self._last_triggered_signature = ()
+
+    def poll(
+        self,
+        folder: str | Path,
+        prefix: str,
+        ignore_names: Optional[set[str]] = None,
+    ) -> WatchPollResult:
+        """Scan folder once without sleeping; only files unchanged across ticks are stable."""
+        try:
+            candidates = match_mp4_files(folder, prefix)
+        except (ValueError, FileNotFoundError, OSError):
+            return WatchPollResult([], [], False, ())
+
+        ignored = {n.lower() for n in (ignore_names or set())}
+        seen_names: set[str] = set()
+        stable_items: List[Tuple[Path, Tuple[int, int]]] = []
+        skipped_unstable: List[str] = []
+
+        for p in candidates:
+            seen_names.add(p.name)
+            try:
+                st = p.stat()
+            except OSError:
+                self._snapshots.pop(p.name, None)
+                skipped_unstable.append(p.name)
+                continue
+
+            snap = (int(st.st_size), int(st.st_mtime_ns))
+            if st.st_size <= 0:
+                self._snapshots[p.name] = snap
+                skipped_unstable.append(p.name)
+                continue
+
+            # Guard against locked / actively held file handles
+            try:
+                with open(p, "rb") as fh:
+                    fh.read(1)
+            except OSError:
+                self._snapshots.pop(p.name, None)
+                skipped_unstable.append(p.name)
+                continue
+
+            prev = self._snapshots.get(p.name)
+            if prev is None or prev != snap:
+                self._snapshots[p.name] = snap
+                skipped_unstable.append(p.name)
+                continue
+
+            stable_items.append((p, snap))
+
+        # Prune deleted filenames from snapshot cache
+        for stale in [name for name in self._snapshots if name not in seen_names]:
+            self._snapshots.pop(stale, None)
+
+        all_stable = [p for p, _ in stable_items]
+        external_items = [(p, snap) for p, snap in stable_items if p.name.lower() not in ignored]
+        sig = tuple(sorted((p.name, snap[0], snap[1]) for p, snap in external_items))
+        has_new_external = any(
+            self._last_triggered_items.get(p.name) != snap
+            for p, snap in external_items
+        )
+        should_trigger = bool(
+            has_new_external
+            and len(all_stable) >= 2
+            and sig != self._last_triggered_signature
+        )
+        if should_trigger:
+            self._last_triggered_signature = sig
+            self._last_triggered_items = {p.name: snap for p, snap in external_items}
+
+        return WatchPollResult(
+            stable_paths=all_stable,
+            skipped_unstable=skipped_unstable,
+            should_trigger=should_trigger,
+            signature=sig,
+        )
+
+
 class MP4AutoEngine:
     """Cumulative MP4 merging and target-duration processor."""
 
@@ -259,6 +357,7 @@ class MP4AutoEngine:
         on_log: Optional[Callable[[str], None]] = None,
         archive_dir: Optional[str | Path] = None,
         check_stable_seconds: float = 0.0,
+        ignore_names: Optional[set[str]] = None,
     ) -> List[str]:
         """
         Keep only the latest `max_keep` .mp4 files in `folder` (ordered by modification time,
@@ -267,7 +366,7 @@ class MP4AutoEngine:
         are skipped to guard against pruning active downloads/renders.
         Returns list of pruned filenames.
         """
-        plan = MP4AutoEngine.plan_retention_prune(folder, max_keep)
+        plan = MP4AutoEngine.plan_retention_prune(folder, max_keep, ignore_names=ignore_names)
         to_prune = plan["prune"]
         if not to_prune:
             return []
@@ -475,6 +574,7 @@ class MP4AutoEngine:
         on_cycle_done: Optional[Callable[[MP4CycleResult], None]] = None,
         cancel_event: Optional[threading.Event] = None,
         process_holder: Optional[List[Optional[FFmpegProcessController]]] = None,
+        exclude_names: Optional[set[str]] = None,
     ) -> List[MP4CycleResult]:
         """Execute cumulative multi-cycle MP4 merging with real-time telemetry and cancellation."""
         results: List[MP4CycleResult] = []
@@ -507,6 +607,7 @@ class MP4AutoEngine:
                 on_log=log,
                 archive_dir=arch_dir,
                 check_stable_seconds=0.35,
+                ignore_names=exclude_names,
             )
             if deleted:
                 action_word = "archived" if archive_pruned else "deleted"
@@ -516,8 +617,12 @@ class MP4AutoEngine:
                 )
 
         candidates = match_mp4_files(folder_path, prefix)
+        excluded = {n.lower() for n in (exclude_names or set())}
         inputs: List[Path] = []
         for p in candidates:
+            if p.name.lower() in excluded:
+                log(f"Skipping incomplete/unstable file: {p.name}")
+                continue
             if cancel_event and cancel_event.is_set():
                 raise RuntimeError("Processing cancelled by user.")
             info = self.probe_media(p)
@@ -643,6 +748,7 @@ class MP4AutoEngine:
                     on_log=log,
                     archive_dir=arch_dir,
                     check_stable_seconds=0.35,
+                    ignore_names=exclude_names,
                 )
                 if deleted_after:
                     deleted_set = set(deleted_after)

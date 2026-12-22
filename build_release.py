@@ -1,4 +1,4 @@
-"""One-Click Release Automation Script for Hyper Set Tools v4.0.6 Aurora Studio (Windows x64 & ARM64).
+"""One-Click Release Automation Script for Hyper Set Tools v5.0.0 Aurora Studio (Windows x64 & ARM64).
 
 Builds:
   1. Multi-resolution icon (resources/icon.ico, resources/icon.png)
@@ -22,8 +22,8 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = "4.0.6"
-VERSION_TUPLE = (4, 0, 6, 0)
+VERSION = "5.0.0"
+VERSION_TUPLE = (5, 0, 0, 0)
 
 
 def resolve_target_arch(arch_arg: str = "") -> str:
@@ -124,6 +124,11 @@ def _build_payload_archive(dist_app_dir: str, uninstall_exe: str, out_zip: str) 
 
         add_file(os.path.join(ROOT, "resources", "icon.ico"), "resources/icon.ico")
         add_file(os.path.join(ROOT, "resources", "icon.png"), "resources/icon.png")
+        app_icons_dir = os.path.join(ROOT, "resources", "app_icons")
+        if os.path.isdir(app_icons_dir):
+            for fn in sorted(os.listdir(app_icons_dir)):
+                if fn.lower().endswith(".ico"):
+                    add_file(os.path.join(app_icons_dir, fn), f"resources/app_icons/{fn}")
         add_file(os.path.join(ROOT, "docs", "USER_GUIDE.html"), "docs/USER_GUIDE.html")
         add_file(os.path.join(ROOT, "setup_environment.bat"), "setup_environment.bat")
 

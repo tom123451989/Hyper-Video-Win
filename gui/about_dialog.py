@@ -3,76 +3,38 @@ Shared cleanly across Welcome Screen, HyperVideo Win, and MP4Auto Processor.
 """
 
 from __future__ import annotations
-import json
 import os
-import re
 import sys
-import threading
-import urllib.request
-from typing import Any, Dict, Optional, Tuple
+import tempfile
+from typing import Any, Dict, Optional
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QFrame, QTabWidget, QWidget, QTextBrowser, QMessageBox
+    QFrame, QTabWidget, QWidget, QTextBrowser, QMessageBox, QProgressDialog
 )
 from PySide6.QtCore import Qt, Signal, QUrl
 from PySide6.QtGui import QPixmap, QDesktopServices
 
+from core.app_updater import (
+    APP_VERSION,
+    DOCS_URL,
+    RELEASES_URL,
+    compare_release_versions,
+    download_verified_asset,
+    fetch_latest_release,
+    launch_downloaded_installer,
+    parse_semver,
+)
 from core.hardware import HardwareManager
 from core.process_utils import find_ffmpeg_binary
-
-APP_VERSION = "4.0.6"
-DOCS_URL = "https://github.com/tom123451989/Hyper-Video-Win#readme"
-RELEASES_URL = "https://github.com/tom123451989/Hyper-Video-Win/releases"
-
-
-def parse_semver(ver: str) -> Tuple[int, ...]:
-    """Extract numeric version tuple (e.g. 'v2.4.0' -> (2, 4, 0))."""
-    nums = [int(p) for p in re.findall(r"\d+", str(ver or ""))]
-    return tuple(nums) if nums else (0,)
-
-
-def compare_release_versions(current_ver: str, latest_tag: str) -> bool:
-    """Return True if latest_tag represents a strictly newer version than current_ver."""
-    c = list(parse_semver(current_ver))
-    l = list(parse_semver(latest_tag))
-    width = max(len(c), len(l))
-    c.extend([0] * (width - len(c)))
-    l.extend([0] * (width - len(l)))
-    return tuple(l) > tuple(c)
+from gui.components import WorkerTaskRunner
 
 
 def check_latest_github_release(
     repo: str = "tom123451989/Hyper-Video-Win",
     timeout: float = 5.0,
 ) -> Dict[str, Any]:
-    """Query GitHub Releases API for latest version on explicit user check."""
-    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
-    req = urllib.request.Request(
-        api_url,
-        headers={"User-Agent": f"HyperSetTools/{APP_VERSION}", "Accept": "application/vnd.github+json"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        latest_tag = str(data.get("tag_name") or "").strip()
-        html_url = str(data.get("html_url") or RELEASES_URL).strip()
-        return {
-            "ok": True,
-            "current": APP_VERSION,
-            "latest": latest_tag,
-            "has_update": compare_release_versions(APP_VERSION, latest_tag),
-            "url": html_url,
-            "error": "",
-        }
-    except Exception as exc:
-        return {
-            "ok": False,
-            "current": APP_VERSION,
-            "latest": "",
-            "has_update": False,
-            "url": RELEASES_URL,
-            "error": str(exc),
-        }
+    """Query GitHub Releases API for latest version + platform installer asset on explicit user check."""
+    return fetch_latest_release(repo=repo, timeout=timeout)
 
 
 def get_resource_file(rel_path: str) -> str:
@@ -93,11 +55,17 @@ class AboutDialog(QDialog):
         super().__init__(parent)
         self.hardware_mgr = hardware_mgr
         self.active_app = active_app
+        self._runner = WorkerTaskRunner(self)
+        self._closed = False
         self.setWindowTitle("About Hyper Set Tools — Documentation & Guide")
         self.resize(740, 580)
         self.setMinimumSize(640, 480)
         self._update_checked.connect(self._show_update_result)
         self._build_ui()
+
+    def closeEvent(self, event) -> None:
+        self._closed = True
+        super().closeEvent(event)
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -120,7 +88,7 @@ class AboutDialog(QDialog):
         info_col = QVBoxLayout()
         info_col.setSpacing(3)
 
-        lbl_title = QLabel("Hyper Set Tools — Aurora Studio (v4.0.6)")
+        lbl_title = QLabel(f"Hyper Set Tools — Aurora Studio (v{APP_VERSION})")
         lbl_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         info_col.addWidget(lbl_title)
 
@@ -202,14 +170,17 @@ class AboutDialog(QDialog):
     def _on_check_updates_clicked(self) -> None:
         self.btn_check_updates.setEnabled(False)
         self.btn_check_updates.setText("Checking...")
-
-        def _worker():
-            res = check_latest_github_release()
-            self._update_checked.emit(res)
-
-        threading.Thread(target=_worker, daemon=True).start()
+        self._runner.submit(
+            check_latest_github_release,
+            on_result=self._update_checked.emit,
+            on_error=lambda msg: self._update_checked.emit(
+                {"ok": False, "current": APP_VERSION, "latest": "", "has_update": False, "url": RELEASES_URL, "error": msg}
+            ),
+        )
 
     def _show_update_result(self, res: Dict[str, Any]) -> None:
+        if self._closed:
+            return
         self.btn_check_updates.setEnabled(True)
         self.btn_check_updates.setText("🔄 Check Updates")
         if not res.get("ok"):
@@ -220,14 +191,30 @@ class AboutDialog(QDialog):
             )
             return
         if res.get("has_update"):
-            ans = QMessageBox.question(
-                self,
-                "Update Available",
-                f"A new version ({res['latest']}) is available (current: v{res['current']}).\nOpen the release download page?",
-                QMessageBox.Yes | QMessageBox.No,
-            )
-            if ans == QMessageBox.Yes:
-                QDesktopServices.openUrl(QUrl(res["url"]))
+            asset = res.get("asset") if isinstance(res.get("asset"), dict) else None
+            if asset and asset.get("browser_download_url"):
+                name = str(asset.get("name") or "installer")
+                ans = QMessageBox.question(
+                    self,
+                    "Update Available",
+                    f"Version {res['latest']} is available (current: v{res['current']}).\n"
+                    f"Installer: {name}\n\n"
+                    "Download & verify SHA-256 installer now? (Click No to open releases page instead.)",
+                    QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                )
+                if ans == QMessageBox.Yes:
+                    self._download_and_launch_update(asset, str(res.get("sha256") or ""))
+                elif ans == QMessageBox.No:
+                    QDesktopServices.openUrl(QUrl(res["url"]))
+            else:
+                ans = QMessageBox.question(
+                    self,
+                    "Update Available",
+                    f"A new version ({res['latest']}) is available (current: v{res['current']}).\nOpen the release download page?",
+                    QMessageBox.Yes | QMessageBox.No,
+                )
+                if ans == QMessageBox.Yes:
+                    QDesktopServices.openUrl(QUrl(res["url"]))
         else:
             QMessageBox.information(
                 self,
@@ -235,16 +222,57 @@ class AboutDialog(QDialog):
                 f"You are running the latest version (v{res['current']}).",
             )
 
+    def _download_and_launch_update(self, asset: Dict[str, Any], sha256_hex: str) -> None:
+        name = os.path.basename(str(asset.get("name") or "HyperSetTools_Update.exe"))
+        url = str(asset.get("browser_download_url") or "")
+        expected_size = int(asset.get("size") or 0)
+        dl_dir = os.path.join(tempfile.gettempdir(), "HyperSetTools_Updates")
+        dest_path = os.path.join(dl_dir, name)
+
+        prog = QProgressDialog(f"Downloading & verifying {name}...", "Hide", 0, 0, self)
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setAutoClose(True)
+        prog.show()
+
+        def _do_download() -> Dict[str, Any]:
+            return download_verified_asset(
+                url=url,
+                dest_path=dest_path,
+                expected_sha256=sha256_hex,
+                expected_size=expected_size,
+            )
+
+        def _on_dl_ok(info: Dict[str, Any]) -> None:
+            prog.close()
+            if self._closed:
+                return
+            verified_lbl = "SHA-256 verified" if info.get("sha256_verified") else "downloaded & size checked"
+            ans = QMessageBox.question(
+                self,
+                "Installer Ready",
+                f"Successfully {verified_lbl}:\n{info['path']}\n\nLaunch installer now?",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if ans == QMessageBox.Yes:
+                launch_downloaded_installer(str(info["path"]))
+
+        def _on_dl_err(msg: str) -> None:
+            prog.close()
+            if self._closed:
+                return
+            QMessageBox.warning(self, "Update Download Failed", f"Could not verify or download installer:\n{msg}")
+
+        self._runner.submit(_do_download, on_result=_on_dl_ok, on_error=_on_dl_err)
+
     def _build_brief_guide_html(self) -> str:
         return """
         <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; padding: 6px;">
-          <h3 style="color: #38bdf8; margin-top: 4px;">✨ Aurora Studio v4.0.6 Shell &amp; Architecture</h3>
+          <h3 style="color: #38bdf8; margin-top: 4px;">✨ Aurora Studio v5.0.0 Flagship Architecture &amp; Automations</h3>
           <ul>
-            <li><b>Lazy Workspace Factory:</b> Boots straight into the lightweight studio shell and loads each of the 11 workspaces on demand, unmounting closed tabs cleanly with full SQLite flush.</li>
-            <li><b>44px StudioTopBar &amp; 52px SVG StudioAppDock:</b> Open multiple closable workspace tabs across the top bar, pin favorite apps on the animated 52px&harr;220px left SVG dock (<code>Ctrl+B</code>), and jump anywhere with <code>Ctrl+K</code> Command Palette.</li>
-            <li><b>Split View &amp; Focus Mode (F11):</b> Click <b>Split</b> to compare or operate any two workspaces side-by-side in a synchronized splitter, or press <code>F11</code> for distraction-free Focus Mode.</li>
-            <li><b>Universal Drop Hub:</b> Drag any video, audio, PDF, image, Markdown, or spreadsheet onto the Hub to route directly into its matching workspace.</li>
-            <li><b>Cached Async Engine &amp; Debounced SQLite:</b> Hardware GPU/encoder discovery and <code>ffprobe</code> media metadata are cached in SQLite with mtime/size invalidation alongside a debounced settings writer.</li>
+            <li><b>Aurora Prism Iconography &amp; Direct App Shortcuts:</b> Custom Aurora Prism v5.0 emblem and per-app SVG/ICO badges across all 11 workspaces with <code>--app &lt;key&gt;</code> Desktop &amp; Start Menu launchers.</li>
+            <li><b>System Tray, Floating HUD &amp; Thermal Guard:</b> Optional minimize-to-tray background runner, compact always-on-top CPU/RAM/GPU/HDD + Quick Jaap HUD, 5-minute `TabHardware` sparklines, and automatic hysteresis Thermal Guard queue throttling.</li>
+            <li><b>Native ARM64 Multimedia &amp; Visual Workflows:</b> Hardware-accelerated <code>QtMultimedia</code> grids for VL1/Loop100, cross-app SQLite Visual Workflow Pipelines, Scheduled Auto Cloud Backup with retention pruning, and SHA-256 Verified In-App Updater.</li>
+            <li><b>Studio Tool Upgrades:</b> HyperVideo Win pre-queue Trim/Crop/Target-MB bitrate calculator, MP4Auto Watch Auto-Pilot, Mantra Read View line-tracker + ambient tanpura/bowl synth + 365-day heatmap, Text Writer PBKDF2 Encrypted Vault &amp; Sync Scroll, HyperSheets <code>=SPARKLINE</code> / Named Ranges / Pivot Summary / Table Import, and PDFViewer4 full-text search / SQLite bookmarks / extract &amp; merge pages.</li>
           </ul>
 
           <h3 style="color: #3aa0ff;">⚡ 1. HyperVideo Win (Multi-Round Speed &amp; Concat + Auto-Chain)</h3>
@@ -344,7 +372,7 @@ class AboutDialog(QDialog):
           <h3 style="color: #3aa0ff; margin-top: 4px;">📦 Application Details</h3>
           <ul>
             <li><b>Suite Name:</b> Hyper Set Tools — Aurora Studio</li>
-            <li><b>Version:</b> 4.0.6 Aurora Studio Edition</li>
+            <li><b>Version:</b> 5.0.0 Aurora Studio Edition</li>
             <li><b>Developer:</b> Chotu TPP</li>
             <li><b>Included Modules (11 Apps):</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap, HyperSheets Grid, Hyper Mantra Counter (MC6), MP4 Grid Player (VL1), PDF Thumbnail Viewer, 500x Image Grid &amp; 100x Audio Looper</li>
             <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Aurora Studio UI)</li>

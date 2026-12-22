@@ -3,6 +3,7 @@
 from __future__ import annotations
 import os
 import math
+import tempfile
 from typing import Optional, List, Dict, Any, Tuple
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -11,14 +12,28 @@ from PySide6.QtWidgets import (
     QScrollArea, QFrame, QMessageBox, QInputDialog
 )
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
 
 from core.database import JobDatabase
 from core.hardware import HardwareManager
 from core.forecaster import DiskForecaster
-from core.process_utils import open_path
+from core.ffmpeg_engine import (
+    VideoEngine,
+    compute_target_video_bitrate_kbps,
+    extract_preview_thumbnail,
+    normalize_crop_preset,
+)
+from core.process_utils import open_path, find_ffmpeg_binary
 from core.renamer_engine import RenamerEngine
-from gui.components import FluentCard, StatusBadge, format_number_human, get_current_theme
+from gui.components import FluentCard, StatusBadge, WorkerTaskRunner, format_number_human, get_current_theme
+
+CROP_PRESET_ITEMS = [
+    ("None", "none"),
+    ("16:9 Landscape", "16:9"),
+    ("9:16 Vertical", "9:16"),
+    ("1:1 Square", "1:1"),
+    ("4:3 Classic", "4:3"),
+]
 
 POST_QUEUE_ACTIONS = [
     ("Do Nothing", "none"),
@@ -82,6 +97,10 @@ class TabQueue(QWidget):
         self._active_chain_action: str = "none"
         self._chain_renamer_template: str = ""
         self._chain_mp4auto_folder: str = ""
+        self._probed_input_duration: float = 0.0
+        self._probed_input_path: str = ""
+        self._disposed: bool = False
+        self._preview_runner = WorkerTaskRunner(self)
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(20, 20, 20, 20)
@@ -229,6 +248,7 @@ class TabQueue(QWidget):
 
         self.chk_audio = QCheckBox("Include Audio Track")
         self.chk_audio.setChecked(True)
+        self.chk_audio.toggled.connect(self._update_target_bitrate_hint)
         audio_vbox.addWidget(self.chk_audio)
 
         boost_hbox = QHBoxLayout()
@@ -300,6 +320,85 @@ class TabQueue(QWidget):
 
         options_row.addWidget(hw_frame, 1)
         card.add_layout(options_row)
+
+        # 3b. Pre-Queue Trim, Crop & Target Size Controls
+        pre_frame = QFrame()
+        pre_frame.setObjectName("NestedOptionsFrame")
+        pre_hbox = QHBoxLayout(pre_frame)
+        pre_hbox.setSpacing(14)
+
+        pre_controls_col = QVBoxLayout()
+        pre_controls_col.setSpacing(8)
+        lbl_pre_hdr = QLabel("✂️ Pre-Queue Trim, Crop & Target Size")
+        lbl_pre_hdr.setStyleSheet("font-weight: 700; color: #0078D4;")
+        pre_controls_col.addWidget(lbl_pre_hdr)
+
+        trim_crop_row = QHBoxLayout()
+        trim_crop_row.setSpacing(10)
+
+        trim_crop_row.addWidget(QLabel("Trim In:"))
+        self.spin_trim_start = QDoubleSpinBox()
+        self.spin_trim_start.setRange(0.0, 86400.0)
+        self.spin_trim_start.setDecimals(2)
+        self.spin_trim_start.setSingleStep(0.5)
+        self.spin_trim_start.setSuffix(" s")
+        self.spin_trim_start.setToolTip("Start timestamp in seconds (0 = from beginning)")
+        self.spin_trim_start.valueChanged.connect(self._update_target_bitrate_hint)
+        trim_crop_row.addWidget(self.spin_trim_start)
+
+        trim_crop_row.addWidget(QLabel("Trim Out:"))
+        self.spin_trim_end = QDoubleSpinBox()
+        self.spin_trim_end.setRange(0.0, 86400.0)
+        self.spin_trim_end.setDecimals(2)
+        self.spin_trim_end.setSingleStep(0.5)
+        self.spin_trim_end.setSuffix(" s")
+        self.spin_trim_end.setSpecialValueText("End")
+        self.spin_trim_end.setToolTip("End timestamp in seconds (0 / End = full video)")
+        self.spin_trim_end.valueChanged.connect(self._update_target_bitrate_hint)
+        trim_crop_row.addWidget(self.spin_trim_end)
+
+        trim_crop_row.addWidget(QLabel("Crop:"))
+        self.combo_crop_preset = QComboBox()
+        for label, key in CROP_PRESET_ITEMS:
+            self.combo_crop_preset.addItem(label, key)
+        trim_crop_row.addWidget(self.combo_crop_preset)
+
+        self.btn_preview_frame = QPushButton("🎞️ Preview Frame")
+        self.btn_preview_frame.setToolTip("Extract a thumbnail preview frame at the Trim In timestamp")
+        self.btn_preview_frame.clicked.connect(self._preview_frame_clicked)
+        trim_crop_row.addWidget(self.btn_preview_frame)
+
+        pre_controls_col.addLayout(trim_crop_row)
+
+        target_row = QHBoxLayout()
+        target_row.setSpacing(10)
+        target_row.addWidget(QLabel("Target Size MB:"))
+        self.spin_target_mb = QDoubleSpinBox()
+        self.spin_target_mb.setRange(0.0, 1000000.0)
+        self.spin_target_mb.setDecimals(1)
+        self.spin_target_mb.setSingleStep(5.0)
+        self.spin_target_mb.setSuffix(" MB")
+        self.spin_target_mb.setSpecialValueText("0 MB (CRF/CQ)")
+        self.spin_target_mb.setToolTip("0 = Use CRF/CQ quality; > 0 = compute target video bitrate")
+        self.spin_target_mb.valueChanged.connect(self._update_target_bitrate_hint)
+        target_row.addWidget(self.spin_target_mb)
+
+        self.lbl_target_bitrate_hint = QLabel("Rate Control: CRF/CQ quality mode (Target MB = 0)")
+        self.lbl_target_bitrate_hint.setObjectName("CardSub")
+        target_row.addWidget(self.lbl_target_bitrate_hint, 1)
+        pre_controls_col.addLayout(target_row)
+
+        pre_hbox.addLayout(pre_controls_col, 1)
+
+        self.lbl_preview_thumb = QLabel("No preview")
+        self.lbl_preview_thumb.setFixedSize(160, 90)
+        self.lbl_preview_thumb.setAlignment(Qt.AlignCenter)
+        self.lbl_preview_thumb.setStyleSheet(
+            "border: 1px solid #3c3c3c; border-radius: 6px; font-size: 11px; color: #888888;"
+        )
+        pre_hbox.addWidget(self.lbl_preview_thumb)
+
+        card.add_widget(pre_frame)
 
         # 4. Disk Space Forecasting Box
         self.lbl_forecast = QLabel("💾 Disk Space Forecast: Select an input file to preview required storage.")
@@ -577,6 +676,10 @@ class TabQueue(QWidget):
             "codec": self.combo_codec.currentText(),
             "preset": self.combo_preset.currentText(),
             "crf": int(self.spin_crf.value()),
+            "trim_start_sec": float(self.spin_trim_start.value()),
+            "trim_end_sec": float(self.spin_trim_end.value()),
+            "crop_preset": str(self.combo_crop_preset.currentData() or "none"),
+            "target_size_mb": float(self.spin_target_mb.value()),
         }
         pid = self.db.save_video_preset(preset_id, name, cfg)
         self.reload_presets()
@@ -587,14 +690,8 @@ class TabQueue(QWidget):
             self.combo_presets.blockSignals(False)
         return pid
 
-    def apply_preset_by_id(self, preset_id: str) -> bool:
-        match = next((p for p in self._presets_cache if p["id"] == preset_id), None)
-        if not match:
-            self._presets_cache = self.db.list_video_presets()
-            match = next((p for p in self._presets_cache if p["id"] == preset_id), None)
-        if not match:
-            return False
-        cfg = match.get("config", {})
+    def apply_preset(self, cfg: Dict[str, Any]) -> None:
+        """Apply a preset config dictionary to Queue controls."""
         if "speed_factor" in cfg:
             self.spin_speed.setValue(float(cfg["speed_factor"]))
         if "join_times" in cfg:
@@ -619,6 +716,27 @@ class TabQueue(QWidget):
             self.combo_preset.setCurrentText(str(cfg["preset"]))
         if "crf" in cfg:
             self.spin_crf.setValue(int(cfg["crf"]))
+        if "trim_start_sec" in cfg:
+            self.spin_trim_start.setValue(max(0.0, float(cfg["trim_start_sec"] or 0.0)))
+        if "trim_end_sec" in cfg:
+            self.spin_trim_end.setValue(max(0.0, float(cfg["trim_end_sec"] or 0.0)))
+        if "crop_preset" in cfg:
+            crop_key = normalize_crop_preset(cfg.get("crop_preset"))
+            cidx = self.combo_crop_preset.findData(crop_key)
+            if cidx >= 0:
+                self.combo_crop_preset.setCurrentIndex(cidx)
+        if "target_size_mb" in cfg:
+            self.spin_target_mb.setValue(max(0.0, float(cfg["target_size_mb"] or 0.0)))
+        self._update_target_bitrate_hint()
+
+    def apply_preset_by_id(self, preset_id: str) -> bool:
+        match = next((p for p in self._presets_cache if p["id"] == preset_id), None)
+        if not match:
+            self._presets_cache = self.db.list_video_presets()
+            match = next((p for p in self._presets_cache if p["id"] == preset_id), None)
+        if not match:
+            return False
+        self.apply_preset(match.get("config", {}))
         return True
 
     def _on_preset_combo_changed(self, index: int) -> None:
@@ -666,6 +784,7 @@ class TabQueue(QWidget):
     def _on_file_selected(self, path: str) -> None:
         if not self.output_edit.text().strip():
             self.output_edit.setText(os.path.dirname(path))
+        self._probe_duration_async(path)
         self._update_forecast()
 
     def _on_input_text_changed(self, text: str) -> None:
@@ -673,9 +792,110 @@ class TabQueue(QWidget):
             self._selected_files = [text]
             if not self.output_edit.text().strip():
                 self.output_edit.setText(os.path.dirname(text))
+            self._probe_duration_async(text)
             self._update_forecast()
         elif not text.startswith("["):
             self._selected_files = []
+            self._probed_input_duration = 0.0
+            self._probed_input_path = ""
+            self._update_target_bitrate_hint()
+
+    def _probe_duration_async(self, path: str) -> None:
+        if not path or not os.path.isfile(path) or path == self._probed_input_path:
+            return
+        self._probed_input_path = path
+
+        def _probe() -> Tuple[str, float]:
+            eng = VideoEngine(db=self.db)
+            return path, eng.probe_video_duration(path, db=self.db)
+
+        def _on_ok(res: Tuple[str, float]) -> None:
+            if getattr(self, "_disposed", False):
+                return
+            p, dur = res
+            if p == self._probed_input_path:
+                self._probed_input_duration = float(dur or 0.0)
+                self._update_target_bitrate_hint()
+
+        self._preview_runner.submit(_probe, on_result=_on_ok, track_activity=False)
+
+    def _estimate_effective_output_duration_sec(self) -> float:
+        trim_in = float(self.spin_trim_start.value()) if hasattr(self, "spin_trim_start") else 0.0
+        trim_out = float(self.spin_trim_end.value()) if hasattr(self, "spin_trim_end") else 0.0
+        if trim_out > trim_in:
+            base_dur = trim_out - trim_in
+        elif self._probed_input_duration > trim_in:
+            base_dur = self._probed_input_duration - trim_in
+        else:
+            base_dur = 60.0
+
+        speed = max(0.001, float(self.spin_speed.value()))
+        join_times = max(1, int(self.spin_join.value()))
+        repeats = max(1, int(self.spin_repeats.value()))
+        try:
+            eff_mult = float(join_times ** repeats) if repeats * math.log10(join_times) < 9 else 1e9
+        except Exception:
+            eff_mult = 1.0
+        return max(0.1, (base_dur / speed) * eff_mult)
+
+    def _update_target_bitrate_hint(self) -> None:
+        if not hasattr(self, "lbl_target_bitrate_hint"):
+            return
+        target_mb = float(self.spin_target_mb.value())
+        if target_mb <= 0.0:
+            self.lbl_target_bitrate_hint.setText("Rate Control: CRF/CQ quality mode (Target MB = 0)")
+            return
+        eff_dur = self._estimate_effective_output_duration_sec()
+        audio_kbps = 192 if self.chk_audio.isChecked() else 0
+        kbps = compute_target_video_bitrate_kbps(target_mb, eff_dur, audio_kbps=audio_kbps)
+        self.lbl_target_bitrate_hint.setText(
+            f"Est. Video Bitrate: ~{kbps:,} kbps (output ~{eff_dur:.1f}s)"
+        )
+
+    def _preview_frame_clicked(self) -> None:
+        files = self.get_selected_input_files()
+        if not files:
+            QMessageBox.information(self, "Preview Frame", "Please select a valid video file first.")
+            return
+        video_path = files[0]
+        timestamp_sec = float(self.spin_trim_start.value())
+        out_img = os.path.join(tempfile.gettempdir(), f"hv_preview_{os.getpid()}.jpg")
+        ffmpeg_bin = find_ffmpeg_binary("ffmpeg")
+
+        self.btn_preview_frame.setEnabled(False)
+        self.lbl_preview_thumb.setPixmap(QPixmap())
+        self.lbl_preview_thumb.setText("Extracting...")
+
+        def _extract() -> str:
+            return extract_preview_thumbnail(ffmpeg_bin, video_path, timestamp_sec, out_img)
+
+        def _on_ok(img_path: str) -> None:
+            if getattr(self, "_disposed", False):
+                return
+            self.btn_preview_frame.setEnabled(True)
+            pm = QPixmap(img_path)
+            if pm.isNull():
+                self.lbl_preview_thumb.setText("Invalid frame")
+                return
+            scaled = pm.scaled(
+                self.lbl_preview_thumb.size(),
+                Qt.KeepAspectRatio,
+                Qt.SmoothTransformation,
+            )
+            self.lbl_preview_thumb.setText("")
+            self.lbl_preview_thumb.setPixmap(scaled)
+
+        def _on_err(_err: str) -> None:
+            if getattr(self, "_disposed", False):
+                return
+            self.btn_preview_frame.setEnabled(True)
+            self.lbl_preview_thumb.setText("Preview failed")
+
+        self._preview_runner.submit(_extract, on_result=_on_ok, on_error=_on_err, track_activity=False)
+
+    def closeEvent(self, event) -> None:
+        self._disposed = True
+        super().closeEvent(event)
 
     def _update_effective_multiplier(self) -> None:
         join_times = self.spin_join.value()
@@ -696,6 +916,7 @@ class TabQueue(QWidget):
             human_str = "∞"
         self.lbl_effective.setText(f"📊 Effective Repetition Multiplier: {human_str} total copies of original")
         self._update_forecast()
+        self._update_target_bitrate_hint()
 
     def _update_forecast(self) -> None:
         files = self.get_selected_input_files()
@@ -745,6 +966,38 @@ class TabQueue(QWidget):
         )
         self.lbl_forecast.setStyleSheet(f"background-color: {bg}; border: 1px solid {border}; color: {color}; border-radius: 6px; padding: 8px 12px;")
 
+    def build_job_payload(self, path: str, out_dir: Optional[str] = None) -> Dict[str, Any]:
+        """Build a complete queue job payload dictionary including pre-queue trim/crop/target-MB fields."""
+        resolved_out = (out_dir or self.output_edit.text().strip() or os.path.dirname(path))
+        repeats = self.spin_repeats.value()
+        base_name = os.path.splitext(os.path.basename(path))[0]
+        final_file = os.path.join(resolved_out, f"{base_name}_final_{repeats}x.mp4")
+        chain_action, chain_cfg = self.get_chain_config()
+        return {
+            "name": base_name,
+            "input_file": path,
+            "output_dir": resolved_out,
+            "final_file": final_file,
+            "speed_factor": self.spin_speed.value(),
+            "join_times": self.spin_join.value(),
+            "full_repeats": repeats,
+            "include_audio": self.chk_audio.isChecked(),
+            "audio_boost_percent": float(self.spin_boost.value()),
+            "audio_limiter": self.chk_limiter.isChecked(),
+            "audio_loudnorm": self.chk_loudnorm.isChecked(),
+            "codec": self.combo_codec.currentText(),
+            "preset": self.combo_preset.currentText(),
+            "crf": self.spin_crf.value(),
+            "assigned_gpu": self.combo_device.currentText(),
+            "chain_action": chain_action,
+            "chain_config_json": chain_cfg,
+            "trim_start_sec": float(self.spin_trim_start.value()),
+            "trim_end_sec": float(self.spin_trim_end.value()),
+            "crop_preset": str(self.combo_crop_preset.currentData() or "none"),
+            "target_size_mb": float(self.spin_target_mb.value()),
+            "status": "queued",
+        }
+
     def _create_job_clicked(self, start_now: bool) -> None:
         files = self.get_selected_input_files()
         if not files:
@@ -752,7 +1005,6 @@ class TabQueue(QWidget):
             return
 
         custom_out = self.output_edit.text().strip()
-        repeats = self.spin_repeats.value()
         created_ids: List[str] = []
 
         for path in files:
@@ -763,30 +1015,7 @@ class TabQueue(QWidget):
                 QMessageBox.critical(self, "Invalid Output Directory", f"Failed to access or create output folder:\n{e}")
                 return
 
-            base_name = os.path.splitext(os.path.basename(path))[0]
-            final_file = os.path.join(out_dir, f"{base_name}_final_{repeats}x.mp4")
-            chain_action, chain_cfg = self.get_chain_config()
-
-            params = {
-                "name": base_name,
-                "input_file": path,
-                "output_dir": out_dir,
-                "final_file": final_file,
-                "speed_factor": self.spin_speed.value(),
-                "join_times": self.spin_join.value(),
-                "full_repeats": repeats,
-                "include_audio": self.chk_audio.isChecked(),
-                "audio_boost_percent": float(self.spin_boost.value()),
-                "audio_limiter": self.chk_limiter.isChecked(),
-                "audio_loudnorm": self.chk_loudnorm.isChecked(),
-                "codec": self.combo_codec.currentText(),
-                "preset": self.combo_preset.currentText(),
-                "crf": self.spin_crf.value(),
-                "assigned_gpu": self.combo_device.currentText(),
-                "chain_action": chain_action,
-                "chain_config_json": chain_cfg,
-                "status": "queued"
-            }
+            params = self.build_job_payload(path, out_dir)
             created_ids.append(self.db.create_job(params))
 
         self.refresh_queue()

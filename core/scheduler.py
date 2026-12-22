@@ -11,7 +11,7 @@ import tempfile
 import time
 import threading
 import queue
-from typing import Dict, Any, Optional, Callable, List
+from typing import Dict, Any, Optional, Callable, List, Set
 from dataclasses import dataclass
 
 from core.database import JobDatabase
@@ -42,6 +42,8 @@ class JobScheduler:
         self.max_concurrent_jobs = max_concurrent_jobs
 
         self._active_jobs: Dict[str, ActiveJobHandle] = {}
+        self._thermal_paused_job_ids: Set[str] = set()
+        self._manual_paused_job_ids: Set[str] = set()
         self._lock = threading.RLock()
         self._queue: queue.Queue[str] = queue.Queue()
         self._workers: List[threading.Thread] = []
@@ -100,11 +102,18 @@ class JobScheduler:
             finally:
                 self._queue.task_done()
 
+    def _enqueue_if_absent(self, job_id: str) -> None:
+        """Enqueue ``job_id`` only if it is not already pending in ``self._queue``."""
+        with self._queue.mutex:
+            already_queued = job_id in self._queue.queue
+        if not already_queued:
+            self._queue.put(job_id)
+
     def queue_job(self, job_id: str) -> None:
         """Queue a job for background execution."""
         with self._lock:
             self.db.update_job(job_id, status="queued")
-            self._queue.put(job_id)
+            self._enqueue_if_absent(job_id)
 
     def pause_job(self, job_id: str) -> bool:
         """Pause job actively in-flight or held in queue."""
@@ -131,6 +140,8 @@ class JobScheduler:
     def resume_job(self, job_id: str) -> bool:
         """Resume a paused job."""
         with self._lock:
+            self._thermal_paused_job_ids.discard(job_id)
+            self._manual_paused_job_ids.discard(job_id)
             handle = self._active_jobs.get(job_id)
             if handle:
                 controller = handle.process_holder[0]
@@ -145,11 +156,69 @@ class JobScheduler:
                 job = self.db.get_job(job_id)
                 if job and job["status"] in ("paused", "failed", "cancelled"):
                     self.db.update_job(job_id, status="queued", error_message=None)
-                    self._queue.put(job_id)
+                    self._enqueue_if_absent(job_id)
                     if self.on_job_resumed:
                         self.on_job_resumed(job_id)
                     return True
         return False
+
+    def _pause_active_into(self, bucket: Set[str]) -> List[str]:
+        """Pause all currently running (non-paused) active jobs and track them in ``bucket``."""
+        paused_ids: List[str] = []
+        with self._lock:
+            for job_id, handle in list(self._active_jobs.items()):
+                if handle.pause_event.is_set() or handle.cancel_event.is_set():
+                    continue
+                job = self.db.get_job(job_id)
+                if job and job.get("status") == "paused":
+                    continue
+                if self.pause_job(job_id):
+                    bucket.add(job_id)
+                    paused_ids.append(job_id)
+        return paused_ids
+
+    def _resume_tracked_from(self, bucket: Set[str]) -> List[str]:
+        """Resume only paused jobs currently recorded in ``bucket``."""
+        resumed_ids: List[str] = []
+        with self._lock:
+            targets = list(bucket)
+            bucket.clear()
+            for job_id in targets:
+                handle = self._active_jobs.get(job_id)
+                if handle is not None:
+                    if not handle.pause_event.is_set() or handle.cancel_event.is_set():
+                        continue
+                else:
+                    job = self.db.get_job(job_id)
+                    if not job or job.get("status") != "paused":
+                        continue
+                if self.resume_job(job_id):
+                    resumed_ids.append(job_id)
+        return resumed_ids
+
+    def pause_all_active(self) -> List[str]:
+        """Pause all active running jobs for Thermal Guard without touching manual pauses."""
+        return self._pause_active_into(self._thermal_paused_job_ids)
+
+    def resume_thermal_paused(self) -> List[str]:
+        """Resume only jobs that were paused by Thermal Guard."""
+        return self._resume_tracked_from(self._thermal_paused_job_ids)
+
+    def pause_queue_manual(self) -> List[str]:
+        """Pause active running and queued jobs via manual tray/queue toggle."""
+        paused = self._pause_active_into(self._manual_paused_job_ids)
+        with self._lock:
+            for job in self.db.get_all_jobs():
+                if job.get("status") == "queued":
+                    jid = job["id"]
+                    if self.pause_job(jid):
+                        self._manual_paused_job_ids.add(jid)
+                        paused.append(jid)
+        return paused
+
+    def resume_queue_manual(self) -> List[str]:
+        """Resume jobs previously paused by ``pause_queue_manual``."""
+        return self._resume_tracked_from(self._manual_paused_job_ids)
 
     def retry_job(self, job_id: str) -> bool:
         """Retry a failed, cancelled, or paused job."""
@@ -158,6 +227,8 @@ class JobScheduler:
     def cancel_job(self, job_id: str) -> None:
         """Cancel and terminate active job."""
         with self._lock:
+            self._thermal_paused_job_ids.discard(job_id)
+            self._manual_paused_job_ids.discard(job_id)
             handle = self._active_jobs.get(job_id)
             if handle:
                 handle.cancel_event.set()
@@ -177,10 +248,6 @@ class JobScheduler:
         return recovered_ids
 
     def _execute_job(self, job_id: str) -> None:
-        job = self.db.get_job(job_id)
-        if not job or job["status"] == "cancelled":
-            return
-
         # Prepare active tracking handle
         cancel_evt = threading.Event()
         pause_evt = threading.Event()
@@ -194,6 +261,11 @@ class JobScheduler:
         )
 
         with self._lock:
+            if job_id in self._active_jobs:
+                return
+            job = self.db.get_job(job_id)
+            if not job or job["status"] in ("cancelled", "paused"):
+                return
             self._active_jobs[job_id] = active_handle
             self.db.update_job(job_id, status="running", started_at=time.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
@@ -331,7 +403,8 @@ class JobScheduler:
                     on_progress=on_sp_progress,
                     on_log=lambda l: self._log(job_id, l),
                     process_holder=proc_holder,
-                    cancel_event=cancel_evt
+                    cancel_event=cancel_evt,
+                    job=job,
                 )
 
                 if not sp_report.is_valid:
@@ -437,6 +510,8 @@ class JobScheduler:
             device.active_jobs = max(0, device.active_jobs - 1)
             with self._lock:
                 self._active_jobs.pop(job_id, None)
+                self._thermal_paused_job_ids.discard(job_id)
+                self._manual_paused_job_ids.discard(job_id)
 
     @staticmethod
     def _parse_chain_config(raw_cfg: Any) -> Dict[str, Any]:

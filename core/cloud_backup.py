@@ -22,6 +22,7 @@ import os
 import secrets
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -63,6 +64,14 @@ class CloudBackupEntry:
 DEFAULT_CLOUD_CONFIG: Dict[str, Any] = {
     "last_provider": "",
     "custom_folder": "",
+    "auto_schedule": {
+        "enabled": False,
+        "interval_minutes": 60,
+        "on_exit": False,
+        "keep_last_n": 10,
+        "format": "db",
+        "last_run_iso": "",
+    },
     "google_drive": {
         "client_id": "",
         "client_secret": "",
@@ -100,11 +109,24 @@ def load_cloud_config(db: Optional[JobDatabase]) -> Dict[str, Any]:
             for k in ("last_provider", "custom_folder"):
                 if k in parsed and isinstance(parsed[k], str):
                     cfg[k] = parsed[k]
-            for sect in ("google_drive", "dropbox", "webdav"):
+            for sect in ("auto_schedule", "google_drive", "dropbox", "webdav"):
                 if isinstance(parsed.get(sect), dict):
                     cfg[sect].update(parsed[sect])
     except Exception:
         pass
+    sched = cfg["auto_schedule"]
+    sched["enabled"] = bool(sched.get("enabled", False))
+    sched["on_exit"] = bool(sched.get("on_exit", False))
+    try:
+        sched["interval_minutes"] = max(5, min(1440, int(sched.get("interval_minutes", 60))))
+    except (TypeError, ValueError):
+        sched["interval_minutes"] = 60
+    try:
+        sched["keep_last_n"] = max(0, min(500, int(sched.get("keep_last_n", 10))))
+    except (TypeError, ValueError):
+        sched["keep_last_n"] = 10
+    sched["format"] = "json" if str(sched.get("format") or "db").lower() == "json" else "db"
+    sched["last_run_iso"] = str(sched.get("last_run_iso") or "")
     return cfg
 
 
@@ -283,7 +305,7 @@ def _http_request(
     timeout: float = 30.0,
 ) -> Tuple[int, bytes, Dict[str, str]]:
     """Execute an HTTP request and raise a readable RuntimeError on failure."""
-    req_headers = {"User-Agent": "HyperSetTools/4.0.6"}
+    req_headers = {"User-Agent": "HyperSetTools/5.0.0"}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
@@ -575,6 +597,10 @@ class GoogleDriveApiClient:
             f.write(raw)
         return dest_path
 
+    def delete_file(self, file_id: str) -> None:
+        url = f"{self.DRIVE_API}/{urllib.parse.quote(file_id)}"
+        _http_request(url, method="DELETE", headers=self._auth_hdr(), timeout=30.0)
+
 
 class DropboxApiClient:
     """Minimal Dropbox API v2 client using urllib."""
@@ -651,6 +677,20 @@ class DropboxApiClient:
         with open(dest_path, "wb") as f:
             f.write(raw)
         return dest_path
+
+    def delete_file(self, remote_path: str) -> None:
+        hdrs = {
+            "Authorization": f"Bearer {self.access_token}",
+            "Content-Type": "application/json",
+        }
+        payload = json.dumps({"path": remote_path}).encode("utf-8")
+        _http_request(
+            "https://api.dropboxapi.com/2/files/delete_v2",
+            method="POST",
+            headers=hdrs,
+            data=payload,
+            timeout=30.0,
+        )
 
 
 class WebDAVClient:
@@ -736,6 +776,9 @@ class WebDAVClient:
         with open(dest_path, "wb") as f:
             f.write(raw)
         return dest_path
+
+    def delete_file(self, remote_url: str) -> None:
+        _http_request(remote_url, method="DELETE", headers=self._auth_hdr(), timeout=30.0)
 
 
 # ---------------------------------------------------------------------------
@@ -892,3 +935,143 @@ class CloudBackupManager:
 
         inspect_info = JobDatabase.inspect_global_backup(local_dest)
         return local_dest, inspect_info
+
+    @classmethod
+    def prune_old_backups(
+        cls,
+        target: CloudProviderTarget,
+        cfg: Dict[str, Any],
+        keep_last_n: int,
+        db: Optional[JobDatabase] = None,
+    ) -> List[str]:
+        """Keep the newest ``keep_last_n`` backups and delete older snapshots safely."""
+        keep = int(keep_last_n or 0)
+        if keep <= 0:
+            return []
+        entries = cls.list_backups(target, cfg, db=db)
+        if len(entries) <= keep:
+            return []
+
+        to_delete = entries[keep:]
+        removed: List[str] = []
+        for ent in to_delete:
+            try:
+                if target.kind == "local_folder":
+                    if os.path.isfile(ent.remote_ref):
+                        os.remove(ent.remote_ref)
+                        removed.append(ent.name)
+                elif target.kind == "google_drive_api":
+                    tok = cls._ensure_fresh_token(cfg, target.kind, db)
+                    folder_name = (cfg.get("google_drive") or {}).get("folder_name") or BACKUP_FOLDER_NAME
+                    GoogleDriveApiClient(tok, folder_name=folder_name).delete_file(ent.remote_ref)
+                    removed.append(ent.name)
+                elif target.kind == "dropbox_api":
+                    tok = cls._ensure_fresh_token(cfg, target.kind, db)
+                    folder_path = (cfg.get("dropbox") or {}).get("folder_path") or f"/{BACKUP_FOLDER_NAME}"
+                    DropboxApiClient(tok, folder_path=folder_path).delete_file(ent.remote_ref)
+                    removed.append(ent.name)
+                elif target.kind == "webdav":
+                    wd = cfg.get("webdav") or {}
+                    WebDAVClient(wd.get("url", ""), wd.get("username", ""), wd.get("password", "")).delete_file(
+                        ent.remote_ref
+                    )
+                    removed.append(ent.name)
+            except Exception:
+                continue
+        return removed
+
+
+def resolve_target_from_config(cfg: Dict[str, Any]) -> Optional[CloudProviderTarget]:
+    """Resolve the active CloudProviderTarget configured in ``cfg`` (for background scheduling)."""
+    last_id = str(cfg.get("last_provider") or "").strip()
+    local_targets = detect_local_cloud_targets(custom_folder=str(cfg.get("custom_folder") or ""))
+    candidates: List[CloudProviderTarget] = list(local_targets)
+    if last_id == "api_gdrive" and (cfg.get("google_drive") or {}).get("access_token"):
+        return CloudProviderTarget(
+            provider_id="api_gdrive",
+            label="Google Drive (API)",
+            kind="google_drive_api",
+            location=(cfg.get("google_drive") or {}).get("folder_name") or BACKUP_FOLDER_NAME,
+            detected=True,
+        )
+    if last_id == "api_dropbox" and (cfg.get("dropbox") or {}).get("access_token"):
+        return CloudProviderTarget(
+            provider_id="api_dropbox",
+            label="Dropbox (API)",
+            kind="dropbox_api",
+            location=(cfg.get("dropbox") or {}).get("folder_path") or f"/{BACKUP_FOLDER_NAME}",
+            detected=True,
+        )
+    if last_id == "webdav" and (cfg.get("webdav") or {}).get("url"):
+        return CloudProviderTarget(
+            provider_id="webdav",
+            label="WebDAV",
+            kind="webdav",
+            location=(cfg.get("webdav") or {}).get("url") or "",
+            detected=True,
+        )
+    for t in candidates:
+        if t.provider_id == last_id and t.location:
+            return t
+    for t in candidates:
+        if t.detected and t.location:
+            return t
+    return None
+
+
+class CloudBackupScheduler:
+    """Evaluates due intervals and performs scheduled auto-backup + retention pruning."""
+
+    @staticmethod
+    def is_due(cfg: Dict[str, Any], now_ts: Optional[float] = None) -> bool:
+        sched = cfg.get("auto_schedule") or {}
+        if not sched.get("enabled"):
+            return False
+        interval_sec = max(300, int(sched.get("interval_minutes", 60) or 60) * 60)
+        last_iso = str(sched.get("last_run_iso") or "").strip()
+        if not last_iso:
+            return True
+        try:
+            dt = datetime.datetime.fromisoformat(last_iso.replace("Z", "+00:00"))
+            last_ts = dt.timestamp()
+        except Exception:
+            return True
+        now = time.time() if now_ts is None else float(now_ts)
+        return (now - last_ts) >= interval_sec
+
+    @classmethod
+    def run_backup_once(
+        cls,
+        db: JobDatabase,
+        stage_export_fn: Callable[[str, str], None],
+        keep_last_n: Optional[int] = None,
+        fmt: Optional[str] = None,
+        target: Optional[CloudProviderTarget] = None,
+    ) -> Dict[str, Any]:
+        """Stage a global backup snapshot, upload to target, prune older snapshots, and record timestamp."""
+        import tempfile
+
+        cfg = load_cloud_config(db)
+        sched = cfg.setdefault("auto_schedule", {})
+        resolved_target = target or resolve_target_from_config(cfg)
+        if resolved_target is None:
+            return {"ok": False, "error": "No configured cloud backup target found.", "pruned": []}
+
+        use_fmt = (fmt or sched.get("format") or "db").lower()
+        keep = int(sched.get("keep_last_n", 10) if keep_last_n is None else keep_last_n)
+        filename = CloudBackupManager.build_backup_filename(use_fmt)
+
+        with tempfile.TemporaryDirectory(prefix="hst_autobackup_") as tmpdir:
+            staged_path = os.path.join(tmpdir, filename)
+            stage_export_fn(staged_path, use_fmt)
+            entry = CloudBackupManager.upload_from_stage_file(staged_path, filename, resolved_target, cfg, db=db)
+
+        pruned = CloudBackupManager.prune_old_backups(resolved_target, cfg, keep_last_n=keep, db=db)
+        sched["last_run_iso"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        save_cloud_config(db, cfg)
+        return {
+            "ok": True,
+            "entry": entry,
+            "pruned": pruned,
+            "target": resolved_target.label,
+        }

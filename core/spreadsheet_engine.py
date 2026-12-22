@@ -282,6 +282,7 @@ def create_starter_workbook(name: str = "Untitled Spreadsheet") -> Dict[str, Any
         "updatedAt": ts,
         "activeSheetId": s1["id"],
         "sheets": [s1],
+        "named_ranges": {},
     }
 
 
@@ -391,7 +392,30 @@ def create_sample_reference_workbook(name: str = "Team Group Directory (Sample)"
         "updatedAt": ts,
         "activeSheetId": s1["id"],
         "sheets": [s1],
+        "named_ranges": {},
     }
+
+
+_NAMED_RANGE_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+
+
+def normalize_named_ranges(raw_nr: Any) -> Dict[str, str]:
+    """Normalize workbook named_ranges mapping `{UPPER_NAME: range_ref}` safely."""
+    out: Dict[str, str] = {}
+    if not isinstance(raw_nr, dict):
+        return out
+    for k, v in raw_nr.items():
+        name_clean = str(k or "").strip().upper()
+        ref_clean = str(v or "").strip()
+        if (
+            name_clean
+            and ref_clean
+            and name_clean not in ("TRUE", "FALSE")
+            and _NAMED_RANGE_RE.match(name_clean)
+            and parse_cell_ref(name_clean) is None
+        ):
+            out[name_clean] = ref_clean
+    return out
 
 
 def normalize_workbook(parsed: Any) -> Dict[str, Any]:
@@ -422,6 +446,10 @@ def normalize_workbook(parsed: Any) -> Dict[str, Any]:
     if not active_sid or not any(sh["id"] == active_sid for sh in sheets):
         active_sid = sheets[0]["id"]
 
+    raw_nr = parsed.get("named_ranges")
+    if not isinstance(raw_nr, dict):
+        raw_nr = parsed.get("namedRanges")
+
     return {
         "schemaVersion": HYPER_SHEET_SCHEMA_VERSION,
         "id": str(parsed.get("id") or uid()),
@@ -430,6 +458,7 @@ def normalize_workbook(parsed: Any) -> Dict[str, Any]:
         "updatedAt": str(parsed.get("updatedAt") or ts),
         "activeSheetId": active_sid,
         "sheets": sheets,
+        "named_ranges": normalize_named_ranges(raw_nr),
     }
 
 
@@ -777,7 +806,7 @@ class FormulaEvalError(Exception):
 
 
 def _try_float(val: Any) -> Optional[float]:
-    if val is None or isinstance(val, bool):
+    if val is None or isinstance(val, (bool, dict, list, tuple)):
         return None
     if isinstance(val, (int, float)):
         return float(val) if math.isfinite(val) else None
@@ -825,6 +854,12 @@ def _is_truthy(val: Any) -> bool:
 
 
 def format_display_value(val: Any, num_fmt: str = "auto", decimals: Optional[int] = None) -> str:
+    if isinstance(val, dict) and val.get("__sparkline__"):
+        vals = val.get("values") or []
+        mode = str(val.get("mode") or "line")
+        if not vals:
+            return f"SPARKLINE({mode}: 0 pts)"
+        return f"SPARKLINE({mode}: {len(vals)} pts, {vals[0]:g}..{vals[-1]:g})"
     if isinstance(val, bool):
         return "TRUE" if val else "FALSE"
     if val is None or val == "":
@@ -975,6 +1010,16 @@ class _FormulaEvaluator:
         self.sheet_by_name: Dict[str, Dict[str, Any]] = {
             sh["name"].strip().lower(): sh for sh in workbook.get("sheets", [])
         }
+        raw_nr = workbook.get("named_ranges")
+        if not isinstance(raw_nr, dict):
+            raw_nr = workbook.get("namedRanges")
+        self.named_ranges: Dict[str, str] = {}
+        if isinstance(raw_nr, dict):
+            for k, v in raw_nr.items():
+                nk = str(k or "").strip().upper()
+                nv = str(v or "").strip()
+                if nk and nv:
+                    self.named_ranges[nk] = nv
         self.cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.visiting: set[Tuple[str, str]] = set()
 
@@ -1030,13 +1075,15 @@ class _FormulaEvaluator:
             if isinstance(val, str) and val.startswith("#") and val.endswith("!"):
                 raise FormulaEvalError(val)
             num = _try_float(val)
-            res = {
+            res: Dict[str, Any] = {
                 "raw": raw,
                 "value": val,
                 "display": format_display_value(val, num_fmt, dec),
                 "numeric": num,
                 "error": None,
             }
+            if isinstance(val, dict) and val.get("__sparkline__"):
+                res["sparkline"] = val
         except FormulaEvalError as err:
             res = {
                 "raw": raw,
@@ -1067,29 +1114,47 @@ class _FormulaEvaluator:
         self.cache[key] = res
         return res
 
-    def resolve_range_values(self, sheet_id: str, start_tok: str, end_tok: Optional[str] = None) -> List[Any]:
+    def _resolve_range_bounds(
+        self, sheet_id: str, start_tok: str, end_tok: Optional[str] = None
+    ) -> Tuple[str, int, int, int, int, bool]:
+        """Resolve `(sheet_id, start_tok, end_tok)` into `(target_sid, top, left, bottom, right, is_single)`."""
         target_sid = sheet_id
-        s1 = start_tok
-        if "!" in start_tok:
-            sname, s1 = start_tok.split("!", 1)
-            sh = self.sheet_by_name.get(sname.strip().lower())
+        s1 = start_tok.strip()
+        if "!" in s1:
+            sname, s1 = s1.split("!", 1)
+            sname_clean = sname.strip()
+            if len(sname_clean) >= 2 and sname_clean.startswith("'") and sname_clean.endswith("'"):
+                sname_clean = sname_clean[1:-1]
+            sh = self.sheet_by_name.get(sname_clean.lower())
             if not sh:
                 raise FormulaEvalError("#REF!")
             target_sid = sh["id"]
-        s2 = end_tok.split("!", 1)[-1] if (end_tok and "!" in end_tok) else end_tok
+        s2 = end_tok.split("!", 1)[-1].strip() if (end_tok and "!" in end_tok) else (end_tok.strip() if end_tok else None)
+        if not s2 and ":" in s1:
+            s1, s2 = [p.strip() for p in s1.split(":", 1)]
 
         p1 = parse_cell_ref(s1)
         if not p1:
             raise FormulaEvalError("#REF!")
         if not s2:
-            return [self.eval_cell(target_sid, format_cell_ref(p1[0], p1[1]))["value"]]
+            return target_sid, p1[0], p1[1], p1[0], p1[1], True
         p2 = parse_cell_ref(s2)
         if not p2:
             raise FormulaEvalError("#REF!")
-        top, left = min(p1[0], p2[0]), min(p1[1], p2[1])
-        bottom, right = max(p1[0], p2[0]), max(p1[1], p2[1])
-        sh_obj = self.sheet_by_id[target_sid]
-        cells = sh_obj.get("cells", {})
+        return (
+            target_sid,
+            min(p1[0], p2[0]),
+            min(p1[1], p2[1]),
+            max(p1[0], p2[0]),
+            max(p1[1], p2[1]),
+            False,
+        )
+
+    def resolve_range_values(self, sheet_id: str, start_tok: str, end_tok: Optional[str] = None) -> List[Any]:
+        target_sid, top, left, bottom, right, is_single = self._resolve_range_bounds(sheet_id, start_tok, end_tok)
+        if is_single:
+            return [self.eval_cell(target_sid, format_cell_ref(top, left))["value"]]
+        cells = self.sheet_by_id[target_sid].get("cells", {})
         vals: List[Any] = []
         for r in range(top, bottom + 1):
             for c in range(left, right + 1):
@@ -1104,28 +1169,10 @@ class _FormulaEvaluator:
         return vals
 
     def resolve_range_matrix(self, sheet_id: str, start_tok: str, end_tok: Optional[str] = None) -> List[List[Any]]:
-        target_sid = sheet_id
-        s1 = start_tok
-        if "!" in start_tok:
-            sname, s1 = start_tok.split("!", 1)
-            sh = self.sheet_by_name.get(sname.strip().lower())
-            if not sh:
-                raise FormulaEvalError("#REF!")
-            target_sid = sh["id"]
-        s2 = end_tok.split("!", 1)[-1] if (end_tok and "!" in end_tok) else end_tok
-
-        p1 = parse_cell_ref(s1)
-        if not p1:
-            raise FormulaEvalError("#REF!")
-        if not s2:
-            return [[self.eval_cell(target_sid, format_cell_ref(p1[0], p1[1]))["value"]]]
-        p2 = parse_cell_ref(s2)
-        if not p2:
-            raise FormulaEvalError("#REF!")
-        top, left = min(p1[0], p2[0]), min(p1[1], p2[1])
-        bottom, right = max(p1[0], p2[0]), max(p1[1], p2[1])
-        sh_obj = self.sheet_by_id[target_sid]
-        cells = sh_obj.get("cells", {})
+        target_sid, top, left, bottom, right, is_single = self._resolve_range_bounds(sheet_id, start_tok, end_tok)
+        if is_single:
+            return [[self.eval_cell(target_sid, format_cell_ref(top, left))["value"]]]
+        cells = self.sheet_by_id[target_sid].get("cells", {})
         matrix: List[List[Any]] = []
         for r in range(top, bottom + 1):
             row_vals: List[Any] = []
@@ -1286,8 +1333,19 @@ class _FormulaParser:
                     return vals[0] if vals else ""
                 vals = self.ev.resolve_range_values(self.sheet_id, ident, None)
                 return vals[0] if vals else ""
+            if up in self.ev.named_ranges:
+                vals = self.ev.resolve_range_values(self.sheet_id, self.ev.named_ranges[up], None)
+                return vals[0] if vals else ""
             raise FormulaEvalError("#NAME?")
         raise FormulaEvalError("#VALUE!")
+
+    def _resolve_named_range_token(self, tok: _Token) -> Optional[str]:
+        if tok.kind != "IDENT":
+            return None
+        up = tok.value.upper()
+        if up in ("TRUE", "FALSE") or parse_cell_ref(tok.value) is not None:
+            return None
+        return self.ev.named_ranges.get(up)
 
     def _collect_arg_flat(self) -> Tuple[List[Any], Optional[Any]]:
         """Parse one function argument: returns (flat_range_items_if_range_else_single, scalar_or_None)."""
@@ -1300,6 +1358,11 @@ class _FormulaParser:
                 vals = self.ev.resolve_range_values(self.sheet_id, start_ref, end_ref)
                 return vals, None
             raise FormulaEvalError("#VALUE!")
+        nr_ref = self._resolve_named_range_token(t0)
+        if nr_ref is not None and self.peek(1).kind in (",", ";", ")"):
+            self.consume()
+            vals = self.ev.resolve_range_values(self.sheet_id, nr_ref, None)
+            return vals, None
         val = self._parse_cmp()
         return [val], val
 
@@ -1372,8 +1435,13 @@ class _FormulaParser:
                 e_ref = self.consume().value
                 matrix = self.ev.resolve_range_matrix(self.sheet_id, s_ref, e_ref)
             elif t0.kind in ("IDENT", "SHEETREF"):
-                s_ref = self.consume().value
-                matrix = self.ev.resolve_range_matrix(self.sheet_id, s_ref, None)
+                nr_ref = self._resolve_named_range_token(t0)
+                if nr_ref is not None:
+                    self.consume()
+                    matrix = self.ev.resolve_range_matrix(self.sheet_id, nr_ref, None)
+                else:
+                    s_ref = self.consume().value
+                    matrix = self.ev.resolve_range_matrix(self.sheet_id, s_ref, None)
             else:
                 raise FormulaEvalError("#REF!")
             if self.peek().kind not in (",", ";"):
@@ -1417,6 +1485,29 @@ class _FormulaParser:
 
         if fn == "SUM":
             return sum(nums_only())
+        if fn == "SPARKLINE":
+            if not args:
+                raise FormulaEvalError("#VALUE!")
+            mode = "line"
+            series_args = args
+            if (
+                len(args) >= 2
+                and len(args[-1]) == 1
+                and isinstance(args[-1][0], str)
+                and args[-1][0].strip().lower() in ("line", "bar")
+            ):
+                mode = args[-1][0].strip().lower()
+                series_args = args[:-1]
+            series_vals: List[float] = []
+            for sub in series_args:
+                for x in sub:
+                    if isinstance(x, (int, float)) and not isinstance(x, bool):
+                        series_vals.append(float(x))
+                    elif isinstance(x, str):
+                        n = _try_float(x)
+                        if n is not None:
+                            series_vals.append(n)
+            return {"__sparkline__": True, "values": series_vals, "mode": mode}
         if fn in ("AVERAGE", "AVG"):
             ns = nums_only()
             if not ns:
@@ -2108,6 +2199,7 @@ def import_csv_to_workbook(file_path: str, delimiter: Optional[str] = None) -> D
         "updatedAt": ts,
         "activeSheetId": sh["id"],
         "sheets": [sh],
+        "named_ranges": {},
     }
 
 
@@ -2419,3 +2511,236 @@ def extract_chart_series(
         series.append((name, series_map[ci]))
 
     return {"labels": labels, "series": series}
+
+
+def evaluate_sparkline_series(
+    sheet: Dict[str, Any],
+    expr: str,
+    workbook: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[float], str]:
+    """Evaluate a `=SPARKLINE(range_ref[, "bar"|"line"])` expression to `(values, mode)`."""
+    raw_expr = str(expr or "").strip()
+    if not raw_expr:
+        return [], "line"
+
+    if workbook is not None:
+        wb = workbook
+        sid = str((sheet or {}).get("id") or active_sheet(wb)["id"])
+    elif isinstance(sheet, dict) and "sheets" in sheet:
+        wb = sheet
+        sid = active_sheet(wb)["id"]
+    else:
+        sid = str((sheet or {}).get("id") or "tmp_spark_sheet")
+        sh_copy = dict(sheet or {})
+        sh_copy["id"] = sid
+        wb = {
+            "sheets": [sh_copy],
+            "activeSheetId": sid,
+            "named_ranges": (sheet or {}).get("named_ranges", {}),
+        }
+
+    body = raw_expr[1:].strip() if raw_expr.startswith("=") else raw_expr
+    if not body.upper().startswith("SPARKLINE("):
+        body = f"SPARKLINE({body})"
+
+    try:
+        ev = _FormulaEvaluator(wb)
+        tokens = _tokenize_formula(body)
+        parser = _FormulaParser(tokens, ev, sid)
+        res = parser.parse()
+        if isinstance(res, dict) and res.get("__sparkline__"):
+            vals = [float(v) for v in (res.get("values") or [])]
+            mode = str(res.get("mode") or "line").lower()
+            return vals, (mode if mode in ("line", "bar") else "line")
+    except Exception:
+        pass
+    return [], "line"
+
+
+def build_pivot_summary(
+    rows: List[List[Any]],
+    group_col: int,
+    val_col: int,
+    agg: str = "SUM",
+) -> List[List[Any]]:
+    """Aggregate 2D table rows (`rows[0]` header + data rows) into sorted `[group, agg_val]` summary."""
+    agg_norm = (agg or "SUM").strip().upper()
+    if agg_norm == "AVERAGE":
+        agg_norm = "AVG"
+    if agg_norm not in ("SUM", "AVG", "COUNT", "MIN", "MAX"):
+        raise ValueError(f"Unsupported pivot aggregation: {agg!r}")
+
+    if not rows:
+        return []
+
+    hdr_row = rows[0]
+    g_hdr = (
+        str(hdr_row[group_col]).strip()
+        if 0 <= group_col < len(hdr_row) and str(hdr_row[group_col] or "").strip()
+        else f"Col {col_index_to_label(max(0, group_col))}"
+    )
+    v_hdr = (
+        str(hdr_row[val_col]).strip()
+        if 0 <= val_col < len(hdr_row) and str(hdr_row[val_col] or "").strip()
+        else f"Col {col_index_to_label(max(0, val_col))}"
+    )
+    out: List[List[Any]] = [[g_hdr, f"{agg_norm}({v_hdr})"]]
+
+    groups_nums: Dict[str, List[float]] = {}
+    groups_counts: Dict[str, int] = {}
+    for row in rows[1:]:
+        raw_g = row[group_col] if 0 <= group_col < len(row) else ""
+        g_key = "" if raw_g is None else str(raw_g).strip()
+        if not g_key:
+            continue
+        groups_counts.setdefault(g_key, 0)
+        groups_nums.setdefault(g_key, [])
+        raw_v = row[val_col] if 0 <= val_col < len(row) else None
+        if raw_v is not None and str(raw_v).strip() != "":
+            groups_counts[g_key] += 1
+        num = _try_float(raw_v)
+        if num is not None:
+            groups_nums[g_key].append(num)
+
+    for g_key in sorted(groups_counts.keys(), key=lambda s: s.lower()):
+        nums = groups_nums[g_key]
+        if agg_norm == "COUNT":
+            agg_val: Any = groups_counts[g_key]
+        elif not nums:
+            agg_val = 0.0
+        elif agg_norm == "SUM":
+            agg_val = sum(nums)
+        elif agg_norm == "AVG":
+            agg_val = sum(nums) / len(nums)
+        elif agg_norm == "MIN":
+            agg_val = min(nums)
+        else:  # MAX
+            agg_val = max(nums)
+        out.append([g_key, agg_val])
+
+    return out
+
+
+_MD_SEPARATOR_RE = re.compile(r"^\|?[\s:]*-{2,}[\s:]*(?:\|[\s:]*-{2,}[\s:]*)*\|?$")
+
+
+def parse_table_text(text: str, delimiter: Optional[str] = None) -> List[List[str]]:
+    """Parse CSV, TSV, or Markdown/pipe table text into a clean 2D list of string cells."""
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [ln for ln in raw.split("\n")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return []
+
+    non_empty = [ln for ln in lines if ln.strip()]
+    mode = delimiter
+    if mode is None:
+        pipe_lines = sum(1 for ln in non_empty if "|" in ln)
+        if pipe_lines >= max(1, len(non_empty) // 2) and (
+            non_empty[0].lstrip().startswith("|")
+            or any(_MD_SEPARATOR_RE.match(ln.strip()) for ln in non_empty)
+            or non_empty[0].count("|") >= 1
+        ):
+            mode = "|"
+        else:
+            sample = "\n".join(non_empty[:10])
+            if sample.count("\t") > sample.count(","):
+                mode = "\t"
+            elif sample.count(";") > sample.count(",") and "," not in sample:
+                mode = ";"
+            else:
+                mode = ","
+
+    if mode == "|":
+        rows: List[List[str]] = []
+        for ln in non_empty:
+            s = ln.strip()
+            if _MD_SEPARATOR_RE.match(s):
+                continue
+            if s.startswith("|"):
+                s = s[1:]
+            if s.endswith("|"):
+                s = s[:-1]
+            rows.append([cell.strip() for cell in s.split("|")])
+        return rows
+
+    return [list(r) for r in csv.reader(lines, delimiter=mode)]
+
+
+def extract_sheet_rows(
+    sheet: Dict[str, Any],
+    evaluated: Optional[Dict[str, Dict[str, Any]]] = None,
+    box: Optional[Tuple[int, int, int, int]] = None,
+) -> List[List[Any]]:
+    """Extract a dense 2D matrix from a sheet range (or populated bounding box if `box` is None)."""
+    cells = sheet.get("cells", {})
+    if not cells:
+        return []
+    if box is not None:
+        top, left, bottom, right = box
+    else:
+        coords = [parse_cell_ref(ref) for ref in cells]
+        valid = [rc for rc in coords if rc is not None]
+        if not valid:
+            return []
+        top = min(r for r, _ in valid)
+        bottom = max(r for r, _ in valid)
+        left = min(c for _, c in valid)
+        right = max(c for _, c in valid)
+
+    rows: List[List[Any]] = []
+    for r in range(top, bottom + 1):
+        row_vals: List[Any] = []
+        for c in range(left, right + 1):
+            ref = format_cell_ref(r, c)
+            if evaluated and ref in evaluated:
+                val = evaluated[ref].get("value", "")
+            else:
+                val = cells.get(ref, {}).get("raw", "")
+            row_vals.append(val)
+        rows.append(row_vals)
+    return rows
+
+
+def write_rows_to_sheet(
+    sheet: Dict[str, Any],
+    rows: List[List[Any]],
+    start_row: int = 0,
+    start_col: int = 0,
+    style_header: bool = False,
+) -> None:
+    """Write a 2D list of rows into `sheet` starting at `(start_row, start_col)`."""
+    if not rows:
+        return
+    max_cols = max((len(r) for r in rows), default=0)
+    sheet["rowCount"] = max(int(sheet.get("rowCount") or DEFAULT_ROWS), start_row + len(rows) + 5)
+    sheet["colCount"] = max(int(sheet.get("colCount") or DEFAULT_COLS), start_col + max_cols + 2)
+    cells = sheet.setdefault("cells", {})
+    for r_off, row in enumerate(rows):
+        for c_off, val in enumerate(row):
+            if val is None or val == "":
+                continue
+            if isinstance(val, float) and abs(val - round(val)) < 1e-11 and abs(val) < 1e15:
+                raw_str = str(int(round(val)))
+            else:
+                raw_str = str(val)
+            cell_dict: Dict[str, Any] = {"raw": raw_str}
+            if style_header and r_off == 0:
+                cell_dict["bold"] = True
+                cell_dict["bg"] = "#D9EAD3"
+                cell_dict["fg"] = "#111111"
+            nc = normalize_cell(cell_dict)
+            if nc:
+                cells[format_cell_ref(start_row + r_off, start_col + c_off)] = nc
+
+
+def next_pivot_sheet_name(workbook: Dict[str, Any]) -> str:
+    """Return the next available `Pivot_N` sheet tab name in `workbook`."""
+    existing = {sh.get("name", "").strip().lower() for sh in workbook.get("sheets", [])}
+    idx = 1
+    while f"pivot_{idx}" in existing:
+        idx += 1
+    return f"Pivot_{idx}"

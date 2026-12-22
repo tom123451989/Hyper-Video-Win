@@ -1,4 +1,4 @@
-"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v4.0.6 (Aurora Studio).
+"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v5.0.0 (Aurora Studio).
 
 Native Single-Pass Architecture:
   - Step 1: Hero Welcome screen (Icon, Version, Install CTA, Customize options drawer)
@@ -391,6 +391,10 @@ class CustomSetupWindow(QWidget):
         opt_row.addWidget(self.chk_path)
         dl.addLayout(opt_row)
 
+        self.chk_app_shortcuts = QCheckBox("Create Start Menu quick-launch shortcuts for all 11 apps")
+        self.chk_app_shortcuts.setChecked(True)
+        dl.addWidget(self.chk_app_shortcuts)
+
         self.chk_keep_db = QCheckBox("Keep existing hyper_video.db data across all 11 apps (Recommended)")
         self.chk_keep_db.setChecked(True)
         dl.addWidget(self.chk_keep_db)
@@ -529,6 +533,7 @@ class CustomSetupWindow(QWidget):
         opt_desktop = self.chk_desktop.isChecked()
         opt_startmenu = self.chk_startmenu.isChecked()
         opt_path = self.chk_path.isChecked()
+        opt_app_shortcuts = self.chk_app_shortcuts.isChecked()
         opt_keep_db = self.chk_keep_db.isChecked()
 
         def _worker() -> None:
@@ -572,6 +577,7 @@ class CustomSetupWindow(QWidget):
                     desktop=opt_desktop,
                     startmenu=opt_startmenu,
                     add_path=opt_path,
+                    app_shortcuts=opt_app_shortcuts,
                 )
 
                 self._set_progress_state(98, "Finalizing Windows Installed Apps registration...", f"Destination: {target_dir}")

@@ -16,7 +16,7 @@ else:  # pragma: no cover - non-Windows stubs for CI unit tests
     winreg = None  # type: ignore[assignment]
 
 APP_NAME = "Hyper Set Tools"
-APP_VERSION = "4.0.6"
+APP_VERSION = "5.0.0"
 APP_PUBLISHER = "Chotu TPP"
 APP_EXE_NAME = "HyperVideoWin.exe"
 UNINSTALL_EXE_NAME = "HyperSetTools_Uninstall.exe"
@@ -39,21 +39,29 @@ def default_db_dir() -> str:
     return os.path.join(local, "HyperVideoWin")
 
 
-def desktop_shortcut_path() -> str:
+def _desktop_dir() -> str:
     if os.name == "nt":
         try:
             buf = ctypes.create_unicode_buffer(260)
             # CSIDL_DESKTOPDIRECTORY = 0x0010
             if ctypes.windll.shell32.SHGetFolderPathW(None, 0x0010, None, 0, buf) == 0 and buf.value:
-                return os.path.join(buf.value, f"{APP_NAME}.lnk")
+                return buf.value
         except Exception:
             pass
-    return os.path.join(os.path.expanduser("~"), "Desktop", f"{APP_NAME}.lnk")
+    return os.path.join(os.path.expanduser("~"), "Desktop")
+
+
+def desktop_shortcut_path() -> str:
+    return os.path.join(_desktop_dir(), f"{APP_NAME}.lnk")
 
 
 def start_menu_dir() -> str:
     appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
     return os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", APP_NAME)
+
+
+def start_menu_apps_dir() -> str:
+    return os.path.join(start_menu_dir(), "Apps")
 
 
 def quick_launch_shortcut_path() -> str:
@@ -151,6 +159,7 @@ def create_windows_shortcut(
     icon_path: Optional[str] = None,
     description: str = "",
     app_user_model_id: Optional[str] = None,
+    arguments: str = "",
 ) -> None:
     """Create a Windows .lnk shortcut via COM IShellLinkW + IPersistFile + AppUserModelID."""
     os.makedirs(os.path.dirname(lnk_path), exist_ok=True)
@@ -181,6 +190,11 @@ def create_windows_shortcut(
         # IShellLinkW::SetPath (vtable 20)
         set_path = _com_vtable_fn(shell_link, 20, ctypes.c_long, ctypes.c_wchar_p)
         set_path(shell_link, target_path)
+
+        if arguments:
+            # IShellLinkW::SetArguments (vtable 11)
+            set_args = _com_vtable_fn(shell_link, 11, ctypes.c_long, ctypes.c_wchar_p)
+            set_args(shell_link, arguments)
 
         if working_dir:
             set_wd = _com_vtable_fn(shell_link, 9, ctypes.c_long, ctypes.c_wchar_p)
@@ -363,7 +377,90 @@ def cleanup_stale_hklm_uninstall_entries(allow_elevation: bool = True) -> bool:
     return len(_find_stale_hklm_uninstall_entries()) == 0
 
 
-def register_installed_app(target_dir: str, total_bytes: int, desktop: bool, startmenu: bool, add_path: bool) -> None:
+_DEFAULT_APP_SHORTCUTS: tuple[tuple[str, str], ...] = (
+    ("hypervideo", "HyperVideo Win"),
+    ("mp4auto", "MP4Auto Processor"),
+    ("renamer", "HyperBatch Renamer"),
+    ("textwriter", "Text Writer"),
+    ("mantrajaap", "Mantra Jaap"),
+    ("spreadsheet", "HyperSheets Grid"),
+    ("mc6", "Hyper Mantra Counter"),
+    ("vl1", "MP4 Grid Player (1–10K)"),
+    ("pdfviewer4", "PDF Thumbnail Viewer"),
+    ("500i", "500x Image Grid"),
+    ("loop100", "100x Audio Looper"),
+)
+
+
+def _iter_workspace_shortcut_specs() -> list[tuple[str, str]]:
+    try:
+        from gui.workspace_registry import WORKSPACE_SPECS
+
+        return [(s.key, s.title) for s in WORKSPACE_SPECS]
+    except Exception:
+        return list(_DEFAULT_APP_SHORTCUTS)
+
+
+def _safe_shortcut_name(title: str, fallback: str) -> str:
+    cleaned = "".join(ch if ch not in '<>:"/\\|?*' else "-" for ch in (title or "").strip())
+    cleaned = cleaned.strip(" .")
+    return cleaned or fallback
+
+
+def create_app_shortcut(
+    target_dir: str,
+    app_key: str,
+    title: str,
+    location: str = "desktop",
+    icon_path: Optional[str] = None,
+    app_user_model_id: str = APP_USER_MODEL_ID,
+) -> str:
+    """Create a Desktop or Start Menu Apps .lnk shortcut launching ``--app <app_key>``."""
+    exe_candidate = os.path.join(target_dir, APP_EXE_NAME)
+    main_py = os.path.join(target_dir, "main.py")
+    if os.path.isfile(exe_candidate):
+        launch_exe = exe_candidate
+        launch_args = f"--app {app_key}"
+    elif os.path.isfile(main_py):
+        launch_exe = sys.executable
+        launch_args = f'"{main_py}" --app {app_key}'
+    else:
+        launch_exe = exe_candidate
+        launch_args = f"--app {app_key}"
+
+    resolved_icon = icon_path
+    if not resolved_icon:
+        icon_candidates = (
+            os.path.join(target_dir, "resources", "app_icons", f"{app_key}.ico"),
+            os.path.join(target_dir, "_internal", "resources", "app_icons", f"{app_key}.ico"),
+            os.path.join(target_dir, "resources", "icon.ico"),
+            os.path.join(target_dir, "_internal", "resources", "icon.ico"),
+        )
+        resolved_icon = next((p for p in icon_candidates if os.path.exists(p)), launch_exe)
+
+    loc = (location or "desktop").strip().lower()
+    base_dir = start_menu_apps_dir() if loc in ("startmenu", "start_menu", "apps") else _desktop_dir()
+    lnk_path = os.path.join(base_dir, f"{_safe_shortcut_name(title, app_key)}.lnk")
+    create_windows_shortcut(
+        lnk_path,
+        launch_exe,
+        working_dir=target_dir,
+        icon_path=resolved_icon,
+        description=f"{title} ({APP_NAME})",
+        app_user_model_id=app_user_model_id,
+        arguments=launch_args,
+    )
+    return lnk_path
+
+
+def register_installed_app(
+    target_dir: str,
+    total_bytes: int,
+    desktop: bool,
+    startmenu: bool,
+    add_path: bool,
+    app_shortcuts: bool = False,
+) -> None:
     """Create Start Menu/Desktop shortcuts, update PATH, and register Windows Installed Apps."""
     exe_path = os.path.join(target_dir, APP_EXE_NAME)
     icon_path = os.path.join(target_dir, "resources", "icon.ico")
@@ -408,6 +505,16 @@ def register_installed_app(target_dir: str, total_bytes: int, desktop: bool, sta
                 description=f"{APP_NAME} Source Code",
             )
 
+    if app_shortcuts:
+        for app_key, app_title in _iter_workspace_shortcut_specs():
+            create_app_shortcut(
+                target_dir,
+                app_key=app_key,
+                title=app_title,
+                location="startmenu",
+                app_user_model_id=APP_USER_MODEL_ID,
+            )
+
     if add_path:
         update_user_path(target_dir, add=True)
 
@@ -446,6 +553,10 @@ def unregister_installed_app(target_dir: str, delete_db: bool = False, silent: b
                 os.remove(path)
             except OSError:
                 pass
+
+    sm_apps_dir = start_menu_apps_dir()
+    if os.path.isdir(sm_apps_dir):
+        shutil.rmtree(sm_apps_dir, ignore_errors=True)
 
     sm_dir = start_menu_dir()
     if os.path.isdir(sm_dir):

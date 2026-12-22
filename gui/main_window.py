@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThreadPool, QTimer, Signal
@@ -54,6 +55,7 @@ from gui.studio_chrome import (
     ToastOverlay,
     WorkspaceTabHost,
 )
+from gui.system_tray import FloatingTelemetryHUD, StudioTrayController
 from gui.theme import apply_theme_effects, get_theme_stylesheet, get_theme_tokens, is_dark_theme
 from gui.welcome_screen import WelcomeScreen
 from gui.workspace_registry import (
@@ -62,6 +64,7 @@ from gui.workspace_registry import (
     get_workspace_spec,
     load_workspace_class,
     resolve_workspace_key,
+    route_path_to_workspaces,
 )
 
 
@@ -155,6 +158,11 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._focus_mode = False
         self._telemetry_busy = False
+        self._thermal_guard_paused = False
+        self._explicit_quit = False
+        self._tray_queue_paused = False
+        self._last_telemetry: Any = None
+        self.floating_hud: Optional[FloatingTelemetryHUD] = None
 
         # Core managers (deferred hardware probe for <300ms boot)
         self.db = JobDatabase(db_path)
@@ -232,6 +240,9 @@ class MainWindow(QMainWindow):
         # Non-blocking bottom-right toast overlay
         self.toast_overlay = ToastOverlay(self.tab_host)
 
+        # System Tray Controller (graceful no-op when tray is unavailable on headless CI)
+        self.tray_controller = StudioTrayController(parent=self, icon=self.windowIcon())
+
         self._wire_shell_signals()
         self._wire_scheduler_callbacks()
 
@@ -266,6 +277,13 @@ class MainWindow(QMainWindow):
         self._recovery_timer.timeout.connect(self._check_crash_recovery)
         self._recovery_timer.start(500)
 
+        # Periodic scheduled Auto Cloud Backup checker (every 60s, non-blocking upload/prune)
+        self._auto_backup_busy = False
+        self._auto_backup_timer = QTimer(self)
+        self._auto_backup_timer.setInterval(60000)
+        self._auto_backup_timer.timeout.connect(self._poll_auto_backup)
+        self._auto_backup_timer.start()
+
     # ------------------------------------------------------------------
     # Shell Signal Wiring & Chrome Synchronization
     # ------------------------------------------------------------------
@@ -286,6 +304,7 @@ class MainWindow(QMainWindow):
         self.dock.pin_toggled.connect(lambda _k: self._save_dock_pins())
 
         self.welcome_screen.app_selected.connect(self.switch_app)
+        self.welcome_screen.shortcut_requested.connect(self._create_desktop_app_shortcut)
         self.welcome_screen.file_routed.connect(self._handle_routed_file)
         self.welcome_screen.theme_toggle_requested.connect(self._toggle_theme)
         self.welcome_screen.theme_selected.connect(self.set_theme)
@@ -295,6 +314,7 @@ class MainWindow(QMainWindow):
         self.welcome_screen.global_db_export_json_requested.connect(lambda: self.prompt_export_global_database("json"))
         self.welcome_screen.global_db_open_dir_requested.connect(self._open_db_directory)
         self.welcome_screen.cloud_backup_requested.connect(self.open_cloud_backup_dialog)
+        self.welcome_screen.workflows_requested.connect(self.open_workflow_pipelines_dialog)
 
         self.tab_host.active_changed.connect(lambda _k: self._sync_chrome_state())
         self.tab_host.tabs_changed.connect(lambda _ks: self._sync_chrome_state())
@@ -303,6 +323,12 @@ class MainWindow(QMainWindow):
         self.activity_drawer.close_requested.connect(lambda: self.header_bar.set_drawer_open(False))
         self.activity_drawer.cloud_backup_requested.connect(self.open_cloud_backup_dialog)
         self.worker_runner.active_count_changed.connect(self._update_active_jobs_ui)
+
+        self.tray_controller.show_window_requested.connect(self.restore_from_tray)
+        self.tray_controller.toggle_hud_requested.connect(self.toggle_floating_hud)
+        self.tray_controller.jaap_increment_requested.connect(self.quick_increment_jaap)
+        self.tray_controller.pause_resume_queue_requested.connect(self.toggle_tray_queue_pause)
+        self.tray_controller.quit_app_requested.connect(self.quit_application)
 
     def _load_dock_pins(self) -> None:
         raw = (self.db.get_setting("studio_pinned_apps", "") or "").strip()
@@ -537,8 +563,11 @@ class MainWindow(QMainWindow):
                 self._hv_tab_hardware.gauge_vram,
                 self._hv_tab_hardware.gauge_cpu,
                 self._hv_tab_hardware.gauge_ram,
+                self._hv_tab_hardware.gauge_hdd,
             ):
                 g.apply_theme(self.current_theme)
+            if hasattr(self._hv_tab_hardware, "sparkline_widget"):
+                self._hv_tab_hardware.sparkline_widget.update_theme_ui(self.current_theme)
             self._hv_tab_hardware.refresh_devices_table()
         if self._hv_tab_history is not None:
             self._hv_tab_history.refresh_history()
@@ -661,6 +690,118 @@ class MainWindow(QMainWindow):
                 level="info",
                 duration_ms=2600,
             )
+
+    def open_local_path(self, path: str, app_key: Optional[str] = None) -> bool:
+        """Open a local file or directory in ``app_key`` or the best matching workspace."""
+        raw = (path or "").strip()
+        if not raw:
+            return False
+        clean = os.path.normpath(raw)
+        if not os.path.exists(clean):
+            self.toast_overlay.show_toast(
+                "Path Not Found",
+                f"Could not find '{os.path.basename(clean) or clean}'.",
+                level="warning",
+                duration_ms=3500,
+            )
+            return False
+
+        if app_key:
+            spec = get_workspace_spec(app_key)
+            if spec is None:
+                self.switch_app("welcome")
+                self.toast_overlay.show_toast(
+                    "Unknown Workspace",
+                    f"Unknown app key '{app_key}'. Returned to Aurora Studio Hub.",
+                    level="warning",
+                    duration_ms=3500,
+                )
+                return False
+            self._handle_routed_file(spec.key, clean)
+            return True
+
+        matches = route_path_to_workspaces(clean)
+        if not matches:
+            self.toast_overlay.show_toast(
+                "Unsupported File",
+                f"No workspace registered for '{os.path.basename(clean) or clean}'.",
+                level="warning",
+                duration_ms=3500,
+            )
+            return False
+        self._handle_routed_file(matches[0].key, clean)
+        return True
+
+    def _create_desktop_app_shortcut(self, app_key: str) -> Optional[str]:
+        """Create a Desktop shortcut launching this app directly via ``--app <key>``."""
+        spec = get_workspace_spec(app_key)
+        if spec is None:
+            return None
+
+        if getattr(sys, "frozen", False):
+            target_dir = os.path.dirname(os.path.abspath(sys.executable))
+        else:
+            target_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+        try:
+            if os.name == "nt":
+                from installer_app.win_integration import create_app_shortcut
+
+                out_path = create_app_shortcut(target_dir, spec.key, spec.title, location="desktop")
+            else:
+                desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
+                if not os.path.isdir(desktop_dir):
+                    desktop_dir = os.path.expanduser("~/.local/share/applications")
+                os.makedirs(desktop_dir, exist_ok=True)
+                safe_name = "".join(c if c not in '<>:"/\\|?*' else "-" for c in spec.title).strip(" .") or spec.key
+                out_path = os.path.join(desktop_dir, f"{safe_name}.desktop")
+                main_py = os.path.join(target_dir, "main.py")
+                exec_cmd = (
+                    f'"{sys.executable}" --app {spec.key}'
+                    if getattr(sys, "frozen", False)
+                    else f'"{sys.executable}" "{main_py}" --app {spec.key}'
+                )
+                png_icon = ""
+                for cand in (
+                    os.path.join(target_dir, "resources", "app_icons", f"{spec.key}.png"),
+                    os.path.join(target_dir, "_internal", "resources", "app_icons", f"{spec.key}.png"),
+                    os.path.join(target_dir, "resources", "icon.png"),
+                    os.path.join(target_dir, "_internal", "resources", "icon.png"),
+                ):
+                    if os.path.exists(cand):
+                        png_icon = cand
+                        break
+                if not png_icon:
+                    png_icon = os.path.join(target_dir, "resources", "icon.png")
+                with open(out_path, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(
+                        "[Desktop Entry]\n"
+                        "Type=Application\n"
+                        f"Name={spec.title}\n"
+                        f"Exec={exec_cmd}\n"
+                        f"Icon={png_icon}\n"
+                        "Terminal=false\n"
+                        "Categories=Utility;\n"
+                    )
+                os.chmod(out_path, 0o755)
+        except Exception as exc:
+            self.toast_overlay.show_toast(
+                "Shortcut Error",
+                str(exc),
+                level="warning",
+                duration_ms=3500,
+            )
+            return None
+
+        self.toast_overlay.show_toast(
+            "Desktop Shortcut Created",
+            f"Pinned '{spec.title}' to Desktop.",
+            level="success",
+            action_label="Open Folder",
+            on_action=lambda p=out_path: self._open_containing_folder(p),
+            duration_ms=3600,
+        )
+        return out_path
 
     def _reset_hypervideo_refs(self) -> None:
         self._hypervideo_mounted = False
@@ -923,6 +1064,11 @@ class MainWindow(QMainWindow):
         ):
             self._hv_tab_queue.output_edit.setText(def_out)
 
+        if self._thermal_guard_paused and not self._get_bool_setting("thermal_guard_enabled", False):
+            self._thermal_guard_paused = False
+            self.scheduler.resume_thermal_paused()
+            self._update_active_jobs_ui()
+
     # ------------------------------------------------------------------
     # Theme Management
     # ------------------------------------------------------------------
@@ -1070,6 +1216,8 @@ class MainWindow(QMainWindow):
                     lambda: self.open_split_pair("vl1", "loop100"),
                 ),
                 ("Toggle Focus Mode (F11)", "focus zen distraction free dock", self.toggle_focus_mode),
+                ("Toggle Floating Telemetry / Jaap HUD", "hud floating telemetry jaap tray", self.toggle_floating_hud),
+                ("⚡ Visual Workflow Pipelines...", "workflow pipeline automation chain recipe", self.open_workflow_pipelines_dialog),
                 ("HyperVideo Settings & Diagnostics", "settings preferences config", lambda: self._navigate_to(4)),
                 ("Theme: Dark Fluent", "theme dark fluent", lambda: self.set_theme("dark")),
                 ("Theme: Light Fluent", "theme light fluent", lambda: self.set_theme("light")),
@@ -1122,19 +1270,19 @@ class MainWindow(QMainWindow):
         dlg.setStyleSheet(self.styleSheet())
         dlg.exec()
 
+    def _stage_cloud_export(self, dest_path: str, fmt: str) -> None:
+        self.flush_all_workspaces_to_db()
+        if (fmt or "db").lower() == "json":
+            self.db.export_global_json(dest_path)
+        else:
+            self.db.export_global_db(dest_path)
+
     def build_cloud_backup_dialog(self) -> "CloudBackupDialog":
         from gui.cloud_backup_dialog import CloudBackupDialog
 
-        def _stage_export(dest_path: str, fmt: str) -> None:
-            self.flush_all_workspaces_to_db()
-            if (fmt or "db").lower() == "json":
-                self.db.export_global_json(dest_path)
-            else:
-                self.db.export_global_db(dest_path)
-
         dlg = CloudBackupDialog(
             db=self.db,
-            stage_export_fn=_stage_export,
+            stage_export_fn=self._stage_cloud_export,
             import_file_fn=self.import_global_database_file,
             worker_runner=self.worker_runner,
             parent=self,
@@ -1145,6 +1293,201 @@ class MainWindow(QMainWindow):
     def open_cloud_backup_dialog(self) -> None:
         dlg = self.build_cloud_backup_dialog()
         dlg.exec()
+
+    def _build_workflow_handlers(self) -> Dict[str, Any]:
+        import tempfile
+        from core.cloud_backup import CloudBackupManager, load_cloud_config, resolve_target_from_config
+
+        def _handle_cloud_backup(step, emit_log):
+            cfg = load_cloud_config(self.db)
+            target = resolve_target_from_config(cfg)
+            if target is None:
+                raise RuntimeError("No cloud backup folder or provider configured in Cloud Backup dialog.")
+            fmt = str(step.params.get("format") or "db").lower()
+            keep = int(step.params.get("keep_last_n", 10) or 0)
+            fname = CloudBackupManager.build_backup_filename(fmt)
+            with tempfile.TemporaryDirectory(prefix="hst_wf_bkp_") as td:
+                staged = os.path.join(td, fname)
+                if fmt == "json":
+                    self.db.export_global_json(staged)
+                else:
+                    self.db.export_global_db(staged)
+                ent = CloudBackupManager.upload_from_stage_file(staged, fname, target, cfg, db=self.db)
+            pruned = CloudBackupManager.prune_old_backups(target, cfg, keep_last_n=keep, db=self.db)
+            emit_log(f"Cloud Backup uploaded {ent.name} (pruned {len(pruned)} old snapshots)")
+            return {"uploaded": ent.name, "pruned": len(pruned)}
+
+        def _handle_mp4auto(step, emit_log):
+            from core.mp4auto_engine import MP4AutoEngine
+
+            folder = str(step.params.get("folder") or self.db.get_setting("mp4auto_last_folder", "") or "").strip()
+            prefix = str(step.params.get("prefix") or self.db.get_setting("mp4auto_prefix", "") or "").strip()
+            if not folder or not os.path.isdir(folder) or not prefix:
+                raise RuntimeError("MP4Auto step requires valid 'folder' and 'prefix'.")
+            eng = MP4AutoEngine()
+            results = eng.run_cumulative_processing(
+                folder=folder,
+                prefix=prefix,
+                target_duration=step.params.get("target_duration", 30),
+                cycles=max(1, int(step.params.get("cycles", 1) or 1)),
+                audio_boost=float(step.params.get("audio_boost", 1.0) or 1.0),
+                encoder_choice=str(step.params.get("encoder", "CPU (x264)")),
+                crf=int(step.params.get("crf", 28) or 28),
+                preset=str(step.params.get("preset", "fast")),
+                on_log=emit_log,
+            )
+            return {"cycles": len(results)}
+
+        def _handle_renamer_preset(step, emit_log):
+            from core.renamer_engine import RenamerEngine
+
+            preset_name = str(step.params.get("preset_name") or "").strip()
+            folder = str(step.params.get("folder") or self.db.get_setting("renamer_last_folder", "") or "").strip()
+            if not folder or not os.path.isdir(folder):
+                raise RuntimeError("Renamer step requires a valid 'folder'.")
+            eng = RenamerEngine(self.db)
+            preset = eng.get_preset(preset_name) if preset_name else None
+            cfg = (preset or {}).get("config", {})
+            files = eng.collect_files_from_folder(folder)
+            if not files:
+                emit_log("Renamer skipped: folder has no files.")
+                return {"renamed": 0}
+            rows = eng.build_preview(
+                files=files,
+                mode=cfg.get("mode", "Sequential"),
+                template=cfg.get("template", "{prefix}{num}_{name}"),
+                prefix=cfg.get("prefix", "clip_"),
+                case_mode=cfg.get("case_mode", "None"),
+            )
+            ok_cnt, err_cnt, errs = eng.execute_renames(rows)
+            if errs:
+                raise RuntimeError(f"Renamer completed with {err_cnt} errors: {errs[0]}")
+            emit_log(f"Renamer renamed {ok_cnt} file(s) in {folder}")
+            return {"renamed": ok_cnt}
+
+        def _handle_hypervideo_queue(step, emit_log):
+            inp = str(step.params.get("input_file") or "").strip()
+            if not inp or not os.path.isfile(inp):
+                emit_log("HyperVideo step skipped: no 'input_file' provided.")
+                return {"queued": 0}
+            jid = self.db.create_job(
+                {
+                    "input_file": inp,
+                    "output_dir": str(step.params.get("output_dir") or os.path.dirname(inp)),
+                    "speed_factor": float(step.params.get("speed_factor", 2.0) or 2.0),
+                    "join_times": int(step.params.get("join_times", 1) or 1),
+                    "full_repeats": int(step.params.get("full_repeats", 1) or 1),
+                }
+            )
+            self.scheduler.queue_job(jid)
+            emit_log(f"Queued HyperVideo job {jid}")
+            return {"queued": 1, "job_id": jid}
+
+        def _handle_toast(step, emit_log):
+            title = str(step.params.get("title") or "Workflow Step")
+            msg = str(step.params.get("message") or "Step completed.")
+            emit_log(f"{title}: {msg}")
+            QTimer.singleShot(
+                0,
+                lambda t=title, m=msg: self.toast_overlay.show_toast(t, m, level="info", duration_ms=4000)
+                if not getattr(self, "_closing", False)
+                else None,
+            )
+            return {"notified": True}
+
+        return {
+            "cloud_backup": _handle_cloud_backup,
+            "mp4auto_run": _handle_mp4auto,
+            "renamer_preset": _handle_renamer_preset,
+            "hypervideo_queue": _handle_hypervideo_queue,
+            "toast_notify": _handle_toast,
+        }
+
+    def build_workflow_pipelines_dialog(self) -> "WorkflowPipelinesDialog":
+        from gui.workflow_dialog import WorkflowPipelinesDialog
+
+        self.flush_all_workspaces_to_db()
+        dlg = WorkflowPipelinesDialog(
+            db=self.db,
+            handlers=self._build_workflow_handlers(),
+            worker_runner=self.worker_runner,
+            on_log=lambda ln: QTimer.singleShot(
+                0,
+                lambda msg=ln: self.activity_drawer.add_notification("Workflow", msg, level="info")
+                if not getattr(self, "_closing", False)
+                else None,
+            ),
+            parent=self,
+        )
+        dlg.setStyleSheet(self.styleSheet())
+        return dlg
+
+    def open_workflow_pipelines_dialog(self) -> None:
+        dlg = self.build_workflow_pipelines_dialog()
+        dlg.exec()
+
+    def _poll_auto_backup(self) -> None:
+        if self._closing or self._auto_backup_busy:
+            return
+        from core.cloud_backup import CloudBackupScheduler, load_cloud_config, resolve_target_from_config
+
+        cfg = load_cloud_config(self.db)
+        if not CloudBackupScheduler.is_due(cfg):
+            return
+        target = resolve_target_from_config(cfg)
+        if target is None:
+            return
+
+        import tempfile
+        from core.cloud_backup import CloudBackupManager
+
+        sched = cfg.setdefault("auto_schedule", {})
+        use_fmt = str(sched.get("format") or "db").lower()
+        keep = int(sched.get("keep_last_n", 10) or 0)
+        fname = CloudBackupManager.build_backup_filename(use_fmt)
+        tmp_dir = tempfile.TemporaryDirectory(prefix="hst_sched_bkp_")
+        staged = os.path.join(tmp_dir.name, fname)
+        try:
+            self._stage_cloud_export(staged, use_fmt)
+        except Exception:
+            tmp_dir.cleanup()
+            return
+
+        self._auto_backup_busy = True
+
+        def _worker():
+            try:
+                ent = CloudBackupManager.upload_from_stage_file(staged, fname, target, cfg, db=self.db)
+                pruned = CloudBackupManager.prune_old_backups(target, cfg, keep_last_n=keep, db=self.db)
+                return ent, pruned
+            finally:
+                try:
+                    tmp_dir.cleanup()
+                except Exception:
+                    pass
+
+        def _done(res_tuple) -> None:
+            self._auto_backup_busy = False
+            if self._closing:
+                return
+            ent, pruned = res_tuple
+            import datetime
+            cfg_now = load_cloud_config(self.db)
+            cfg_now.setdefault("auto_schedule", {})["last_run_iso"] = (
+                datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+            )
+            from core.cloud_backup import save_cloud_config
+            save_cloud_config(self.db, cfg_now)
+            self.activity_drawer.add_notification(
+                "Scheduled Cloud Backup",
+                f"Backed up {ent.name} (pruned {len(pruned)} older)",
+                level="info",
+            )
+
+        def _err(_msg: str) -> None:
+            self._auto_backup_busy = False
+
+        self.worker_runner.submit(_worker, on_result=_done, on_error=_err)
 
     # ------------------------------------------------------------------
     # Scheduler Callbacks, Active Jobs & Telemetry
@@ -1470,6 +1813,21 @@ class MainWindow(QMainWindow):
         if self._hypervideo_mounted and self._hv_tab_hardware is not None:
             self._hv_tab_hardware.update_telemetry(telem)
 
+        self._last_telemetry = telem
+        self._evaluate_thermal_guard(telem)
+
+        if self.floating_hud is not None and self.floating_hud.isVisible():
+            with self.scheduler._lock:
+                active_cnt = len(self.scheduler._active_jobs)
+            self.floating_hud.update_telemetry(
+                telem,
+                thermal_paused=self._thermal_guard_paused,
+                active_jobs=active_cnt,
+            )
+
+        if self.tray_controller is not None:
+            self.tray_controller.set_tooltip(f"Hyper Set Tools • {pill_text}")
+
         dev_id = "0"
         dev_name = "System"
         enc_u = gpu_u = vram_u = vram_t = temp = 0.0
@@ -1541,9 +1899,178 @@ class MainWindow(QMainWindow):
         if self._hv_tab_active is not None:
             self._hv_tab_active.set_active_job(job_id)
 
+    def _get_bool_setting(self, key: str, default: bool = False) -> bool:
+        raw = self.db.get_setting(key, None)
+        if raw is None:
+            return default
+        return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+    def _evaluate_thermal_guard(self, telem) -> None:
+        enabled = self._get_bool_setting("thermal_guard_enabled", False)
+        if not enabled:
+            if self._thermal_guard_paused:
+                self._thermal_guard_paused = False
+                self.scheduler.resume_thermal_paused()
+                self._update_active_jobs_ui()
+            return
+
+        try:
+            threshold_c = float(max(65, min(105, int(self.db.get_setting("thermal_guard_temp_c", "85") or "85"))))
+        except (TypeError, ValueError):
+            threshold_c = 85.0
+
+        should_pause, reason = HardwareManager.evaluate_thermal_guard(
+            telem,
+            threshold_c=threshold_c,
+            hysteresis_c=5.0,
+            currently_paused=self._thermal_guard_paused,
+        )
+        if should_pause and not self._thermal_guard_paused:
+            self._thermal_guard_paused = True
+            paused_ids = self.scheduler.pause_all_active()
+            detail = f"{reason}. Paused {len(paused_ids)} active job(s)." if paused_ids else f"{reason}."
+            self.activity_drawer.add_notification("Thermal Guard Active", detail, level="warning")
+            self.toast_overlay.show_toast("Thermal Guard Active", detail, level="warning", duration_ms=6000)
+            if self.tray_controller is not None:
+                self.tray_controller.show_message("Thermal Guard Active", detail)
+            self._update_active_jobs_ui()
+            if self._hypervideo_mounted and self._hv_tab_queue is not None:
+                self._hv_tab_queue.refresh_queue()
+        elif not should_pause and self._thermal_guard_paused:
+            self._thermal_guard_paused = False
+            resumed_ids = self.scheduler.resume_thermal_paused()
+            detail = f"{reason}. Resumed {len(resumed_ids)} job(s)." if resumed_ids else f"{reason}."
+            self.activity_drawer.add_notification("Thermal Guard Resumed", detail, level="info")
+            self.toast_overlay.show_toast("Thermal Guard Cooled", detail, level="success", duration_ms=5000)
+            if self.tray_controller is not None:
+                self.tray_controller.show_message("Thermal Guard Cooled", detail)
+            self._update_active_jobs_ui()
+            if self._hypervideo_mounted and self._hv_tab_queue is not None:
+                self._hv_tab_queue.refresh_queue()
+
     # ------------------------------------------------------------------
-    # Lifecycle Events
+    # System Tray, Floating Telemetry / Jaap HUD & Lifecycle Events
     # ------------------------------------------------------------------
+
+    def restore_from_tray(self) -> None:
+        self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _ensure_floating_hud(self) -> FloatingTelemetryHUD:
+        if self.floating_hud is None:
+            self.floating_hud = FloatingTelemetryHUD(parent=None)
+            self.floating_hud.jaap_increment_requested.connect(self.quick_increment_jaap)
+            self.floating_hud.restore_hub_requested.connect(self._restore_hub_from_hud)
+            self.floating_hud.closed_by_user.connect(self._on_hud_closed)
+        return self.floating_hud
+
+    def _sync_hud_jaap_readout(self) -> None:
+        if self.floating_hud is None:
+            return
+        from core.mantra_jaap_engine import active_mantra, load_state_from_db
+
+        mantra_widget = self.tab_host.get_mounted("mantrajaap")
+        if mantra_widget is not None and hasattr(mantra_widget, "state"):
+            m = active_mantra(mantra_widget.state)
+        else:
+            m = active_mantra(load_state_from_db(self.db))
+        self.floating_hud.update_jaap_count(m.get("name", "Jaap"), int(m.get("count", 0)))
+
+    def toggle_floating_hud(self) -> None:
+        hud = self._ensure_floating_hud()
+        if hud.isVisible():
+            hud.hide()
+            if self.tray_controller is not None:
+                self.tray_controller.set_hud_visible(False)
+            return
+
+        self._sync_hud_jaap_readout()
+        with self.scheduler._lock:
+            active_cnt = len(self.scheduler._active_jobs)
+        hud.update_telemetry(
+            self._last_telemetry,
+            thermal_paused=self._thermal_guard_paused,
+            active_jobs=active_cnt,
+        )
+        hud.position_near_corner()
+        hud.show()
+        hud.raise_()
+        if self.tray_controller is not None:
+            self.tray_controller.set_hud_visible(True)
+
+    def _restore_hub_from_hud(self) -> None:
+        self.restore_from_tray()
+        self.switch_app("welcome")
+
+    def _on_hud_closed(self) -> None:
+        if self.tray_controller is not None:
+            self.tray_controller.set_hud_visible(False)
+
+    def quick_increment_jaap(self) -> None:
+        """Increment the active Mantra Jaap counter cleanly whether mounted or unmounted."""
+        from core.mantra_jaap_engine import (
+            DEFAULT_MALA_SIZE,
+            active_mantra,
+            increment_jaap,
+            load_state_from_db,
+            save_state_to_db,
+        )
+
+        mantra_widget = self.tab_host.get_mounted("mantrajaap")
+        if mantra_widget is not None and hasattr(mantra_widget, "_on_count_clicked"):
+            mantra_widget._on_count_clicked()
+            if hasattr(mantra_widget, "save_now"):
+                mantra_widget.save_now()
+            m = active_mantra(mantra_widget.state)
+            new_count = int(m.get("count", 0))
+            mala_size = max(1, int(m.get("malaSize") or DEFAULT_MALA_SIZE))
+            mala_completed = bool(m.get("malaEnabled", True) and new_count % mala_size == 0)
+        else:
+            state = load_state_from_db(self.db)
+            m = active_mantra(state)
+            new_count, mala_completed = increment_jaap(m)
+            save_state_to_db(self.db, state)
+
+        if self.floating_hud is not None:
+            self.floating_hud.update_jaap_count(m.get("name", "Jaap"), new_count)
+        if mala_completed and self.tray_controller is not None:
+            self.tray_controller.show_message(
+                "Mala Completed",
+                f"{m.get('name', 'Mantra')}: {new_count:,} jaap!",
+            )
+
+    def toggle_tray_queue_pause(self) -> None:
+        if not self._tray_queue_paused:
+            paused = self.scheduler.pause_queue_manual()
+            self._tray_queue_paused = True
+            if self.tray_controller is not None:
+                self.tray_controller.set_queue_paused(True)
+                self.tray_controller.show_message(
+                    "Queue Paused",
+                    f"Paused {len(paused)} active/queued job(s).",
+                )
+        else:
+            resumed = self.scheduler.resume_queue_manual()
+            self._tray_queue_paused = False
+            if self.tray_controller is not None:
+                self.tray_controller.set_queue_paused(False)
+                self.tray_controller.show_message(
+                    "Queue Resumed",
+                    f"Resumed {len(resumed)} job(s).",
+                )
+        self._update_active_jobs_ui()
+        if self._hypervideo_mounted and self._hv_tab_queue is not None:
+            self._hv_tab_queue.refresh_queue()
+
+    def quit_application(self) -> None:
+        """Explicitly quit the application even when minimize-to-tray is enabled."""
+        self._explicit_quit = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -1552,13 +2079,49 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def changeEvent(self, event) -> None:
+        if (
+            event.type() == QEvent.WindowStateChange
+            and self.isMinimized()
+            and not self._closing
+            and not self._explicit_quit
+            and self._get_bool_setting("minimize_to_tray", False)
+            and self.tray_controller is not None
+            and self.tray_controller.tray_available
+        ):
+            QTimer.singleShot(0, self.hide)
+        super().changeEvent(event)
+
     def closeEvent(self, event) -> None:
+        if (
+            not self._explicit_quit
+            and event.spontaneous()
+            and self._get_bool_setting("minimize_to_tray", False)
+            and self.tray_controller is not None
+            and self.tray_controller.tray_available
+        ):
+            event.ignore()
+            self.hide()
+            self.tray_controller.show_message(
+                "Hyper Set Tools",
+                "Running in system tray. Right-click the tray icon to restore or quit.",
+            )
+            return
+
         self._closing = True
         try:
-            for timer_attr in ("telemetry_timer", "_hw_boot_timer", "_recovery_timer"):
+            for timer_attr in ("telemetry_timer", "_hw_boot_timer", "_recovery_timer", "_auto_backup_timer"):
                 tmr = getattr(self, timer_attr, None)
                 if tmr is not None:
                     tmr.stop()
+
+            if getattr(self, "floating_hud", None) is not None:
+                self.floating_hud.hide()
+                self.floating_hud.close()
+                self.floating_hud.deleteLater()
+                self.floating_hud = None
+            if getattr(self, "tray_controller", None) is not None:
+                self.tray_controller.cleanup()
 
             if hasattr(self, "scheduler"):
                 self.scheduler.shutdown()
@@ -1574,6 +2137,22 @@ class MainWindow(QMainWindow):
 
             if hasattr(self, "db"):
                 self.db.flush_pending_settings()
+                try:
+                    from core.cloud_backup import CloudBackupScheduler, load_cloud_config, resolve_target_from_config
+
+                    cfg = load_cloud_config(self.db)
+                    sched_cfg = cfg.get("auto_schedule") or {}
+                    target = resolve_target_from_config(cfg) if sched_cfg.get("on_exit") else None
+                    if target is not None and target.kind == "local_folder":
+                        CloudBackupScheduler.run_backup_once(
+                            self.db,
+                            stage_export_fn=lambda p, f: (
+                                self.db.export_global_json(p) if f == "json" else self.db.export_global_db(p)
+                            ),
+                            target=target,
+                        )
+                except Exception:
+                    pass
                 self.db.close()
         except Exception:
             pass

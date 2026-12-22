@@ -19,7 +19,93 @@ from dataclasses import dataclass
 
 from core.audio import AudioEngine
 from core.verifier import OutputVerifier, VerificationReport
-from core.process_utils import get_silent_flags, find_ffmpeg_binary
+from core.process_utils import get_silent_flags, find_ffmpeg_binary, run_silent
+
+CROP_PRESET_RATIOS: Dict[str, tuple[int, int]] = {
+    "16:9": (16, 9),
+    "9:16": (9, 16),
+    "1:1": (1, 1),
+    "4:3": (4, 3),
+}
+
+
+def normalize_crop_preset(crop_preset: Optional[str]) -> str:
+    """Normalize crop preset labels (e.g. '16:9 Landscape') to canonical keys."""
+    raw = str(crop_preset or "").strip().lower()
+    if not raw or raw.startswith("none"):
+        return "none"
+    token = raw.split()[0]
+    return token if token in CROP_PRESET_RATIOS else "none"
+
+
+def build_crop_filter(crop_preset: Optional[str]) -> Optional[str]:
+    """Build an FFmpeg center-crop filter string for the given aspect preset."""
+    key = normalize_crop_preset(crop_preset)
+    if key == "none":
+        return None
+    rw, rh = CROP_PRESET_RATIOS[key]
+    return (
+        f"crop='trunc(min(iw,ih*{rw}/{rh})/2)*2':"
+        f"'trunc(min(ih,iw*{rh}/{rw})/2)*2':"
+        f"'(iw-ow)/2':'(ih-oh)/2'"
+    )
+
+
+def compute_target_video_bitrate_kbps(
+    target_mb: float,
+    effective_duration_sec: float,
+    audio_kbps: int = 128,
+    min_video_kbps: int = 120,
+) -> int:
+    """Compute target video bitrate (kbps) to fit an output duration inside target_mb."""
+    target = float(target_mb or 0.0)
+    if not math.isfinite(target) or target <= 0.0:
+        return 0
+    dur = float(effective_duration_sec or 0.0)
+    if not math.isfinite(dur) or dur <= 0.0:
+        return max(1, int(min_video_kbps))
+    total_kbps = (target * 8192.0) / dur
+    video_kbps = int(round(total_kbps - max(0, int(audio_kbps))))
+    return max(int(min_video_kbps), video_kbps)
+
+
+def extract_preview_thumbnail(
+    ffmpeg_bin: Optional[str],
+    video_path: str,
+    timestamp_sec: float,
+    out_img_path: str,
+) -> str:
+    """Extract a single preview JPEG/PNG frame from video_path at timestamp_sec."""
+    if not video_path or not os.path.isfile(video_path):
+        raise FileNotFoundError(f"Video file not found: {video_path}")
+    bin_path = ffmpeg_bin or find_ffmpeg_binary("ffmpeg")
+    out_abs = os.path.abspath(out_img_path)
+    os.makedirs(os.path.dirname(out_abs), exist_ok=True)
+    ts = max(0.0, float(timestamp_sec or 0.0))
+    res = run_silent(
+        [
+            bin_path,
+            "-y",
+            "-ss",
+            f"{ts:.3f}",
+            "-i",
+            video_path,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "2",
+            out_img_path,
+        ],
+        timeout=15.0,
+    )
+    if res.returncode != 0 or not os.path.isfile(out_img_path) or os.path.getsize(out_img_path) == 0:
+        err = (res.stderr or "").strip()
+        raise RuntimeError(f"Preview frame extraction failed (code {res.returncode}): {err}")
+    return out_img_path
+
+
+def _format_sec(val: float) -> str:
+    return f"{val:.3f}".rstrip("0").rstrip(".") or "0"
 
 if TYPE_CHECKING:
     from core.database import JobDatabase
@@ -193,9 +279,22 @@ class VideoEngine:
         }
 
     @staticmethod
-    def build_encoder_options(codec: str, preset: str, crf: int, gpu_index: Optional[int] = None) -> List[str]:
+    def build_encoder_options(
+        codec: str,
+        preset: str,
+        crf: int,
+        gpu_index: Optional[int] = None,
+        target_video_kbps: Optional[int] = None,
+    ) -> List[str]:
         """Build vendor-compatible options for NVENC, AMF, QSV, VideoToolbox, and CPU encoders."""
         opts = ["-c:v", codec]
+        kbps = int(target_video_kbps) if target_video_kbps else 0
+        rate_opts: List[str] = []
+        if kbps > 0:
+            maxrate = max(kbps, int(round(kbps * 1.25)))
+            bufsize = kbps * 2
+            rate_opts = ["-b:v", f"{kbps}k", "-maxrate", f"{maxrate}k", "-bufsize", f"{bufsize}k"]
+
         if "nvenc" in codec:
             if gpu_index is not None and gpu_index >= 0:
                 opts += ["-gpu", str(gpu_index)]
@@ -204,20 +303,31 @@ class VideoEngine:
                 nvenc_preset = "p1"
             elif preset == "veryfast":
                 nvenc_preset = "p2"
-            opts += ["-preset", nvenc_preset, "-cq", str(crf)]
+            opts += ["-preset", nvenc_preset]
+            opts += rate_opts if rate_opts else ["-cq", str(crf)]
         elif "amf" in codec:
             # AMF quality options: speed, balanced, quality
             amf_quality = "speed" if preset in ("ultrafast", "veryfast", "fast") else ("balanced" if preset == "medium" else "quality")
-            opts += ["-usage", "transcoding", "-quality", amf_quality, "-rc", "cqp", "-qp_i", str(crf), "-qp_p", str(crf)]
+            opts += ["-usage", "transcoding", "-quality", amf_quality]
+            if rate_opts:
+                opts += ["-rc", "vbr_latency"] + rate_opts
+            else:
+                opts += ["-rc", "cqp", "-qp_i", str(crf), "-qp_p", str(crf)]
         elif "qsv" in codec:
             qsv_preset = "veryfast" if preset == "ultrafast" else preset
-            opts += ["-preset", qsv_preset, "-global_quality", str(crf)]
+            opts += ["-preset", qsv_preset]
+            opts += rate_opts if rate_opts else ["-global_quality", str(crf)]
         elif "videotoolbox" in codec:
-            # Apple VideoToolbox uses -q:v (1..100, higher is better quality)
-            vt_quality = max(1, min(100, int(round(100 - crf * 1.5))))
-            opts += ["-q:v", str(vt_quality), "-allow_sw", "1"]
+            if rate_opts:
+                opts += rate_opts + ["-allow_sw", "1"]
+            else:
+                # Apple VideoToolbox uses -q:v (1..100, higher is better quality)
+                vt_quality = max(1, min(100, int(round(100 - crf * 1.5))))
+                opts += ["-q:v", str(vt_quality), "-allow_sw", "1"]
         else:
-            opts += ["-preset", preset, "-crf", str(crf), "-threads", "0"]
+            opts += ["-preset", preset]
+            opts += rate_opts if rate_opts else ["-crf", str(crf)]
+            opts += ["-threads", "0"]
         return opts
 
     @staticmethod
@@ -386,6 +496,112 @@ class VideoEngine:
             controller.close()
             raise e
 
+    def build_speedup_command(
+        self,
+        input_file: str,
+        output_file: str,
+        speed_factor: float,
+        codec: str,
+        preset: str = "fast",
+        crf: int = 28,
+        include_audio: bool = True,
+        audio_boost_percent: float = 150.0,
+        audio_limiter: bool = True,
+        audio_loudnorm: bool = False,
+        gpu_index: Optional[int] = None,
+        input_duration_sec: Optional[float] = None,
+        round_idx: int = 1,
+        options: Optional[Dict[str, Any]] = None,
+        job: Optional[Dict[str, Any]] = None,
+    ) -> tuple[List[str], float, float]:
+        """Build FFmpeg CLI command for speedup round with optional trim, crop, and target-MB bitrate."""
+        opts: Dict[str, Any] = {**(job or {}), **(options or {})}
+        if input_duration_sec is None:
+            input_duration = self.probe_video_duration(input_file) if os.path.isfile(input_file) else 0.0
+        else:
+            input_duration = float(input_duration_sec)
+
+        apply_pre_edits = (round_idx == 1)
+        trim_start = max(0.0, float(opts.get("trim_start_sec") or 0.0)) if apply_pre_edits else 0.0
+        trim_end = max(0.0, float(opts.get("trim_end_sec") or 0.0)) if apply_pre_edits else 0.0
+        crop_preset = normalize_crop_preset(opts.get("crop_preset")) if apply_pre_edits else "none"
+        target_size_mb = max(0.0, float(opts.get("target_size_mb") or 0.0))
+
+        # Compute trimmed input window duration
+        if trim_end > trim_start:
+            effective_in = (min(input_duration, trim_end) if input_duration > 0 else trim_end) - trim_start
+            effective_in = max(0.05, effective_in)
+        elif trim_start > 0 and input_duration > 0:
+            effective_in = max(0.05, input_duration - trim_start)
+        else:
+            effective_in = input_duration
+
+        expected_duration = effective_in / speed_factor if (speed_factor > 0 and effective_in > 0) else effective_in
+
+        v_filters = [f"setpts=PTS/{speed_factor}"]
+        crop_filter = build_crop_filter(crop_preset)
+        if crop_filter:
+            v_filters.append(crop_filter)
+        video_filter = ",".join(v_filters)
+
+        audio_filter_str = None
+        if include_audio:
+            audio_filter_str = AudioEngine.build_audio_filter(
+                speed_factor=speed_factor,
+                boost_percent=audio_boost_percent,
+                enable_limiter=audio_limiter,
+                enable_loudnorm=audio_loudnorm
+            )
+
+        target_video_kbps: Optional[int] = None
+        if target_size_mb > 0 and expected_duration > 0:
+            join_times = max(1, int(opts.get("join_times") or 1))
+            full_repeats = max(1, int(opts.get("full_repeats") or 1))
+            if round_idx == 1 and (join_times > 1 or full_repeats > 1):
+                try:
+                    total_repeats = float(join_times ** full_repeats) if full_repeats * math.log10(join_times) < 9 else 1e9
+                except Exception:
+                    total_repeats = 1.0
+            else:
+                total_repeats = 1.0
+            total_out_dur = expected_duration * total_repeats
+            audio_kbps = 192 if audio_filter_str else 0
+            target_video_kbps = compute_target_video_bitrate_kbps(
+                target_mb=target_size_mb,
+                effective_duration_sec=total_out_dur,
+                audio_kbps=audio_kbps,
+            )
+
+        cmd: List[str] = [
+            self.ffmpeg_bin, "-y",
+            "-threads", "0",
+            "-filter_threads", "0",
+        ]
+        if trim_start > 0:
+            cmd += ["-ss", _format_sec(trim_start)]
+        if trim_end > trim_start:
+            cmd += ["-to", _format_sec(trim_end)]
+
+        cmd += [
+            "-i", input_file,
+            "-filter:v", video_filter,
+        ]
+
+        if audio_filter_str:
+            cmd += ["-filter:a", audio_filter_str, "-c:a", "aac", "-b:a", "192k"]
+        else:
+            cmd += ["-an"]
+
+        cmd += self.build_encoder_options(
+            codec,
+            preset,
+            crf,
+            gpu_index,
+            target_video_kbps=target_video_kbps,
+        )
+        cmd.append(output_file)
+        return cmd, effective_in, expected_duration
+
     def execute_speedup_round(
         self,
         input_file: str,
@@ -404,46 +620,35 @@ class VideoEngine:
         on_progress: Optional[Callable[[JobProgress], None]] = None,
         on_log: Optional[Callable[[str], None]] = None,
         process_holder: Optional[List[Optional[FFmpegProcessController]]] = None,
-        cancel_event: Optional[threading.Event] = None
+        cancel_event: Optional[threading.Event] = None,
+        options: Optional[Dict[str, Any]] = None,
+        job: Optional[Dict[str, Any]] = None,
     ) -> VerificationReport:
         """
-        Step 1: Speed up video and audio.
+        Step 1: Speed up video and audio (with optional pre-queue trim, crop, and target-MB bitrate).
         """
         input_duration = self.probe_video_duration(input_file)
-        expected_duration = input_duration / speed_factor if speed_factor > 0 else input_duration
-
-        # Video filter
-        video_filter = f"setpts=PTS/{speed_factor}"
-
-        # Audio filter
-        audio_filter_str = None
-        if include_audio:
-            audio_filter_str = AudioEngine.build_audio_filter(
-                speed_factor=speed_factor,
-                boost_percent=audio_boost_percent,
-                enable_limiter=audio_limiter,
-                enable_loudnorm=audio_loudnorm
-            )
-
-        cmd = [
-            self.ffmpeg_bin, "-y",
-            "-threads", "0",
-            "-filter_threads", "0",
-            "-i", input_file,
-            "-filter:v", video_filter
-        ]
-
-        if audio_filter_str:
-            cmd += ["-filter:a", audio_filter_str, "-c:a", "aac", "-b:a", "192k"]
-        else:
-            cmd += ["-an"]
-
-        cmd += self.build_encoder_options(codec, preset, crf, gpu_index)
-        cmd.append(output_file)
+        cmd, effective_in, expected_duration = self.build_speedup_command(
+            input_file=input_file,
+            output_file=output_file,
+            speed_factor=speed_factor,
+            codec=codec,
+            preset=preset,
+            crf=crf,
+            include_audio=include_audio,
+            audio_boost_percent=audio_boost_percent,
+            audio_limiter=audio_limiter,
+            audio_loudnorm=audio_loudnorm,
+            gpu_index=gpu_index,
+            input_duration_sec=input_duration,
+            round_idx=round_idx,
+            options=options,
+            job=job,
+        )
 
         self.run_ffmpeg_with_progress(
             cmd=cmd,
-            expected_duration_sec=input_duration,
+            expected_duration_sec=effective_in if effective_in > 0 else input_duration,
             job_id=job_id,
             round_idx=round_idx,
             step_name="speedup",

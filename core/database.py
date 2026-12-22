@@ -248,8 +248,23 @@ class JobDatabase:
 
         chain_action = str(params.get("chain_action") or "none")
         raw_chain_cfg = params.get("chain_config_json", "{}")
+        has_extra = any(k in params for k in ("trim_start_sec", "trim_end_sec", "crop_preset", "target_size_mb"))
         if isinstance(raw_chain_cfg, dict):
-            chain_config_json = json.dumps(raw_chain_cfg, ensure_ascii=False)
+            chain_cfg_dict = dict(raw_chain_cfg)
+            for extra_key in ("trim_start_sec", "trim_end_sec", "crop_preset", "target_size_mb"):
+                if extra_key in params:
+                    chain_cfg_dict[extra_key] = params[extra_key]
+            chain_config_json = json.dumps(chain_cfg_dict, ensure_ascii=False)
+        elif has_extra:
+            try:
+                parsed = json.loads(str(raw_chain_cfg or "{}"))
+                chain_cfg_dict = parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                chain_cfg_dict = {}
+            for extra_key in ("trim_start_sec", "trim_end_sec", "crop_preset", "target_size_mb"):
+                if extra_key in params:
+                    chain_cfg_dict[extra_key] = params[extra_key]
+            chain_config_json = json.dumps(chain_cfg_dict, ensure_ascii=False)
         elif raw_chain_cfg is None or raw_chain_cfg == "":
             chain_config_json = "{}"
         else:
@@ -333,13 +348,34 @@ class JobDatabase:
             with conn:
                 conn.execute(sql, values)
 
+    @staticmethod
+    def _hydrate_job_row(row: Any) -> Dict[str, Any]:
+        """Convert a jobs row to a dict and expose extended JSON options as top-level keys."""
+        d = dict(row)
+        cfg: Dict[str, Any] = {}
+        raw_cfg = d.get("chain_config_json")
+        if isinstance(raw_cfg, dict):
+            cfg = raw_cfg
+        elif isinstance(raw_cfg, str) and raw_cfg.strip():
+            try:
+                parsed = json.loads(raw_cfg)
+                if isinstance(parsed, dict):
+                    cfg = parsed
+            except Exception:
+                cfg = {}
+        d.setdefault("trim_start_sec", float(cfg.get("trim_start_sec") or 0.0))
+        d.setdefault("trim_end_sec", float(cfg.get("trim_end_sec") or 0.0))
+        d.setdefault("crop_preset", str(cfg.get("crop_preset") or "none"))
+        d.setdefault("target_size_mb", float(cfg.get("target_size_mb") or 0.0))
+        return d
+
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         """Get single job dictionary."""
         with self._lock:
             conn = self.get_connection()
             cur = conn.execute("SELECT * FROM jobs WHERE id = ?;", (job_id,))
             row = cur.fetchone()
-            return dict(row) if row else None
+            return self._hydrate_job_row(row) if row else None
 
     def get_all_jobs(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
         """List jobs ordered by creation time descending."""
@@ -349,7 +385,7 @@ class JobDatabase:
                 cur = conn.execute("SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC;", (status,))
             else:
                 cur = conn.execute("SELECT * FROM jobs ORDER BY created_at DESC;")
-            return [dict(r) for r in cur.fetchall()]
+            return [self._hydrate_job_row(r) for r in cur.fetchall()]
 
     def delete_job(self, job_id: str) -> None:
         """Delete job and its rounds."""

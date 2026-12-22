@@ -525,3 +525,174 @@ def test_mantra_reader_mode_full_left_text_and_counting(qapp, tmp_path):
     assert mj2.card_history.isVisible() is True
     assert mj2.edit_mantra_text.isReadOnly() is False
     win2.close()
+
+
+def test_practice_heatmap_aggregation_line_tracker_and_ambient_wav(tmp_path):
+    import datetime
+    import wave
+    from core.mantra_jaap_engine import (
+        SoundChimePlayer,
+        compute_highlighted_line,
+        compute_practice_heatmap,
+        normalize_state,
+        set_ambient_sound,
+        set_highlight_every_n,
+    )
+
+    state = create_starter_state()
+    m1 = active_mantra(state)
+    m2 = create_mantra(state, "Second", "Line 1\n\nLine 2\nLine 3")
+
+    today = datetime.date(2026, 12, 22)
+    d1 = (today - datetime.timedelta(days=1)).isoformat()
+    d2 = (today - datetime.timedelta(days=10)).isoformat()
+    d_old = (today - datetime.timedelta(days=400)).isoformat()
+
+    m1["dailyCounts"] = {today.isoformat(): 108, d1: 54, d_old: 999}
+    m2["dailyCounts"] = {today.isoformat(): 27, d2: 108}
+    extra_mc6 = {today.isoformat(): 15.0, d1: 10.0}
+
+    heatmap = compute_practice_heatmap(state, days=365, today_date=today, date_counts=extra_mc6)
+    assert len(heatmap) == 365
+    assert heatmap[0][0] == (today - datetime.timedelta(days=364)).isoformat()
+    assert heatmap[-1] == (today.isoformat(), 150)  # 108 + 27 + 15
+    by_date = dict(heatmap)
+    assert by_date[d1] == 64  # 54 + 10
+    assert by_date[d2] == 108
+    assert d_old not in by_date
+
+    # normalize_state + helpers for highlightEveryN (0..108, default 1, 0 preserved) & ambientSound
+    norm_default = normalize_state(create_starter_state())
+    assert norm_default["highlightEveryN"] == 1
+    assert norm_default["ambientSound"] == ""
+
+    assert set_highlight_every_n(norm_default, 0) == 0
+    assert normalize_state(norm_default)["highlightEveryN"] == 0  # 0 must NOT revert to 1!
+    assert set_highlight_every_n(norm_default, 999) == 108
+    assert set_highlight_every_n(norm_default, -5) == 0
+
+    assert set_ambient_sound(norm_default, "bowl") == "bowl"
+    assert set_ambient_sound(norm_default, "TANPURA") == "tanpura"
+    assert set_ambient_sound(norm_default, "invalid_noise") == ""
+
+    # Verse line highlighting skips blank lines: blocks [0, 2, 3]
+    verse = "Line 1\n\nLine 2\nLine 3"
+    assert compute_highlighted_line(verse, count=0, every_n=0) is None
+    assert compute_highlighted_line("  \n\n ", count=0, every_n=1) is None
+    assert compute_highlighted_line(verse, count=0, every_n=2) == 0
+    assert compute_highlighted_line(verse, count=1, every_n=2) == 0
+    assert compute_highlighted_line(verse, count=2, every_n=2) == 2
+    assert compute_highlighted_line(verse, count=4, every_n=2) == 3
+    assert compute_highlighted_line(verse, count=6, every_n=2) == 0
+
+    # Ambient synth wav generation + playback state (headless-safe)
+    player = SoundChimePlayer()
+    assert player.is_ambient_playing() is False
+    assert player.start_ambient("bowl") is True
+    assert player.is_ambient_playing() is True
+    assert player.ambient_kind() == "bowl"
+    bowl_wav = player._ambient_wav_paths.get("bowl")
+    assert bowl_wav and os.path.isfile(bowl_wav)
+    with wave.open(bowl_wav, "rb") as wf:
+        assert wf.getnchannels() == 1
+        assert wf.getnframes() > 22050
+
+    assert player.toggle_ambient("tanpura", True) is True
+    assert player.is_ambient_playing() is True
+    assert player.ambient_kind() == "tanpura"
+    tanpura_wav = player._ambient_wav_paths.get("tanpura")
+    assert tanpura_wav and os.path.isfile(tanpura_wav)
+    with wave.open(tanpura_wav, "rb") as wf:
+        assert wf.getnframes() > 22050
+
+    player.stop_ambient()
+    assert player.is_ambient_playing() is False
+    assert player.ambient_kind() == ""
+
+
+def test_read_view_line_tracker_ambient_and_heatmap_gui(qapp, tmp_path):
+    from core.mantra_jaap_engine import compute_practice_heatmap
+    from gui.components import set_current_theme
+    from gui.tab_hyper_mantra import HyperMantraWorkspace
+    from gui.tab_mantra_jaap import MantraHeatmapDialog, MantraHeatmapWidget
+
+    db_path = str(tmp_path / "mantra_v5_features.db")
+    win = MainWindow(db_path=db_path)
+    win.show()
+    win.switch_app("mantra")
+    qapp.processEvents()
+
+    mj = win.mantra_workspace
+    mj.edit_mantra_text.setPlainText("Verse 1\n\nVerse 2\nVerse 3")
+    mj.btn_reader_mode.setChecked(True)
+    qapp.processEvents()
+
+    # Select Every 2 in combo_line_tracker
+    idx_2 = mj.combo_line_tracker.findData(2)
+    assert idx_2 >= 0
+    mj.combo_line_tracker.setCurrentIndex(idx_2)
+    qapp.processEvents()
+    assert mj.state["highlightEveryN"] == 2
+    assert len(mj.edit_mantra_text.extraSelections()) == 1
+    assert mj.edit_mantra_text.extraSelections()[0].cursor.blockNumber() == 0
+
+    # Count +2 -> advances to block 2 ("Verse 2")
+    mj.btn_count.click()
+    mj.btn_count.click()
+    qapp.processEvents()
+    assert len(mj.edit_mantra_text.extraSelections()) == 1
+    assert mj.edit_mantra_text.extraSelections()[0].cursor.blockNumber() == 2
+
+    # Off clears extraSelections
+    idx_0 = mj.combo_line_tracker.findData(0)
+    mj.combo_line_tracker.setCurrentIndex(idx_0)
+    qapp.processEvents()
+    assert mj.edit_mantra_text.extraSelections() == []
+
+    # Ambient selector starts & stops cleanly on shutdown
+    idx_bowl = mj.combo_ambient.findData("bowl")
+    assert idx_bowl >= 0
+    mj.combo_ambient.setCurrentIndex(idx_bowl)
+    qapp.processEvents()
+    assert mj.state["ambientSound"] == "bowl"
+    assert mj.chime.is_ambient_playing() is True
+
+    # MantraHeatmapWidget renders cleanly across all 4 themes
+    assert hasattr(mj, "btn_heatmap")
+    hm_data = compute_practice_heatmap(mj.state, days=365)
+    hm_widget = MantraHeatmapWidget(hm_data)
+    hm_widget.resize(780, 160)
+    for theme_name in ("dark", "light", "liquid_glass", "neumorphism"):
+        set_current_theme(theme_name)
+        hm_widget.grab()  # triggers QPainter paintEvent cleanly
+    set_current_theme("dark")
+    hm_dlg = MantraHeatmapDialog(hm_data, title="Test Heatmap", parent=mj)
+    hm_dlg.close()
+
+    # Re-enable Every 3 and verify persistence across MainWindow close/reopen
+    idx_3 = mj.combo_line_tracker.findData(3)
+    mj.combo_line_tracker.setCurrentIndex(idx_3)
+    qapp.processEvents()
+
+    # HyperMantraWorkspace heatmap integration combines MC6 + mantra_jaap_state
+    mj.save_now()
+    hm_ws = HyperMantraWorkspace(win.db)
+    hm_ws.edit_mantra.setText("Om")
+    hm_ws._on_set_mantra()
+    hm_ws.engine.apply_single_repeat()
+    hm_ws.flush_to_db()
+    assert hasattr(hm_ws, "btn_heatmap")
+    combined_hm = hm_ws._build_combined_heatmap_entries()
+    assert len(combined_hm) == 365
+    assert combined_hm[-1][1] >= 3  # 2 from Mantra Jaap + 1 from MC6
+    hm_ws.dispose_workspace()
+
+    mj.shutdown()
+    assert mj.chime.is_ambient_playing() is False
+    win.close()
+
+    win2 = MainWindow(db_path=db_path)
+    assert win2.mantra_workspace.state["highlightEveryN"] == 3
+    assert win2.mantra_workspace.state["ambientSound"] == "bowl"
+    win2.close()
+

@@ -1,9 +1,14 @@
 """Core engine for Text Writer — freeze-proof rolling page Markdown notebook."""
 
 from __future__ import annotations
+import base64
 import colorsys
+import hashlib
+import hmac
+import json
 import os
 import queue
+import secrets
 import threading
 import random
 from dataclasses import dataclass
@@ -15,6 +20,10 @@ DEFAULT_PAGES = 3
 MIN_PAGES = 2
 MAX_PAGES = 100
 PAGE_LIMIT_OPTIONS = (2, 3, 5, 10, 15, 25, 50, 100)
+VAULT_PREFIX = "HSTVAULT1:"
+_VAULT_ITERATIONS = 120_000
+_VAULT_SALT_BYTES = 16
+_VAULT_AUTH_DOMAIN = b"HSTVAULT1|"
 
 _GOLDEN_CONJUGATE = 0.6180339887498949
 
@@ -190,3 +199,105 @@ class PurgedArchiveWriter:
         if self._thread and self._thread.is_alive():
             self._queue.put(None)
             self._thread.join(timeout=timeout)
+
+
+def _derive_vault_keys(
+    passphrase: str,
+    salt: bytes,
+    iterations: int = _VAULT_ITERATIONS,
+) -> Tuple[bytes, bytes]:
+    """Derive separate 32-byte encryption and MAC keys via PBKDF2-HMAC-SHA256."""
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        passphrase.encode("utf-8"),
+        salt,
+        iterations,
+        dklen=64,
+    )
+    return dk[:32], dk[32:64]
+
+
+def _xor_keystream(data: bytes, enc_key: bytes) -> bytes:
+    """Apply counter-mode SHA-256 XOR keystream to arbitrary-length bytes."""
+    if not data:
+        return b""
+    n = len(data)
+    blocks_needed = (n + 31) // 32
+    keystream = b"".join(
+        hashlib.sha256(enc_key + counter.to_bytes(8, "big")).digest()
+        for counter in range(blocks_needed)
+    )[:n]
+    xored = int.from_bytes(data, "big") ^ int.from_bytes(keystream, "big")
+    return xored.to_bytes(n, "big")
+
+
+def _compute_vault_mac(mac_key: bytes, salt: bytes, iterations: int, ciphertext: bytes) -> bytes:
+    """Compute HMAC-SHA256 integrity tag covering version domain, salt, iteration count, and ciphertext."""
+    msg = _VAULT_AUTH_DOMAIN + salt + iterations.to_bytes(4, "big") + ciphertext
+    return hmac.new(mac_key, msg, hashlib.sha256).digest()
+
+
+def is_vault_locked_payload(text: str) -> bool:
+    """Return True when text carries an encrypted Note Vault payload prefix."""
+    return isinstance(text, str) and text.startswith(VAULT_PREFIX)
+
+
+def seal_note_vault(plaintext: str, passphrase: str) -> str:
+    """Encrypt and authenticate plaintext note content with PBKDF2-SHA256 + HMAC-SHA256."""
+    if not isinstance(passphrase, str) or not passphrase:
+        raise ValueError("Passphrase must not be empty.")
+    if not isinstance(plaintext, str):
+        raise ValueError("Plaintext must be a string.")
+
+    salt = secrets.token_bytes(_VAULT_SALT_BYTES)
+    enc_key, mac_key = _derive_vault_keys(passphrase, salt, _VAULT_ITERATIONS)
+    pt_bytes = plaintext.encode("utf-8")
+    ct_bytes = _xor_keystream(pt_bytes, enc_key)
+    tag = _compute_vault_mac(mac_key, salt, _VAULT_ITERATIONS, ct_bytes)
+
+    payload = {
+        "v": 1,
+        "iter": _VAULT_ITERATIONS,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "ct": base64.b64encode(ct_bytes).decode("ascii"),
+        "mac": base64.b64encode(tag).decode("ascii"),
+    }
+    encoded = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).decode("ascii")
+    return f"{VAULT_PREFIX}{encoded}"
+
+
+def unseal_note_vault(token: str, passphrase: str) -> str:
+    """Verify HMAC-SHA256 tag and decrypt a sealed Note Vault payload, failing closed on mismatch."""
+    err_msg = "Invalid passphrase or corrupted vault note"
+    if not is_vault_locked_payload(token) or not isinstance(passphrase, str) or not passphrase:
+        raise ValueError(err_msg)
+
+    raw_b64 = token[len(VAULT_PREFIX):]
+    try:
+        raw_json = base64.urlsafe_b64decode(raw_b64.encode("ascii"))
+        payload = json.loads(raw_json.decode("utf-8"))
+        if not isinstance(payload, dict) or payload.get("v") != 1:
+            raise ValueError(err_msg)
+        iterations = payload.get("iter")
+        if not isinstance(iterations, int) or isinstance(iterations, bool) or not (10_000 <= iterations <= 5_000_000):
+            raise ValueError(err_msg)
+        salt = base64.b64decode(str(payload["salt"]).encode("ascii"), validate=True)
+        ct_bytes = base64.b64decode(str(payload["ct"]).encode("ascii"), validate=True)
+        tag = base64.b64decode(str(payload["mac"]).encode("ascii"), validate=True)
+        if len(salt) != _VAULT_SALT_BYTES or len(tag) != 32:
+            raise ValueError(err_msg)
+    except Exception as exc:
+        raise ValueError(err_msg) from exc
+
+    enc_key, mac_key = _derive_vault_keys(passphrase, salt, iterations)
+    expected_tag = _compute_vault_mac(mac_key, salt, iterations, ct_bytes)
+    if not hmac.compare_digest(expected_tag, tag):
+        raise ValueError(err_msg)
+
+    pt_bytes = _xor_keystream(ct_bytes, enc_key)
+    try:
+        return pt_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(err_msg) from exc

@@ -49,6 +49,9 @@ from core.spreadsheet_engine import (
     evaluate_conditional_rules,
     extract_chart_series,
     get_validation_choices,
+    build_pivot_summary,
+    evaluate_sparkline_series,
+    parse_table_text,
 )
 from gui.main_window import MainWindow
 
@@ -414,3 +417,214 @@ def test_v240_formulas_autofill_condformat_validation_freeze_charts(qapp, tmp_pa
     assert len(sh2.get("condRules", [])) == 1
     assert get_validation_choices(sh2, 1, 2) == ["Open", "Closed", "Hold"]
     win2.close()
+
+
+def test_v5_named_ranges_sparkline_pivot_and_table_parse(tmp_path):
+    from core.spreadsheet_engine import normalize_workbook
+
+    # 1. Backwards-compatible default when absent from legacy workbook JSON
+    legacy_wb = normalize_workbook({"id": "legacy1", "name": "Legacy", "sheets": []})
+    assert legacy_wb["named_ranges"] == {}
+
+    wb = create_starter_workbook("v5 Analytics")
+    assert wb["named_ranges"] == {}
+    s1 = active_sheet(wb)
+    s2 = add_sheet(wb, "Rates")
+    wb["activeSheetId"] = s1["id"]
+
+    s2["cells"] = {"A1": {"raw": "100"}, "A2": {"raw": "200"}}
+    s1["cells"] = {
+        "A1": {"raw": "10"},
+        "A2": {"raw": "25"},
+        "A3": {"raw": "15"},
+        "A4": {"raw": "50"},
+        "B1": {"raw": "2"},
+        "C1": {"raw": "=SUM(SALES)"},
+        "C2": {"raw": "=AVERAGE(Sales)"},
+        "C3": {"raw": "=MAX(sales)"},
+        "C4": {"raw": "=SUM(rates_col) + tax"},
+        "D1": {"raw": "=SPARKLINE(A1:A4)"},
+        "D2": {"raw": '=SPARKLINE(Sales, "bar")'},
+    }
+    wb["named_ranges"] = {
+        "SALES": "A1:A4",
+        "Rates_Col": "Rates!A1:A2",
+        "TAX": "B1",
+    }
+
+    ev = evaluate_sheet(wb, s1["id"])
+    assert ev["C1"]["numeric"] == 100.0
+    assert ev["C2"]["numeric"] == 25.0
+    assert ev["C3"]["numeric"] == 50.0
+    assert ev["C4"]["numeric"] == 302.0
+
+    # Sparkline cell evaluation & helper
+    assert ev["D1"]["error"] is None
+    assert ev["D1"]["value"] == {"__sparkline__": True, "values": [10.0, 25.0, 15.0, 50.0], "mode": "line"}
+    assert ev["D2"]["value"] == {"__sparkline__": True, "values": [10.0, 25.0, 15.0, 50.0], "mode": "bar"}
+    assert evaluate_sparkline_series(s1, "=SPARKLINE(A1:A4)") == ([10.0, 25.0, 15.0, 50.0], "line")
+    assert evaluate_sparkline_series(s1, '=SPARKLINE(A1:A4, "bar")') == ([10.0, 25.0, 15.0, 50.0], "bar")
+    assert evaluate_sparkline_series(wb, '=SPARKLINE(Sales, "bar")') == ([10.0, 25.0, 15.0, 50.0], "bar")
+
+    # SQLite & JSON roundtrip of named_ranges
+    raw_json = export_workbook_to_json(wb)
+    wb_json = import_json_to_workbook(raw_json)
+    assert wb_json["named_ranges"]["SALES"] == "A1:A4"
+    assert wb_json["named_ranges"]["RATES_COL"] == "Rates!A1:A2"
+
+    db_file = str(tmp_path / "v5_sheets.db")
+    db = JobDatabase(db_file)
+    save_workbook_to_db(db, wb, set_active=True)
+    reloaded = load_workbook_from_db(db, wb["id"])
+    assert reloaded["named_ranges"]["SALES"] == "A1:A4"
+    db.close()
+
+    # 2. Pivot summary aggregations
+    rows = [
+        ["Region", "Revenue"],
+        ["West", "120"],
+        ["East", "80"],
+        ["West", "30"],
+        ["North", "200"],
+        ["East", "20"],
+    ]
+    assert build_pivot_summary(rows, 0, 1, "SUM") == [
+        ["Region", "SUM(Revenue)"],
+        ["East", 100.0],
+        ["North", 200.0],
+        ["West", 150.0],
+    ]
+    assert build_pivot_summary(rows, 0, 1, "AVG") == [
+        ["Region", "AVG(Revenue)"],
+        ["East", 50.0],
+        ["North", 200.0],
+        ["West", 75.0],
+    ]
+    assert build_pivot_summary(rows, 0, 1, "COUNT") == [
+        ["Region", "COUNT(Revenue)"],
+        ["East", 2],
+        ["North", 1],
+        ["West", 2],
+    ]
+    assert build_pivot_summary(rows, 0, 1, "MIN") == [
+        ["Region", "MIN(Revenue)"],
+        ["East", 20.0],
+        ["North", 200.0],
+        ["West", 30.0],
+    ]
+    assert build_pivot_summary(rows, 0, 1, "MAX") == [
+        ["Region", "MAX(Revenue)"],
+        ["East", 80.0],
+        ["North", 200.0],
+        ["West", 120.0],
+    ]
+
+    # 3. CSV / TSV / Markdown pipe table parser
+    md_table = (
+        "| Item | Qty | Price |\n"
+        "| :--- | ---: | ---: |\n"
+        "| Apple | 3 | 1.50 |\n"
+        "| Banana | 5 | 0.90 |\n"
+    )
+    assert parse_table_text(md_table) == [
+        ["Item", "Qty", "Price"],
+        ["Apple", "3", "1.50"],
+        ["Banana", "5", "0.90"],
+    ]
+    assert parse_table_text("A,B\n1,2\n") == [["A", "B"], ["1", "2"]]
+    assert parse_table_text("A\tB\n1\t2\n") == [["A", "B"], ["1", "2"]]
+
+
+def test_v5_spreadsheet_gui_sparkline_named_ranges_pivot_import(qapp, tmp_path):
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QPainter, QPixmap
+    from PySide6.QtWidgets import QStyleOptionViewItem
+    from gui.tab_spreadsheet import (
+        NamedRangesDialog,
+        PivotSummaryDialog,
+        SparklineDelegate,
+        TableImportDialog,
+    )
+
+    db_path = str(tmp_path / "gui_v5_sheets.db")
+    win = MainWindow(db_path=db_path)
+    win.switch_app("spreadsheet")
+    ws = win.spreadsheet_workspace
+    qapp.processEvents()
+
+    # 1. SparklineDelegate installed on table & paints line/bar charts cleanly
+    assert isinstance(ws.table.itemDelegate(), SparklineDelegate)
+    assert ws.btn_named_ranges is not None
+    assert ws.btn_pivot is not None
+    assert ws.btn_import_table is not None
+
+    # 2. Import Markdown pipe table into active sheet
+    md_text = (
+        "| Dept | Spend |\n"
+        "| --- | --- |\n"
+        "| Ops | 40 |\n"
+        "| Eng | 100 |\n"
+        "| Ops | 60 |\n"
+    )
+    ws.table.setCurrentCell(0, 0)
+    ws.import_table_text(md_text, target_mode="a1")
+    qapp.processEvents()
+    assert ws.table.cell_value_at(0, 0) == "Dept"
+    assert ws.table.cell_value_at(1, 0) == "Ops"
+    assert ws.table.cell_value_at(2, 1) == "100"
+
+    # 3. Named Ranges manager + formula recalculation
+    ws._on_cell_edited(0, 2, "=SUM(SPEND)")
+    qapp.processEvents()
+    assert ws.table.cell_value_at(0, 2) == "#NAME?"
+
+    nr_dlg = NamedRangesDialog(ws.workbook.get("named_ranges", {}), default_range="B2:B4", parent=ws)
+    nr_dlg.edit_name.setText("Spend")
+    nr_dlg.edit_range.setText("B2:B4")
+    nr_dlg._on_add_or_update()
+    assert nr_dlg.named_ranges == {"SPEND": "B2:B4"}
+    nr_dlg.accept()
+    ws.apply_named_ranges(nr_dlg.named_ranges)
+    qapp.processEvents()
+    assert ws.table.cell_value_at(0, 2) == "200"
+
+    # 4. Sparkline cells + QPainter rendering
+    ws._on_cell_edited(1, 2, "=SPARKLINE(SPEND)")
+    ws._on_cell_edited(2, 2, '=SPARKLINE(SPEND, "bar")')
+    qapp.processEvents()
+    for row_idx in (1, 2):
+        pm = QPixmap(120, 32)
+        pm.fill(Qt.transparent)
+        painter = QPainter(pm)
+        opt = QStyleOptionViewItem()
+        opt.rect = QRect(0, 0, 120, 32)
+        ws.delegate.paint(painter, opt, ws.model.index(row_idx, 2))
+        painter.end()
+        assert not pm.toImage().isNull()
+
+    # 5. Pivot Summary creates Pivot_1 sheet tab with sorted aggregation
+    piv_dlg = PivotSummaryDialog([["Dept", "Spend"], ["Ops", "40"], ["Eng", "100"], ["Ops", "60"]], parent=ws)
+    assert piv_dlg.combo_group_col.count() == 2
+    ws.create_pivot_sheet(group_col=0, val_col=1, agg="SUM")
+    qapp.processEvents()
+    assert len(ws.workbook["sheets"]) == 2
+    piv_sh = active_sheet(ws.workbook)
+    assert piv_sh["name"] == "Pivot_1"
+    assert piv_sh["cells"]["A1"]["raw"] == "Dept"
+    assert piv_sh["cells"]["A2"]["raw"] == "Eng"
+    assert piv_sh["cells"]["B2"]["raw"] == "100"
+    assert piv_sh["cells"]["A3"]["raw"] == "Ops"
+    assert piv_sh["cells"]["B3"]["raw"] == "100"
+
+    # 6. Import into new sheet via TableImportDialog
+    imp_dlg = TableImportDialog(parent=ws)
+    imp_dlg.edit_text.setPlainText("Name,Score\nAlice,95\nBob,88\n")
+    idx_new = imp_dlg.combo_target.findData("new_sheet")
+    imp_dlg.combo_target.setCurrentIndex(idx_new)
+    ws.import_table_text(imp_dlg.edit_text.toPlainText(), target_mode="new_sheet", sheet_name="Scores")
+    qapp.processEvents()
+    assert len(ws.workbook["sheets"]) == 3
+    assert active_sheet(ws.workbook)["name"] == "Scores"
+    assert active_sheet(ws.workbook)["cells"]["B2"]["raw"] == "95"
+
+    win.close()

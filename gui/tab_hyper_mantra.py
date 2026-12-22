@@ -47,7 +47,14 @@ from core.hyper_mantra_engine import (
     TURBO_SPEED_OPTIONS,
     HyperMantraEngine,
 )
+from core.mantra_jaap_engine import (
+    SETTING_KEY_MANTRA_STATE,
+    aggregate_mc6_daily_counts,
+    compute_practice_heatmap,
+    load_state_from_db,
+)
 from gui.components import FluentCard
+from gui.tab_mantra_jaap import MantraHeatmapDialog
 from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 
 SETTINGS_KEY = "mc6_counter_state"
@@ -417,8 +424,12 @@ class HyperMantraWorkspace(QWidget):
         btn_reset.clicked.connect(self._on_reset_count)
         btn_hist = QPushButton("Daily History & Analytics")
         btn_hist.clicked.connect(self._on_open_history)
+        self.btn_heatmap = QPushButton("📅 Heatmap")
+        self.btn_heatmap.setToolTip("View 365-day practice heatmap combining MC6 and Mantra Jaap")
+        self.btn_heatmap.clicked.connect(self._on_open_heatmap)
         act_row.addWidget(btn_reset)
         act_row.addWidget(btn_hist)
+        act_row.addWidget(self.btn_heatmap)
         cl.addLayout(act_row)
         top_grid.addWidget(card_counter, 1)
         c_lay.addLayout(top_grid)
@@ -757,6 +768,33 @@ class HyperMantraWorkspace(QWidget):
             on_deleted=lambda: (self._refresh_history_dropdown(), self._refresh_display(), self.flush_to_db()),
             parent=self,
         )
+        dlg.exec()
+
+    def _build_combined_heatmap_entries(self):
+        self.engine.sync_active_to_history()
+        mc6_daily = aggregate_mc6_daily_counts({"mantras": self.engine.mantras})
+        mj_state = None
+        if self.db is not None and self.db.get_setting(SETTING_KEY_MANTRA_STATE, ""):
+            mj_state = load_state_from_db(self.db)
+        return compute_practice_heatmap(mj_state, days=365, date_counts=mc6_daily)
+
+    def _on_open_heatmap(self) -> None:
+        has_mj = bool(self.db is not None and self.db.get_setting(SETTING_KEY_MANTRA_STATE, ""))
+        entries = self._build_combined_heatmap_entries()
+        sub = (
+            "Combined daily tally across MC6 Hyper Mantra and Mantra Jaap."
+            if has_mj
+            else "Daily tally across MC6 Hyper Mantra mantras."
+        )
+        dlg = MantraHeatmapDialog(
+            entries,
+            title="365-Day MC6 Practice Heatmap",
+            subtitle=sub,
+            parent=self,
+        )
+        win = self.window()
+        if win:
+            dlg.setStyleSheet(win.styleSheet())
         dlg.exec()
 
     # ------------------------------------------------------------------

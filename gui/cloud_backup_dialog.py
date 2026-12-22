@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QFrame,
+    QSpinBox,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -38,6 +40,7 @@ from core.cloud_backup import (
     BACKUP_FOLDER_NAME,
     CloudBackupEntry,
     CloudBackupManager,
+    CloudBackupScheduler,
     CloudProviderTarget,
     detect_local_cloud_targets,
     load_cloud_config,
@@ -295,6 +298,46 @@ class CloudBackupDialog(QDialog):
         card_up.add_layout(up_row)
         root.addWidget(card_up)
 
+        # 2b. Auto-Backup & Retention Schedule Card
+        card_sched = FluentCard(
+            "⏱️ Scheduled Auto-Backup & Retention",
+            "Automatically upload periodic or on-exit snapshots to your active cloud provider and prune older files.",
+        )
+        card_sched._layout.setContentsMargins(4, 4, 4, 4)
+        card_sched._layout.setSpacing(SPACING["xs"])
+        sched_row = QHBoxLayout()
+        sched_row.setSpacing(SPACING["sm"])
+        sched_cfg = self.cfg.get("auto_schedule") or {}
+
+        self.chk_auto_backup = QCheckBox("Enable Auto-Backup every")
+        self.chk_auto_backup.setChecked(bool(sched_cfg.get("enabled", False)))
+        sched_row.addWidget(self.chk_auto_backup)
+
+        self.spin_auto_interval = QSpinBox()
+        self.spin_auto_interval.setRange(5, 1440)
+        self.spin_auto_interval.setValue(int(sched_cfg.get("interval_minutes", 60) or 60))
+        self.spin_auto_interval.setSuffix(" min")
+        sched_row.addWidget(self.spin_auto_interval)
+
+        self.chk_auto_on_exit = QCheckBox("Backup on App Exit")
+        self.chk_auto_on_exit.setChecked(bool(sched_cfg.get("on_exit", False)))
+        sched_row.addWidget(self.chk_auto_on_exit)
+
+        sched_row.addWidget(QLabel("Keep latest:"))
+        self.spin_keep_last_n = QSpinBox()
+        self.spin_keep_last_n.setRange(0, 500)
+        self.spin_keep_last_n.setSpecialValueText("All (No Prune)")
+        self.spin_keep_last_n.setValue(int(sched_cfg.get("keep_last_n", 10) or 0))
+        sched_row.addWidget(self.spin_keep_last_n)
+
+        self.btn_save_schedule = QPushButton("💾 Save Schedule")
+        self.btn_save_schedule.setCursor(Qt.PointingHandCursor)
+        self.btn_save_schedule.clicked.connect(self._save_schedule_settings)
+        sched_row.addWidget(self.btn_save_schedule)
+        card_sched.sub_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        card_sched.add_layout(sched_row)
+        root.addWidget(card_sched)
+
         # 3. Retrieve & Restore Card
         card_list = FluentCard(
             "⬇️ Retrieve Backup Snapshot from Cloud",
@@ -491,8 +534,22 @@ class CloudBackupDialog(QDialog):
         self.cfg["webdav"]["url"] = self.edit_wd_url.text().strip()
         self.cfg["webdav"]["username"] = self.edit_wd_user.text().strip()
         self.cfg["webdav"]["password"] = self.edit_wd_pass.text()
+        sched = self.cfg.setdefault("auto_schedule", {})
+        sched["enabled"] = bool(self.chk_auto_backup.isChecked())
+        sched["interval_minutes"] = int(self.spin_auto_interval.value())
+        sched["on_exit"] = bool(self.chk_auto_on_exit.isChecked())
+        sched["keep_last_n"] = int(self.spin_keep_last_n.value())
+        sched["format"] = str(self.combo_format.currentData() or "db")
         save_cloud_config(self.db, self.cfg)
         self.lbl_status.setText("Cloud credentials & settings saved cleanly.")
+
+    def _save_schedule_settings(self) -> None:
+        self._save_api_fields()
+        sched = self.cfg.get("auto_schedule") or {}
+        keep_txt = "all snapshots" if int(sched.get("keep_last_n", 0)) == 0 else f"latest {sched['keep_last_n']}"
+        self.lbl_status.setText(
+            f"Auto-backup schedule saved (enabled={sched.get('enabled')}, every {sched.get('interval_minutes')}m, keep {keep_txt})."
+        )
 
     # ------------------------------------------------------------------
     # Async Worker Actions
@@ -615,7 +672,11 @@ class CloudBackupDialog(QDialog):
         self._set_busy(True, f"Uploading {filename} to {t.label}...")
 
         def _do_upload() -> CloudBackupEntry:
-            return CloudBackupManager.upload_from_stage_file(staged_path, filename, t, self.cfg, db=self.db)
+            entry = CloudBackupManager.upload_from_stage_file(staged_path, filename, t, self.cfg, db=self.db)
+            keep = int((self.cfg.get("auto_schedule") or {}).get("keep_last_n") or 0)
+            if keep > 0:
+                CloudBackupManager.prune_old_backups(t, self.cfg, keep_last_n=keep, db=self.db)
+            return entry
 
         def _done(ent: CloudBackupEntry) -> None:
             self._set_busy(False, f"Uploaded {ent.name} ({_fmt_size(ent.size_bytes)}) successfully.")

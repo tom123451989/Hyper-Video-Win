@@ -13,11 +13,15 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from core.database import JobDatabase
 from core.text_writer_engine import (
     DEFAULT_CHARS_PER_PAGE,
+    VAULT_PREFIX,
     PurgedArchiveWriter,
     compute_max_chars,
     compute_text_stats,
     compute_trim_pos,
+    is_vault_locked_payload,
+    seal_note_vault,
     trim_rolling_text,
+    unseal_note_vault,
 )
 from gui.main_window import MainWindow
 
@@ -457,5 +461,227 @@ def test_text_writer_rolling_full_buffer_colors_and_scroll_keep_advancing(qapp, 
         assert vbar.maximum() > 0
         assert vbar.value() >= vbar.maximum() - 2
         assert tw.editor.textCursor().position() == max(0, doc.characterCount() - 1)
+    finally:
+        win.close()
+
+
+def test_pbkdf2_note_vault_seal_unseal_and_tamper_protection():
+    secret_md = "# Confidential Plan\n- Secret key: `alpha-99`\n- Unicode: 🔒 नमस्ते 🚀"
+    token1 = seal_note_vault(secret_md, "correct-horse-battery")
+    token2 = seal_note_vault(secret_md, "correct-horse-battery")
+
+    assert token1.startswith(VAULT_PREFIX)
+    assert token2.startswith(VAULT_PREFIX)
+    assert token1 != token2  # 16-byte random salt produces unique tokens
+    assert "Confidential Plan" not in token1
+    assert "alpha-99" not in token1
+    assert is_vault_locked_payload(token1) is True
+    assert is_vault_locked_payload(secret_md) is False
+    assert is_vault_locked_payload("") is False
+
+    assert unseal_note_vault(token1, "correct-horse-battery") == secret_md
+    assert unseal_note_vault(token2, "correct-horse-battery") == secret_md
+
+    # Empty plaintext roundtrip
+    empty_tok = seal_note_vault("", "pw")
+    assert is_vault_locked_payload(empty_tok) is True
+    assert unseal_note_vault(empty_tok, "pw") == ""
+
+    # Empty passphrase rejected
+    with pytest.raises(ValueError):
+        seal_note_vault(secret_md, "")
+
+    # Wrong passphrase fails closed with explicit ValueError
+    with pytest.raises(ValueError, match="Invalid passphrase or corrupted vault note"):
+        unseal_note_vault(token1, "wrong-passphrase")
+
+    # Corrupted / tampered payload fails HMAC check before decrypting
+    tampered = token1[:-4] + ("AAAA" if not token1.endswith("AAAA") else "BBBB")
+    with pytest.raises(ValueError, match="Invalid passphrase or corrupted vault note"):
+        unseal_note_vault(tampered, "correct-horse-battery")
+
+    with pytest.raises(ValueError, match="Invalid passphrase or corrupted vault note"):
+        unseal_note_vault("NOT_VAULT:abc", "correct-horse-battery")
+
+
+def test_text_writer_sync_scroll_proportional_and_persisted(qapp, tmp_path):
+    db_path = str(tmp_path / "tw_sync_scroll.db")
+    win = MainWindow(db_path=db_path)
+    try:
+        win.resize(980, 540)
+        win.show()
+        win.switch_app("textwriter")
+        qapp.processEvents()
+
+        tw = win.textwriter_workspace
+        assert tw.btn_sync_scroll.isCheckable() is True
+        assert tw.btn_sync_scroll.isChecked() is False
+
+        # Populate enough Markdown lines so both editor and preview have scrollable ranges
+        long_md = "\n\n".join(f"## Section {i}\nParagraph line {i} with enough Markdown content." for i in range(60))
+        tw.combo_pages.setCurrentIndex(tw.combo_pages.findData(25))
+        tw.editor.setPlainText(long_md)
+        tw._update_preview()
+        qapp.processEvents()
+
+        ed_bar = tw.editor.verticalScrollBar()
+        pv_bar = tw.preview.verticalScrollBar()
+        assert ed_bar.maximum() > 20
+        assert pv_bar.maximum() > 20
+
+        # When unchecked, scrolling editor does not move preview
+        ed_bar.setValue(0)
+        pv_bar.setValue(0)
+        ed_bar.setValue(ed_bar.maximum() // 2)
+        qapp.processEvents()
+        assert pv_bar.value() == 0
+
+        # Enable Sync Scroll via checkable button
+        tw.btn_sync_scroll.click()
+        qapp.processEvents()
+        assert tw.btn_sync_scroll.isChecked() is True
+        assert tw._sync_scroll is True
+
+        # Editor -> Preview proportional sync (~45%, guaranteed distinct from initial 50% step)
+        qapp.processEvents()
+        target_ed = max(1, int(round(ed_bar.maximum() * 0.45)))
+        ed_bar.setValue(target_ed)
+        qapp.processEvents()
+        expected_pv = int(round((ed_bar.value() / float(ed_bar.maximum())) * pv_bar.maximum()))
+        assert abs(pv_bar.value() - expected_pv) <= 2
+
+        # Preview -> Editor proportional sync (~80%) without feedback oscillation
+        target_pv = int(round(pv_bar.maximum() * 0.8))
+        pv_bar.setValue(target_pv)
+        qapp.processEvents()
+        expected_ed = int(round((pv_bar.value() / float(pv_bar.maximum())) * ed_bar.maximum()))
+        assert abs(ed_bar.value() - expected_ed) <= 2
+
+        # Persistence across restarts
+        tw._save_settings()
+        win.close()
+
+        win2 = MainWindow(db_path=db_path)
+        win2.switch_app("textwriter")
+        qapp.processEvents()
+        tw2 = win2.textwriter_workspace
+        assert tw2.btn_sync_scroll.isChecked() is True
+        assert tw2._sync_scroll is True
+        win2.close()
+    finally:
+        win.close()
+
+
+def test_text_writer_vault_lock_unlock_ui_and_persistence(qapp, tmp_path, monkeypatch):
+    import json as _json
+    from PySide6.QtWidgets import QFrame, QInputDialog, QMessageBox
+
+    db_path = str(tmp_path / "tw_vault_ui.db")
+    win = MainWindow(db_path=db_path)
+    try:
+        win.resize(980, 620)
+        win.show()
+        win.switch_app("textwriter")
+        qapp.processEvents()
+
+        tw = win.textwriter_workspace
+        secret_note = "# Top Secret Vault\nPrivate recovery phrase: obsidian-aurora-42"
+        tw.editor.setPlainText(secret_note)
+        tw.add_note_tab("Public Tab")
+        tw.editor.setPlainText("Public visible text")
+        tw.switch_note_tab(0)
+        qapp.processEvents()
+
+        # 1. Mismatched passphrases abort without locking
+        warnings = []
+        monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: warnings.append(a) or QMessageBox.Ok))
+        responses = iter([("vault-pass-1", True), ("different-pass", True)])
+        monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: next(responses)))
+        tw.btn_vault_lock.click()
+        qapp.processEvents()
+        assert len(warnings) == 1
+        assert tw._note_tabs[0].get("is_locked", False) is False
+        assert tw.editor.toPlainText() == secret_note
+
+        # 2. Matching passphrases seal note, hide plaintext on screen and disk, show QFrame#VaultOverlay
+        responses2 = iter([("vault-pass-1", True), ("vault-pass-1", True)])
+        monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: next(responses2)))
+        tw.btn_vault_lock.click()
+        qapp.processEvents()
+
+        tab0 = tw._note_tabs[0]
+        assert tab0["is_locked"] is True
+        assert is_vault_locked_payload(tab0["content"]) is True
+        assert tw.editor.toPlainText() == ""
+        assert tw.editor.isHidden() is True
+        overlay = tw.findChild(QFrame, "VaultOverlay")
+        assert overlay is not None
+        assert overlay.isHidden() is False
+        assert "Unlock Note" in tw.btn_vault_unlock.text()
+        assert "obsidian-aurora-42" not in tw.preview.toPlainText()
+
+        # Rolling purge and _update_stats skip locked tab without altering ciphertext
+        sealed_snapshot = tab0["content"]
+        assert tw._enforce_rolling_limit() == 0
+        tw._update_stats()
+        assert tw._note_tabs[0]["content"] == sealed_snapshot
+
+        # Plaintext must not be exposed on disk in SQLite settings
+        raw_notes = win.db.get_setting("textwriter_notes_json", "")
+        raw_draft = win.db.get_setting("textwriter_draft", "")
+        assert "obsidian-aurora-42" not in raw_notes
+        assert "obsidian-aurora-42" not in raw_draft
+        parsed_notes = _json.loads(raw_notes)
+        assert parsed_notes[0]["is_locked"] is True
+        assert is_vault_locked_payload(parsed_notes[0]["content"])
+
+        # Switching to unlocked tab shows editor, switching back to tab 0 shows VaultOverlay again
+        tw.switch_note_tab(1)
+        qapp.processEvents()
+        assert tw.editor.isHidden() is False
+        assert overlay.isHidden() is True
+        assert tw.editor.toPlainText() == "Public visible text"
+
+        tw.switch_note_tab(0)
+        qapp.processEvents()
+        assert tw.editor.isHidden() is True
+        assert overlay.isHidden() is False
+        assert tw._note_tabs[0]["content"] == sealed_snapshot
+
+        win.close()
+
+        # 3. Reloading MainWindow preserves locked state and VaultOverlay
+        win2 = MainWindow(db_path=db_path)
+        win2.resize(980, 620)
+        win2.show()
+        win2.switch_app("textwriter")
+        qapp.processEvents()
+        tw2 = win2.textwriter_workspace
+        assert tw2._note_tabs[0]["is_locked"] is True
+        assert tw2.editor.isHidden() is True
+        assert tw2.vault_overlay.isHidden() is False
+        assert tw2.editor.toPlainText() == ""
+
+        # 4. Wrong passphrase on unlock fails closed without corrupting ciphertext
+        warnings2 = []
+        monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: warnings2.append(a) or QMessageBox.Ok))
+        monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("wrong-pw", True)))
+        tw2.btn_vault_unlock.click()
+        qapp.processEvents()
+        assert len(warnings2) == 1
+        assert tw2._note_tabs[0]["is_locked"] is True
+        assert tw2._note_tabs[0]["content"] == sealed_snapshot
+        assert tw2.vault_overlay.isHidden() is False
+
+        # 5. Correct passphrase unlocks cleanly and restores plaintext
+        monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("vault-pass-1", True)))
+        tw2.btn_vault_unlock.click()
+        qapp.processEvents()
+        assert tw2._note_tabs[0]["is_locked"] is False
+        assert tw2._note_tabs[0]["content"] == secret_note
+        assert tw2.editor.isHidden() is False
+        assert tw2.vault_overlay.isHidden() is True
+        assert tw2.editor.toPlainText() == secret_note
+        win2.close()
     finally:
         win.close()

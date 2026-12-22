@@ -9,7 +9,7 @@ from typing import Optional
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QSpinBox, QDoubleSpinBox, QLineEdit, QFileDialog, QFrame,
-    QMessageBox, QScrollArea, QComboBox
+    QMessageBox, QScrollArea, QComboBox, QCheckBox
 )
 from PySide6.QtCore import Qt, Signal, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -100,6 +100,31 @@ class TabSettings(QWidget):
         card_concurrency.add_layout(def_out_row)
 
         scroll_layout.addWidget(card_concurrency)
+
+        # 1b. System Tray & Thermal Guard Card
+        card_tray_thermal = FluentCard(
+            "🛡️ System Tray & Thermal Guard",
+            "Minimize behavior to Windows/Desktop tray and automatic thermal encode protection",
+        )
+        self.chk_minimize_to_tray = QCheckBox("Minimize to System Tray when minimized or closing window")
+        card_tray_thermal.add_widget(self.chk_minimize_to_tray)
+
+        thermal_row = QHBoxLayout()
+        self.chk_thermal_guard = QCheckBox("Enable Thermal Guard (auto-pause active encodes at limit)")
+        thermal_row.addWidget(self.chk_thermal_guard)
+        thermal_row.addSpacing(12)
+        lbl_thermal = QLabel("Pause Threshold (5°C hysteresis):")
+        lbl_thermal.setStyleSheet("font-weight: 600;")
+        thermal_row.addWidget(lbl_thermal)
+        self.spin_thermal_temp = QSpinBox()
+        self.spin_thermal_temp.setRange(65, 105)
+        self.spin_thermal_temp.setSuffix(" °C")
+        thermal_row.addWidget(self.spin_thermal_temp)
+        thermal_row.addStretch()
+        card_tray_thermal.add_layout(thermal_row)
+        self._load_tray_thermal_fields()
+
+        scroll_layout.addWidget(card_tray_thermal)
 
         # 2. Appearance & Theme Card
         card_theme = FluentCard("🎨 Appearance & GUI Style", "Switch seamlessly between Fluent Dark, Light, Liquid Glass & Neumorphism")
@@ -207,7 +232,7 @@ class TabSettings(QWidget):
         # 4. System Diagnostics Card
         card_diag = FluentCard("ℹ️ System Runtime Information", "Environment versions and system architecture")
         diag_lines = [
-            f"• Suite: Hyper Set Tools v4.0.6 Aurora Studio (by Chotu TPP)",
+            f"• Suite: Hyper Set Tools v5.0.0 Aurora Studio (by Chotu TPP)",
             f"• Python Runtime: {sys.version.split()[0]} ({sys.platform})",
             f"• Operating System: Windows 11 Fluent UI Shell",
             f"• Database Engine: SQLite 3 (WAL Mode Active)",
@@ -274,6 +299,25 @@ class TabSettings(QWidget):
         except Exception as e:
             QMessageBox.warning(self, "Optimization Failed", str(e))
 
+    @staticmethod
+    def _parse_bool_setting(raw: Optional[str], default: bool = False) -> bool:
+        if raw is None:
+            return default
+        return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+    def _load_tray_thermal_fields(self) -> None:
+        self.chk_minimize_to_tray.setChecked(
+            self._parse_bool_setting(self.db.get_setting("minimize_to_tray", "0"), False)
+        )
+        self.chk_thermal_guard.setChecked(
+            self._parse_bool_setting(self.db.get_setting("thermal_guard_enabled", "0"), False)
+        )
+        try:
+            temp_val = int(self.db.get_setting("thermal_guard_temp_c", "85") or "85")
+        except (TypeError, ValueError):
+            temp_val = 85
+        self.spin_thermal_temp.setValue(max(65, min(105, temp_val)))
+
     def reload_from_db(self) -> None:
         """Refresh UI fields cleanly from database without overwriting settings."""
         self.spin_concurrency.setValue(int(self.db.get_setting("max_concurrent_jobs", "2") or "2"))
@@ -281,6 +325,7 @@ class TabSettings(QWidget):
         self.edit_def_output.setText(self.db.get_setting("default_output_dir", "") or "")
         self.edit_ffmpeg.setText(self.db.get_setting("ffmpeg_path", "") or find_ffmpeg_binary("ffmpeg"))
         self.edit_probe.setText(self.db.get_setting("ffprobe_path", "") or find_ffmpeg_binary("ffprobe"))
+        self._load_tray_thermal_fields()
         saved_theme = (self.db.get_setting("theme", "dark") or "dark").lower()
         self.combo_theme.blockSignals(True)
         sync_theme_selector(self.combo_theme, saved_theme)
@@ -330,6 +375,9 @@ class TabSettings(QWidget):
         self.db.set_setting("default_output_dir", self.edit_def_output.text().strip())
         self.db.set_setting("ffmpeg_path", self.edit_ffmpeg.text().strip())
         self.db.set_setting("ffprobe_path", self.edit_probe.text().strip())
+        self.db.set_setting("minimize_to_tray", "1" if self.chk_minimize_to_tray.isChecked() else "0")
+        self.db.set_setting("thermal_guard_enabled", "1" if self.chk_thermal_guard.isChecked() else "0")
+        self.db.set_setting("thermal_guard_temp_c", str(self.spin_thermal_temp.value()))
         startup = (self.combo_startup.currentData() or "welcome").lower()
         self.db.set_setting("startup_target", startup)
         theme = (self.combo_theme.currentData() or "dark").lower()

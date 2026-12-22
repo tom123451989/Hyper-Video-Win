@@ -7,6 +7,7 @@ Hyper Set Tools (`hyper_video.db`).
 
 from __future__ import annotations
 
+import array
 import copy
 import datetime
 import json
@@ -45,6 +46,8 @@ def create_starter_state() -> Dict[str, Any]:
         "customKeyLabel": "",
         "readerMode": False,
         "readerFontPt": 15,
+        "highlightEveryN": 1,
+        "ambientSound": "",
         "mantras": [
             {
                 "id": "starter",
@@ -199,7 +202,50 @@ def normalize_state(parsed: Any) -> Dict[str, Any]:
     except (TypeError, ValueError):
         r_font = 15
     parsed["readerFontPt"] = max(12, min(28, r_font))
+    raw_hl = parsed.get("highlightEveryN", 1)
+    try:
+        hl = int(raw_hl) if raw_hl is not None else 1
+    except (TypeError, ValueError):
+        hl = 1
+    parsed["highlightEveryN"] = max(0, min(108, hl))
+    amb = str(parsed.get("ambientSound") or "").strip().lower()
+    parsed["ambientSound"] = amb if amb in ("", "bowl", "tanpura") else ""
     return parsed
+
+
+def set_highlight_every_n(state: Dict[str, Any], every_n: int) -> int:
+    """Persist Read View line-tracker step interval (0 = off, 1..108 = every N counts)."""
+    try:
+        val = int(every_n)
+    except (TypeError, ValueError):
+        val = 1
+    val = max(0, min(108, val))
+    state["highlightEveryN"] = val
+    return val
+
+
+def set_ambient_sound(state: Dict[str, Any], kind: str) -> str:
+    """Persist selected ambient drone sound ('', 'bowl', or 'tanpura')."""
+    amb = str(kind or "").strip().lower()
+    if amb not in ("", "bowl", "tanpura"):
+        amb = ""
+    state["ambientSound"] = amb
+    return amb
+
+
+def compute_highlighted_line(text: str, count: int, every_n: int) -> Optional[int]:
+    """Return 0-based document line index to highlight for Read View line tracking."""
+    try:
+        n = int(every_n)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0 or not text:
+        return None
+    nonempty_indices = [idx for idx, line in enumerate(text.splitlines()) if line.strip()]
+    if not nonempty_indices:
+        return None
+    step = (max(0, int(count or 0)) // n) % len(nonempty_indices)
+    return nonempty_indices[step]
 
 
 def set_reader_mode(state: Dict[str, Any], enabled: bool) -> bool:
@@ -557,6 +603,74 @@ def compute_mala_progress(m: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _safe_count_int(val: Any) -> int:
+    try:
+        f = float(val)
+        if not math.isfinite(f):
+            return 0
+        return max(0, int(round(f)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _accumulate_daily_counts(totals: Dict[str, int], dc: Any) -> None:
+    if not isinstance(dc, dict):
+        return
+    for dk, dv in dc.items():
+        if isinstance(dk, str) and len(dk) == 10:
+            totals[dk] = totals.get(dk, 0) + _safe_count_int(dv)
+
+
+def _accumulate_mantra_list(totals: Dict[str, int], mantras: Any) -> None:
+    if not isinstance(mantras, list):
+        return
+    for item in mantras:
+        if isinstance(item, dict):
+            _accumulate_daily_counts(totals, item.get("dailyCounts"))
+
+
+def aggregate_mc6_daily_counts(mc6_state: Any) -> Dict[str, int]:
+    """Extract and sum YYYY-MM-DD dailyCounts across all mantras in an MC6 state dict/JSON."""
+    if isinstance(mc6_state, str) and mc6_state.strip():
+        try:
+            mc6_state = json.loads(mc6_state)
+        except Exception:
+            return {}
+    if not isinstance(mc6_state, dict):
+        return {}
+    totals: Dict[str, int] = {}
+    _accumulate_mantra_list(totals, mc6_state.get("mantras"))
+    return totals
+
+
+def compute_practice_heatmap(
+    state: Any,
+    days: int = 365,
+    today_date: Optional[datetime.date] = None,
+    date_counts: Optional[Dict[str, Any]] = None,
+) -> List[Tuple[str, int]]:
+    """Aggregate dailyCounts across all mantras (and optional extra date_counts) for the trailing N days."""
+    span = max(1, int(days or 365))
+    if isinstance(today_date, str):
+        try:
+            today = datetime.date.fromisoformat(today_date)
+        except ValueError:
+            today = datetime.date.today()
+    else:
+        today = today_date or datetime.date.today()
+
+    totals: Dict[str, int] = {}
+    if isinstance(state, dict):
+        _accumulate_mantra_list(totals, state.get("mantras"))
+    _accumulate_daily_counts(totals, date_counts)
+
+    start = today - datetime.timedelta(days=span - 1)
+    return [
+        ((d := (start + datetime.timedelta(days=offset)).isoformat()), totals.get(d, 0))
+        for offset in range(span)
+    ]
+
+
 def compute_suite_summary(state: Dict[str, Any]) -> Dict[str, int]:
     """Return aggregate count statistics across all stored mantras."""
     mantras = state.get("mantras", [])
@@ -615,6 +729,10 @@ class SoundChimePlayer:
         self._mala_wav: Optional[str] = None
         self._custom_tap_wav: str = ""
         self._custom_mala_wav: str = ""
+        self._ambient_wav_paths: Dict[str, str] = {}
+        self._ambient_kind: str = ""
+        self._ambient_playing: bool = False
+        self._ambient_effect: Any = None
 
     def set_custom_chimes(self, tap_path: str = "", mala_path: str = "") -> None:
         t = (tap_path or "").strip()
@@ -680,3 +798,135 @@ class SoundChimePlayer:
                 winsound.PlaySound(wav, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
         except Exception:
             pass
+
+    @staticmethod
+    def _write_ambient_wav(path: str, kind: str, duration_sec: float = 4.0) -> None:
+        """Synthesize a seamless click-free looping ambient drone (.wav) in pure stdlib Python."""
+        sample_rate = 22050
+        n_samples = int(sample_rate * duration_sec)
+        samples = array.array("h", [0] * n_samples)
+        two_pi = 2.0 * math.pi
+        if kind == "bowl":
+            # Warm temple singing bowl: integer multiples of 0.25 Hz ensure exact phase wrap at 4.0s
+            partials = ((216.0, 0.46), (216.5, 0.14), (432.0, 0.24), (648.0, 0.11), (864.0, 0.05))
+            volume = 0.16
+            for i in range(n_samples):
+                t = i / sample_rate
+                breath = 0.80 + 0.20 * math.sin(two_pi * 0.5 * t)
+                val = sum(math.sin(two_pi * freq * t) * w for freq, w in partials) * breath * volume
+                samples[i] = max(-32767, min(32767, int(val * 32767)))
+        else:
+            # Tanpura drone (Sa-Pa-Sa-Sa) with staggered periodic string swells
+            strings = (
+                (132.0, 0.40, 0.25, 0.0),
+                (198.0, 0.28, 0.25, 1.57),
+                (264.0, 0.20, 0.50, 3.14),
+                (396.0, 0.08, 0.50, 4.71),
+                (528.0, 0.04, 0.25, 0.80),
+            )
+            volume = 0.15
+            for i in range(n_samples):
+                t = i / sample_rate
+                val = 0.0
+                for freq, weight, lfo_hz, phase in strings:
+                    swell = 0.68 + 0.32 * math.cos(two_pi * lfo_hz * t + phase)
+                    val += math.sin(two_pi * freq * t) * weight * swell
+                samples[i] = max(-32767, min(32767, int(val * volume * 32767)))
+        with wave.open(path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(samples.tobytes())
+
+    def _ensure_ambient_wave(self, kind: str) -> Optional[str]:
+        norm = str(kind or "").strip().lower()
+        if norm not in ("bowl", "tanpura"):
+            return None
+        cached = self._ambient_wav_paths.get(norm)
+        if cached and os.path.isfile(cached):
+            return cached
+        with self._lock:
+            cached = self._ambient_wav_paths.get(norm)
+            if cached and os.path.isfile(cached):
+                return cached
+            try:
+                chime_dir = os.path.join(tempfile.gettempdir(), "HyperSetTools_Chimes")
+                os.makedirs(chime_dir, exist_ok=True)
+                wav_path = os.path.join(chime_dir, f"ambient_{norm}.wav")
+                if not os.path.isfile(wav_path):
+                    self._write_ambient_wav(wav_path, norm)
+                self._ambient_wav_paths[norm] = wav_path
+                return wav_path
+            except Exception:
+                return None
+
+    def _stop_qt_ambient_loop(self) -> None:
+        effect = self._ambient_effect
+        self._ambient_effect = None
+        if effect is not None:
+            try:
+                effect.stop()
+                effect.deleteLater()
+            except Exception:
+                pass
+
+    def _start_qt_ambient_loop(self, wav_path: str) -> None:
+        if os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
+            return
+        try:
+            from PySide6.QtCore import QCoreApplication, QUrl
+            from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
+        except Exception:
+            return
+        app = QCoreApplication.instance()
+        if app is None:
+            return
+        try:
+            if not QMediaDevices.audioOutputs():
+                return
+            effect = QSoundEffect(app)
+            effect.setSource(QUrl.fromLocalFile(wav_path))
+            effect.setLoopCount(QSoundEffect.Infinite)
+            effect.setVolume(0.32)
+            effect.play()
+            self._ambient_effect = effect
+        except Exception:
+            self._ambient_effect = None
+
+    def start_ambient(self, kind: str) -> bool:
+        """Synthesize/cache and start looping subtle ambient drone ('bowl' or 'tanpura')."""
+        norm = str(kind or "").strip().lower()
+        if norm not in ("bowl", "tanpura"):
+            self.stop_ambient()
+            return False
+        wav_path = self._ensure_ambient_wave(norm)
+        if not wav_path or not os.path.isfile(wav_path):
+            self.stop_ambient()
+            return False
+        self._stop_qt_ambient_loop()
+        self._ambient_kind = norm
+        self._ambient_playing = True
+        self._start_qt_ambient_loop(wav_path)
+        return True
+
+    def stop_ambient(self) -> None:
+        """Stop any currently playing ambient sound cleanly."""
+        self._stop_qt_ambient_loop()
+        self._ambient_playing = False
+        self._ambient_kind = ""
+
+    def toggle_ambient(self, kind: str, enabled: Optional[bool] = None) -> bool:
+        """Enable, disable, or toggle an ambient drone sound."""
+        norm = str(kind or "").strip().lower()
+        if enabled is None:
+            enabled = not (self._ambient_playing and self._ambient_kind == norm)
+        if enabled:
+            return self.start_ambient(norm)
+        self.stop_ambient()
+        return False
+
+    def is_ambient_playing(self) -> bool:
+        return bool(self._ambient_playing and self._ambient_kind)
+
+    def ambient_kind(self) -> str:
+        return self._ambient_kind if self._ambient_playing else ""

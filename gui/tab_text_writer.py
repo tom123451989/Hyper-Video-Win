@@ -35,8 +35,11 @@ from core.text_writer_engine import (
     compute_max_chars,
     compute_text_stats,
     compute_trim_pos,
+    is_vault_locked_payload,
     new_color_seed,
     pick_random_color,
+    seal_note_vault,
+    unseal_note_vault,
 )
 from gui.components import get_current_theme
 from gui.theme import is_dark_theme
@@ -237,6 +240,8 @@ class TextWriterWorkspace(QWidget):
         self._note_tabs: List[Dict[str, Any]] = []
         self._active_note_idx: int = 0
         self._pinned_snippets: List[str] = []
+        self._sync_scroll: bool = False
+        self._scroll_syncing: bool = False
 
         # Debounce timers keep typing silky-smooth with zero UI stalls
         self._preview_timer = QTimer(self)
@@ -340,6 +345,8 @@ class TextWriterWorkspace(QWidget):
 
     def _paste_clipboard_fast(self) -> bool:
         """Insert clipboard text at cursor immediately at full speed (supports continuous key-hold)."""
+        if self._is_active_tab_locked():
+            return False
         clip = QApplication.clipboard()
         clip_text = clip.text() if clip is not None else ""
         if not clip_text:
@@ -690,6 +697,23 @@ class TextWriterWorkspace(QWidget):
 
         tb_layout.addStretch()
 
+        self.btn_sync_scroll = QPushButton("🔁 Sync Scroll")
+        self.btn_sync_scroll.setCheckable(True)
+        self.btn_sync_scroll.setFocusPolicy(Qt.NoFocus)
+        self.btn_sync_scroll.setToolTip("Proportionally sync vertical scrolling between editor and preview")
+        self.btn_sync_scroll.setCursor(Qt.PointingHandCursor)
+        self.btn_sync_scroll.setFixedHeight(28)
+        self.btn_sync_scroll.setStyleSheet("padding: 2px 8px; font-size: 12px; font-weight: 600;")
+        self.btn_sync_scroll.toggled.connect(self._on_sync_scroll_toggled)
+        tb_layout.addWidget(self.btn_sync_scroll)
+
+        self.btn_vault_lock = add_md_btn(
+            "🔒 Vault",
+            "Lock or unlock the active note tab with PBKDF2-SHA256 passphrase encryption",
+            self._on_vault_lock_clicked,
+        )
+        self.btn_vault_lock.setFocusPolicy(Qt.NoFocus)
+
         self.btn_find_toggle = add_md_btn("🔍 Find", "Find & Replace (Ctrl+F)", self._toggle_find_bar)
         m_layout.addWidget(tb_frame)
 
@@ -787,7 +811,49 @@ class TextWriterWorkspace(QWidget):
         self.editor.setTabStopDistance(28)
         self.highlighter = MarkdownHighlighter(self.editor.document(), theme=get_current_theme())
         self.editor.textChanged.connect(self._on_editor_text_changed)
+        self.editor.verticalScrollBar().valueChanged.connect(self._on_editor_scroll_changed)
         ed_l.addWidget(self.editor, 1)
+
+        self.vault_overlay = QFrame()
+        self.vault_overlay.setObjectName("VaultOverlay")
+        self.vault_overlay.setVisible(False)
+        ov_l = QVBoxLayout(self.vault_overlay)
+        ov_l.setContentsMargins(24, 24, 24, 24)
+        ov_l.setSpacing(12)
+        ov_l.addStretch(1)
+
+        self.lbl_vault_icon = QLabel("🔒")
+        self.lbl_vault_icon.setAlignment(Qt.AlignCenter)
+        self.lbl_vault_icon.setStyleSheet("font-size: 36px; background: transparent; border: none;")
+        ov_l.addWidget(self.lbl_vault_icon)
+
+        self.lbl_vault_title = QLabel("Note Vault Locked")
+        self.lbl_vault_title.setAlignment(Qt.AlignCenter)
+        self.lbl_vault_title.setObjectName("CardTitle")
+        ov_l.addWidget(self.lbl_vault_title)
+
+        self.lbl_vault_desc = QLabel(
+            "This note is encrypted at rest with PBKDF2-SHA256 + HMAC-SHA256.\n"
+            "Plaintext is hidden from screen and disk until unlocked."
+        )
+        self.lbl_vault_desc.setAlignment(Qt.AlignCenter)
+        self.lbl_vault_desc.setWordWrap(True)
+        self.lbl_vault_desc.setObjectName("CardSub")
+        ov_l.addWidget(self.lbl_vault_desc)
+
+        ov_btn_row = QHBoxLayout()
+        ov_btn_row.addStretch()
+        self.btn_vault_unlock = QPushButton("🔓 Unlock Note")
+        self.btn_vault_unlock.setObjectName("PrimaryBtn")
+        self.btn_vault_unlock.setFocusPolicy(Qt.NoFocus)
+        self.btn_vault_unlock.setCursor(Qt.PointingHandCursor)
+        self.btn_vault_unlock.setMinimumHeight(34)
+        self.btn_vault_unlock.clicked.connect(self._on_vault_lock_clicked)
+        ov_btn_row.addWidget(self.btn_vault_unlock)
+        ov_btn_row.addStretch()
+        ov_l.addLayout(ov_btn_row)
+        ov_l.addStretch(1)
+        ed_l.addWidget(self.vault_overlay, 1)
 
         # Preview container
         self.preview_container = QFrame()
@@ -803,6 +869,7 @@ class TextWriterWorkspace(QWidget):
         self.preview = QTextBrowser()
         self.preview.setOpenExternalLinks(True)
         self.preview.setReadOnly(True)
+        self.preview.verticalScrollBar().valueChanged.connect(self._on_preview_scroll_changed)
         pv_l.addWidget(self.preview, 1)
 
         self.splitter.addWidget(self.editor_container)
@@ -825,7 +892,7 @@ class TextWriterWorkspace(QWidget):
     # Freeze-proof Rolling Buffer Engine
     # ------------------------------------------------------------------
     def _on_editor_text_changed(self) -> None:
-        if self._is_trimming:
+        if self._is_trimming or self._is_active_tab_locked():
             return
         trimmed_text = self._enforce_rolling_limit_with_text()
         self._update_stats(precomputed_text=trimmed_text)
@@ -848,6 +915,8 @@ class TextWriterWorkspace(QWidget):
         return kept
 
     def _enforce_rolling_limit_core(self) -> Tuple[int, Optional[str]]:
+        if self._is_active_tab_locked():
+            return 0, None
         # O(1) check before reading document string
         doc = self.editor.document()
         doc_len = max(0, doc.characterCount() - 1)
@@ -916,6 +985,14 @@ class TextWriterWorkspace(QWidget):
         return cut, kept_text
 
     def _update_stats(self, precomputed_text: Optional[str] = None) -> None:
+        if self._is_active_tab_locked():
+            self.prog_buffer.setValue(0)
+            if hasattr(self, "lbl_buf_hdr"):
+                self.lbl_buf_hdr.setText(f"VAULT LOCKED (MAX {self._pages_limit} PAGES)")
+            self.lbl_pages_stat.setText(f"Pages: 🔒 / {self._pages_limit}.0")
+            self.lbl_chars_stat.setText("Chars: 🔒 Locked")
+            self.lbl_words_stat.setText("Words: 🔒  •  Lines: 🔒")
+            return
         text = self.editor.toPlainText() if precomputed_text is None else precomputed_text
         stats = compute_text_stats(text, pages=self._pages_limit, chars_per_page=self._chars_per_page)
         self.prog_buffer.setValue(int(round(stats.fill_percent)))
@@ -930,18 +1007,36 @@ class TextWriterWorkspace(QWidget):
     def _update_preview(self) -> None:
         if self.preview_container.isHidden():
             return
-        # Save scroll fraction so preview stays steady while writing
-        vbar = self.preview.verticalScrollBar()
-        old_max = max(1, vbar.maximum())
-        ratio = vbar.value() / float(old_max) if old_max > 0 else 0.0
+        self._scroll_syncing = True
+        try:
+            if self._is_active_tab_locked():
+                self.preview.setHtml(
+                    "<div style='text-align:center; padding:48px 20px;'>"
+                    "<h2>🔒 Note Vault Locked</h2>"
+                    "<p>This note is encrypted with PBKDF2-SHA256 + HMAC-SHA256.<br>"
+                    "Unlock the tab to view or edit its Markdown content.</p>"
+                    "</div>"
+                )
+                return
 
-        self.preview.setMarkdown(self.editor.toPlainText())
-        if self._color_mode in ("line", "word"):
-            self._apply_random_preview_colors()
+            # Save scroll fraction so preview stays steady while writing (or track editor if sync enabled)
+            vbar = self.preview.verticalScrollBar()
+            ed_vbar = self.editor.verticalScrollBar()
+            if self._sync_scroll and ed_vbar.maximum() > 0:
+                ratio = ed_vbar.value() / float(ed_vbar.maximum())
+            else:
+                old_max = max(1, vbar.maximum())
+                ratio = vbar.value() / float(old_max) if old_max > 0 else 0.0
 
-        new_max = vbar.maximum()
-        if new_max > 0:
-            vbar.setValue(int(round(ratio * new_max)))
+            self.preview.setMarkdown(self.editor.toPlainText())
+            if self._color_mode in ("line", "word"):
+                self._apply_random_preview_colors()
+
+            new_max = vbar.maximum()
+            if new_max > 0:
+                vbar.setValue(int(round(ratio * new_max)))
+        finally:
+            self._scroll_syncing = False
 
     def _apply_random_preview_colors(self) -> None:
         """Apply random per-line or per-word foreground colors cleanly to rendered preview."""
@@ -1109,6 +1204,9 @@ class TextWriterWorkspace(QWidget):
         self.edit_archive_path.setEnabled(arch_enabled)
         self.btn_browse_archive.setEnabled(arch_enabled)
 
+        self._sync_scroll = (self.db.get_setting("textwriter_sync_scroll", "0") or "0") == "1"
+        self._refresh_sync_scroll_btn()
+
         saved_draft = self.db.get_setting("textwriter_draft", None)
         notes_raw = self.db.get_setting("textwriter_notes_json", "") or ""
         loaded_tabs: List[Dict[str, Any]] = []
@@ -1175,6 +1273,173 @@ class TextWriterWorkspace(QWidget):
             self._custom_paste_key_label = ""
         self._refresh_custom_paste_ui()
 
+    # ------------------------------------------------------------------
+    # Sync Scroll & PBKDF2 Note Vault Helpers
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _is_tab_locked(tab: Optional[Dict[str, Any]]) -> bool:
+        if not isinstance(tab, dict):
+            return False
+        return bool(tab.get("is_locked") or is_vault_locked_payload(str(tab.get("content") or "")))
+
+    def _is_active_tab_locked(self) -> bool:
+        if not self._note_tabs:
+            return False
+        idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
+        return self._is_tab_locked(self._note_tabs[idx])
+
+    def _refresh_sync_scroll_btn(self) -> None:
+        if not hasattr(self, "btn_sync_scroll"):
+            return
+        self.btn_sync_scroll.blockSignals(True)
+        self.btn_sync_scroll.setChecked(self._sync_scroll)
+        self.btn_sync_scroll.blockSignals(False)
+        self.btn_sync_scroll.setObjectName("PrimaryBtn" if self._sync_scroll else "")
+        self.btn_sync_scroll.style().unpolish(self.btn_sync_scroll)
+        self.btn_sync_scroll.style().polish(self.btn_sync_scroll)
+
+    def _on_sync_scroll_toggled(self, checked: bool) -> None:
+        self._sync_scroll = bool(checked)
+        self._refresh_sync_scroll_btn()
+        if self._sync_scroll and not self._is_active_tab_locked():
+            self._sync_scrollbar(self.editor.verticalScrollBar(), self.preview.verticalScrollBar())
+        self._save_settings()
+        self.lbl_status.setText("Sync Scroll enabled." if self._sync_scroll else "Sync Scroll disabled.")
+
+    def _sync_scrollbar(self, source_bar, target_bar) -> None:
+        if not self._sync_scroll or self._scroll_syncing or self._is_active_tab_locked():
+            return
+        src_max = source_bar.maximum()
+        dst_max = target_bar.maximum()
+        if src_max <= 0 or dst_max <= 0:
+            return
+        ratio = max(0.0, min(1.0, source_bar.value() / float(src_max)))
+        target_val = int(round(ratio * dst_max))
+        self._scroll_syncing = True
+        try:
+            if target_bar.value() != target_val:
+                target_bar.setValue(target_val)
+        finally:
+            self._scroll_syncing = False
+
+    def _on_editor_scroll_changed(self, _value: int) -> None:
+        self._sync_scrollbar(self.editor.verticalScrollBar(), self.preview.verticalScrollBar())
+
+    def _on_preview_scroll_changed(self, _value: int) -> None:
+        self._sync_scrollbar(self.preview.verticalScrollBar(), self.editor.verticalScrollBar())
+
+    def _apply_vault_ui_state(self, locked: bool) -> None:
+        self.editor.setReadOnly(locked)
+        self.editor.setVisible(not locked)
+        self.vault_overlay.setVisible(locked)
+        self.btn_vault_lock.setText("🔓 Unlock" if locked else "🔒 Vault")
+        self.btn_vault_lock.setObjectName("PrimaryBtn" if locked else "")
+        self.btn_vault_lock.style().unpolish(self.btn_vault_lock)
+        self.btn_vault_lock.style().polish(self.btn_vault_lock)
+        for btn in (
+            self.btn_h1, self.btn_h2, self.btn_h3, self.btn_bold, self.btn_italic,
+            self.btn_strike, self.btn_code, self.btn_codeblock, self.btn_quote,
+            self.btn_ul, self.btn_ol, self.btn_task, self.btn_hr, self.btn_link,
+            self.btn_table, self.btn_time,
+        ):
+            btn.setEnabled(not locked)
+
+    def _on_vault_lock_clicked(self) -> None:
+        if self._is_active_tab_locked():
+            self._prompt_unlock_active_tab()
+        else:
+            self._prompt_lock_active_tab()
+
+    def _prompt_lock_active_tab(self) -> None:
+        p1, ok1 = QInputDialog.getText(
+            self,
+            "Lock Note in Vault",
+            "Enter passphrase to encrypt this note:",
+            QLineEdit.Password,
+        )
+        if not ok1:
+            return
+        if not p1:
+            QMessageBox.warning(self, "Empty Passphrase", "Please enter a non-empty passphrase.")
+            return
+        p2, ok2 = QInputDialog.getText(
+            self,
+            "Confirm Vault Passphrase",
+            "Re-enter passphrase to confirm:",
+            QLineEdit.Password,
+        )
+        if not ok2:
+            return
+        if p1 != p2:
+            QMessageBox.warning(self, "Passphrase Mismatch", "Passphrases do not match. Note was not locked.")
+            return
+        self.lock_active_note(p1)
+
+    def lock_active_note(self, passphrase: str) -> bool:
+        """Encrypt active tab content with PBKDF2-SHA256 + HMAC-SHA256 and enable locked shield."""
+        self._sync_active_tab_from_editor()
+        if not self._note_tabs:
+            return False
+        idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
+        tab = self._note_tabs[idx]
+        if self._is_tab_locked(tab):
+            return True
+        plaintext = str(tab.get("content") or "")
+        sealed = seal_note_vault(plaintext, passphrase)
+        tab["content"] = sealed
+        tab["is_locked"] = True
+
+        self.editor.blockSignals(True)
+        self.editor.setPlainText("")
+        self.editor.document().clearUndoRedoStacks()
+        self.editor.blockSignals(False)
+        self._apply_vault_ui_state(True)
+        self._rebuild_note_tab_bar()
+        self._update_stats()
+        self._update_preview()
+        self._save_settings()
+        self.lbl_status.setText("Note encrypted and locked in PBKDF2 Vault.")
+        return True
+
+    def _prompt_unlock_active_tab(self) -> None:
+        passphrase, ok = QInputDialog.getText(
+            self,
+            "Unlock Vault Note",
+            "Enter passphrase to unlock this note:",
+            QLineEdit.Password,
+        )
+        if not ok:
+            return
+        try:
+            self.unlock_active_note(passphrase)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Unlock Failed", str(exc))
+            self.lbl_status.setText("Unlock failed: invalid passphrase or corrupted vault note.")
+
+    def unlock_active_note(self, passphrase: str) -> bool:
+        """Decrypt active locked tab using passphrase; fails closed with ValueError on mismatch."""
+        if not self._note_tabs:
+            return False
+        idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
+        tab = self._note_tabs[idx]
+        token = str(tab.get("content") or "")
+        plaintext = unseal_note_vault(token, passphrase)
+        tab["content"] = plaintext
+        tab["is_locked"] = False
+
+        self._apply_vault_ui_state(False)
+        self.editor.blockSignals(True)
+        self.editor.setPlainText(plaintext)
+        self.editor.document().clearUndoRedoStacks()
+        self.editor.blockSignals(False)
+        self._rebuild_note_tab_bar()
+        self._enforce_rolling_limit()
+        self._update_stats()
+        self._update_preview()
+        self._save_settings()
+        self.lbl_status.setText("Vault note unlocked.")
+        return True
+
     def _sync_active_tab_from_editor(self) -> None:
         if not self._note_tabs:
             self._note_tabs = [{
@@ -1185,15 +1450,23 @@ class TextWriterWorkspace(QWidget):
                 "color_mode": self._color_mode,
                 "color_seed": self._color_seed,
                 "purged_lines": self._purged_lines_offset,
+                "sync_scroll": self._sync_scroll,
+                "is_locked": False,
             }]
             self._active_note_idx = 0
             return
         idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
-        self._note_tabs[idx]["content"] = self.editor.toPlainText()
-        self._note_tabs[idx]["pages"] = self._pages_limit
-        self._note_tabs[idx]["color_mode"] = self._color_mode
-        self._note_tabs[idx]["color_seed"] = self._color_seed
-        self._note_tabs[idx]["purged_lines"] = self._purged_lines_offset
+        tab = self._note_tabs[idx]
+        if not self._is_tab_locked(tab):
+            tab["content"] = self.editor.toPlainText()
+            tab["is_locked"] = False
+        else:
+            tab["is_locked"] = True
+        tab["pages"] = self._pages_limit
+        tab["color_mode"] = self._color_mode
+        tab["color_seed"] = self._color_seed
+        tab["purged_lines"] = self._purged_lines_offset
+        tab["sync_scroll"] = self._sync_scroll
 
     def _load_active_tab_into_editor(self) -> None:
         if not self._note_tabs:
@@ -1222,9 +1495,17 @@ class TextWriterWorkspace(QWidget):
         self.highlighter.set_line_offset(self._purged_lines_offset, 0)
         self.highlighter.set_color_mode(self._color_mode, self._color_seed)
 
+        if "sync_scroll" in tab:
+            self._sync_scroll = bool(tab.get("sync_scroll"))
+        self._refresh_sync_scroll_btn()
+
+        locked = self._is_tab_locked(tab)
+        tab["is_locked"] = locked
         self.editor.blockSignals(True)
-        self.editor.setPlainText(str(tab.get("content") or ""))
+        self.editor.setPlainText("" if locked else str(tab.get("content") or ""))
+        self.editor.document().clearUndoRedoStacks()
         self.editor.blockSignals(False)
+        self._apply_vault_ui_state(locked)
         self._update_stats()
         self._update_preview()
 
@@ -1233,7 +1514,9 @@ class TextWriterWorkspace(QWidget):
         while self.note_tab_bar.count() > 0:
             self.note_tab_bar.removeTab(0)
         for t in self._note_tabs:
-            self.note_tab_bar.addTab(str(t.get("title") or "Note"))
+            title = str(t.get("title") or "Note")
+            label = f"🔒 {title}" if self._is_tab_locked(t) else title
+            self.note_tab_bar.addTab(label)
         if self._note_tabs:
             self._active_note_idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
             self.note_tab_bar.setCurrentIndex(self._active_note_idx)
@@ -1253,6 +1536,8 @@ class TextWriterWorkspace(QWidget):
             "pages": self._pages_limit,
             "color_mode": self._color_mode,
             "color_seed": self._color_seed,
+            "sync_scroll": self._sync_scroll,
+            "is_locked": False,
         })
         self._active_note_idx = idx_new
         self._rebuild_note_tab_bar()
@@ -1402,11 +1687,17 @@ class TextWriterWorkspace(QWidget):
         finally:
             self._initialized = was_init
 
+    def _active_draft_for_storage(self) -> str:
+        if self._is_active_tab_locked():
+            idx = max(0, min(len(self._note_tabs) - 1, self._active_note_idx))
+            return str(self._note_tabs[idx].get("content") or "")
+        return self.editor.toPlainText()
+
     def _save_draft_only(self) -> None:
         if not self.db or not getattr(self, "_initialized", False):
             return
         self._sync_active_tab_from_editor()
-        self.db.set_setting("textwriter_draft", self.editor.toPlainText())
+        self.db.set_setting("textwriter_draft", self._active_draft_for_storage())
         self.db.set_setting("textwriter_notes_json", json.dumps(self._note_tabs, ensure_ascii=False))
         self.db.set_setting("textwriter_active_tab", str(self._active_note_idx))
 
@@ -1421,6 +1712,7 @@ class TextWriterWorkspace(QWidget):
         self.db.set_setting("textwriter_font_size", str(self.spin_font.value()))
         self.db.set_setting("textwriter_auto_archive", "1" if self.chk_auto_archive.isChecked() else "0")
         self.db.set_setting("textwriter_archive_path", self.edit_archive_path.text().strip())
+        self.db.set_setting("textwriter_sync_scroll", "1" if self._sync_scroll else "0")
         self.db.set_setting("textwriter_paste_separator", str(self.combo_paste_sep.currentData() or "none"))
         self.db.set_setting("textwriter_paste_delay_ms", str(self.combo_paste_delay.currentData() or 0))
         self.db.set_setting("textwriter_snippets_json", json.dumps(self._pinned_snippets, ensure_ascii=False))
@@ -1431,12 +1723,20 @@ class TextWriterWorkspace(QWidget):
             str(self._custom_paste_key_code) if self._custom_paste_key_code is not None else "",
         )
         self.db.set_setting("textwriter_custom_paste_key_label", self._custom_paste_key_label or "")
-        self.db.set_setting("textwriter_draft", self.editor.toPlainText())
+        self.db.set_setting("textwriter_draft", self._active_draft_for_storage())
 
     # ------------------------------------------------------------------
     # Markdown Editing & Formatting Helpers
     # ------------------------------------------------------------------
+    def _guard_unlocked_action(self) -> bool:
+        if self._is_active_tab_locked():
+            self.lbl_status.setText("Unlock this note tab before editing, searching, or exporting.")
+            return False
+        return True
+
     def _wrap_selection(self, left: str, right: str, placeholder: str) -> None:
+        if not self._guard_unlocked_action():
+            return
         cur = self.editor.textCursor()
         selected = cur.selectedText().replace("\u2029", "\n")
         if selected:
@@ -1454,6 +1754,8 @@ class TextWriterWorkspace(QWidget):
         self.editor.setFocus()
 
     def _toggle_line_prefix(self, prefix: str) -> None:
+        if not self._guard_unlocked_action():
+            return
         cur = self.editor.textCursor()
         cur.beginEditBlock()
         start_block = self.editor.document().findBlock(cur.selectionStart()).blockNumber()
@@ -1474,12 +1776,16 @@ class TextWriterWorkspace(QWidget):
         self.editor.setFocus()
 
     def _insert_snippet(self, snippet: str) -> None:
+        if not self._guard_unlocked_action():
+            return
         cur = self.editor.textCursor()
         cur.insertText(snippet)
         self.editor.setTextCursor(cur)
         self.editor.setFocus()
 
     def _insert_code_block(self) -> None:
+        if not self._guard_unlocked_action():
+            return
         cur = self.editor.textCursor()
         selected = cur.selectedText().replace("\u2029", "\n") or "code here"
         cur.insertText(f"\n```\n{selected}\n```\n")
@@ -1515,6 +1821,8 @@ class TextWriterWorkspace(QWidget):
         self.edit_find.selectAll()
 
     def _find_next(self) -> None:
+        if not self._guard_unlocked_action():
+            return
         query = self.edit_find.text()
         if not query:
             return
@@ -1527,6 +1835,8 @@ class TextWriterWorkspace(QWidget):
                 self.lbl_status.setText(f"No matches found for '{query}'.")
 
     def _replace_current(self) -> None:
+        if not self._guard_unlocked_action():
+            return
         query = self.edit_find.text()
         repl = self.edit_replace.text()
         if not query:
@@ -1537,6 +1847,8 @@ class TextWriterWorkspace(QWidget):
         self._find_next()
 
     def _replace_all(self) -> None:
+        if not self._guard_unlocked_action():
+            return
         query = self.edit_find.text()
         repl = self.edit_replace.text()
         if not query:
@@ -1548,6 +1860,8 @@ class TextWriterWorkspace(QWidget):
             self.lbl_status.setText(f"Replaced {count} occurrence(s) of '{query}'.")
 
     def _new_note(self) -> None:
+        if not self._guard_unlocked_action():
+            return
         if self.editor.toPlainText().strip():
             ans = QMessageBox.question(
                 self,
@@ -1569,9 +1883,13 @@ class TextWriterWorkspace(QWidget):
     def open_file(self, path: str) -> None:
         """Load a Markdown or text file directly without modal file or error dialogs."""
         if path and os.path.isfile(path):
+            if self._is_active_tab_locked():
+                self.add_note_tab(os.path.basename(path))
             self._load_file_path(path, show_error_dialog=False)
 
     def _open_file(self) -> None:
+        if not self._guard_unlocked_action():
+            return
         p, _ = QFileDialog.getOpenFileName(
             self,
             "Open Markdown or Text File",
@@ -1607,6 +1925,8 @@ class TextWriterWorkspace(QWidget):
                 QMessageBox.warning(self, "Open Failed", f"Could not open file:\n{exc}")
 
     def _save_markdown_as(self) -> None:
+        if not self._guard_unlocked_action():
+            return
         default_path = self.current_file_path or os.path.join(os.path.expanduser("~"), "TextWriter_Note.md")
         p, _ = QFileDialog.getSaveFileName(
             self,
@@ -1625,6 +1945,8 @@ class TextWriterWorkspace(QWidget):
             QMessageBox.warning(self, "Save Failed", f"Could not save file:\n{exc}")
 
     def _export_html(self) -> None:
+        if not self._guard_unlocked_action():
+            return
         default_path = os.path.join(os.path.expanduser("~"), "TextWriter_Export.html")
         p, _ = QFileDialog.getSaveFileName(
             self,
@@ -1643,6 +1965,8 @@ class TextWriterWorkspace(QWidget):
             QMessageBox.warning(self, "Export Failed", f"Could not export HTML:\n{exc}")
 
     def _copy_all(self) -> None:
+        if not self._guard_unlocked_action():
+            return
         QApplication.clipboard().setText(self.editor.toPlainText())
         self.lbl_status.setText("Copied entire active note to clipboard.")
 
@@ -1721,6 +2045,28 @@ class TextWriterWorkspace(QWidget):
         self.preview.document().setDefaultStyleSheet(css)
         self.editor.setStyleSheet(ed_style)
         self.preview.setStyleSheet(pv_style)
+        if hasattr(self, "vault_overlay"):
+            if key == "liquid_glass":
+                ov_style = (
+                    "QFrame#VaultOverlay { background: rgba(7, 18, 38, 195); "
+                    "border: 1px solid rgba(150, 242, 255, 110); border-radius: 12px; }"
+                )
+            elif key == "neumorphism":
+                ov_style = (
+                    "QFrame#VaultOverlay { background: #E9EEF5; "
+                    "border: 1px solid #B6C1D1; border-radius: 12px; }"
+                )
+            elif is_light_surface:
+                ov_style = (
+                    "QFrame#VaultOverlay { background: #F8FAFC; "
+                    "border: 1px solid #D0D7E2; border-radius: 10px; }"
+                )
+            else:
+                ov_style = (
+                    "QFrame#VaultOverlay { background: #141822; "
+                    "border: 1px solid #28344B; border-radius: 10px; }"
+                )
+            self.vault_overlay.setStyleSheet(ov_style)
         self._update_preview()
 
     def flush_state_to_db(self) -> None:

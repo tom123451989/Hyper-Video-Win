@@ -1,8 +1,8 @@
-# Hyper Set Tools v4.0.6 (Aurora Studio)
+# Hyper Set Tools v5.0.0 (Aurora Studio)
 
 **Cross-Platform 11-App Media, Mantra, File, Markdown, Document, Grid & Spreadsheet Suite** — by **Chotu TPP**
 
-Available natively for **Windows 11/10**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** with a sub-300ms **Aurora Studio** multi-tabbed workspace shell, Split View, Focus Mode (`F11`), Universal Drag-and-Drop Hub, virtualized 60 FPS `HyperSheets`, cached async hardware & `ffprobe` discovery, debounced SQLite writes, per-job headless Auto-Chain, 4 compiled zero-lag themes (**Dark Fluent**, **Light Fluent**, **Liquid Glass**, **Neumorphism**), and Cloud Backup & Retrieve.
+Available natively for **Windows 11/10 (x64 & ARM64)**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** with the redesigned **Aurora Prism v5.0** iconography & direct `--app` app shortcuts, System Tray + Floating Telemetry/Jaap HUD, Thermal Guard queue throttling, native `QtMultimedia` grids (Windows ARM64 parity), Visual Workflow Pipelines, Scheduled Auto Cloud Backup with retention pruning, SHA-256 Verified In-App Updater, sub-300ms **Aurora Studio** multi-tabbed workspace shell, Split View, Focus Mode (`F11`), Universal Drag-and-Drop Hub, virtualized 60 FPS `HyperSheets`, debounced SQLite writes, and 4 compiled themes (**Dark Fluent**, **Light Fluent**, **Liquid Glass**, **Neumorphism**).
 
 ---
 
@@ -14,12 +14,24 @@ Download the latest installers for your operating system from the **[GitHub Rele
 | :--- | :--- | :--- | :--- |
 | **Windows (10/11 x64)** | `HyperSetTools_Setup.exe` | `HyperSetTools_Win64_Portable.zip` | Frameless Windows 11 custom GUI installer (`--onedir` app, Qt6/WebEngine/Pdf, FFmpeg, FFprobe, AppUserModelID shortcuts, native uninstaller, docs & source) |
 | **Windows 11 (ARM64)** | `HyperSetTools_WinARM64_Setup.exe` | `HyperSetTools_WinARM64_Portable.zip` | Native Snapdragon / ARM64 frameless Windows 11 installer (`win_arm64` PySide6/WebEngine, native ARM64 FFmpeg/FFprobe, AppUserModelID shortcuts, docs & source) |
-| **Ubuntu / Debian / Linux** | `HyperSetTools_4.0.6_linux_amd64.deb` | `HyperSetTools_4.0.6_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB & WebEngine libs, FFmpeg integration, docs & source |
-| **macOS (Apple Silicon & Intel)** | `HyperSetTools_4.0.6_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+| **Ubuntu / Debian / Linux** | `HyperSetTools_5.0.0_linux_amd64.deb` | `HyperSetTools_5.0.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB & WebEngine libs, FFmpeg integration, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_5.0.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
 
 ---
 
-## ✨ Aurora Studio v4.0.6 Shell & Architecture
+## ✨ Aurora Studio v5.0.0 Flagship Architecture & Highlights
+
+- **Aurora Prism v5.0 Icon & Direct App Shortcuts:** Multi-size (`16px..256px`) Aurora Prism master emblem + 11 per-workspace `.ico`/`.png` badges in `resources/app_icons/`. Launch any app directly via `HyperVideoWin.exe --app <key> [file]`, opt into 11 Start Menu *Apps* shortcuts during setup, or click the Pin Shortcut button on any Hub card.
+- **System Tray, Floating HUD, Thermal Guard & Sparklines:** Optional Minimize-to-Tray background mode, always-on-top translucent Floating HUD (`CPU/RAM/GPU/HDD` + Quick `+1 Jaap`), 5-minute rolling `TabHardware` dual-axis sparklines, and configurable hysteresis **Thermal Guard** (`>= threshold` pauses active encodes; cools `5°C` before resuming).
+- **Native `QtMultimedia` Grids (Windows ARM64 & Headless Parity):** `Loop100` (`NativeAudioPool`) and `VL1` (`NativeVideoTilePanel`) fall back automatically to pure `PySide6.QtMultimedia` + FFmpeg poster extraction when Chromium WebEngine is unavailable.
+- **Visual Workflow Pipelines, Scheduled Auto-Backup & Verified Updater:** Build reusable SQLite workflow recipes across apps (`Workflows`), enable periodic / on-exit **Auto Cloud Backup** with `Keep Latest N` pruning, and verify GitHub Release installers via SHA-256 directly inside **About & Docs**.
+- **Workspace v5.0 Upgrades:**
+  - *HyperVideo Win:* Pre-queue Trim In/Out (`-ss`/`-to`), aspect Crop presets (`16:9`, `9:16`, `1:1`, `4:3`), Target-MB bitrate calculator, and async frame thumbnail preview.
+  - *MP4Auto Processor:* Non-blocking cross-tick **Watch Auto-Pilot** (`MP4FolderWatcher`) skipping incomplete/locked MP4s before launching background `MP4AutoWorker`.
+  - *Mantra Jaap & MC6:* Interactive 52-week `QPainter` **365-Day Heatmap**, Read View auto-advancing highlighted line-tracker, and procedural tanpura/singing-bowl ambient synth.
+  - *Text Writer:* Proportional editor ↔ preview **Sync Scroll** and per-tab **PBKDF2-SHA256 + HMAC Note Vault Lock**.
+  - *HyperSheets Grid:* In-cell `=SPARKLINE(...)` micro-charts, **Named Ranges**, Quick **Pivot Summary**, and CSV/TSV/Markdown Table Import.
+  - *PDFViewer4:* `Ctrl+F` asynchronous full-text search, SQLite **Bookmarks & Notes** sidebar, and atomic **Extract / Merge Pages** PDF export.
 
 - **Lazy Workspace Factory:** `MainWindow` boots directly into the Hub without loading heavy `gui.tab_*` modules, mounting each of the 11 workspaces on demand and freeing memory/timers cleanly on tab close.
 - **44px `StudioTopBar` & 52px SVG `StudioAppDock`:** Open multiple closable workspace tabs across the top bar, pin favorite apps on the animated `52px ↔ 220px` SVG dock (`Ctrl+B`), and jump to any workspace, workbook, preset, or split pair via `Ctrl+K` Command Palette.
@@ -94,7 +106,7 @@ All eleven applications launch from the **Aurora Studio Hub** featuring **Studio
 ### Ubuntu / Debian / Linux
 - **Option A — Native `.deb` Package (Ubuntu / Debian):**
   ```bash
-  sudo apt install ./HyperSetTools_4.0.6_linux_amd64.deb
+  sudo apt install ./HyperSetTools_5.0.0_linux_amd64.deb
   hypersettools
   ```
 - **Option B — One-Command Universal Linux Installer** *(Ubuntu, Debian, Mint, Pop!\_OS, Fedora, Arch, openSUSE)*:
@@ -114,7 +126,7 @@ All eleven applications launch from the **Aurora Studio Hub** featuring **Studio
 
 ### macOS (Apple Silicon & Intel)
 - **Option A — `.dmg` Installer:**
-  Open `HyperSetTools_4.0.6_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
+  Open `HyperSetTools_5.0.0_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
   *(If macOS Gatekeeper prompts on first launch of an unsigned open-source app: Right-click **Hyper Set Tools.app** → **Open**.)*
 - **Option B — Double-Click / Terminal Installer (auto-installs Homebrew, Python 3 & FFmpeg):**
   Double-click `install_macos.command` in Finder, or run:

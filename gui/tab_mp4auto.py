@@ -6,19 +6,24 @@ from __future__ import annotations
 import os
 import threading
 import time
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, Dict, Any
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QFileDialog, QSpinBox, QDoubleSpinBox, QComboBox,
     QTableWidget, QTableWidgetItem, QHeaderView, QScrollArea,
     QFrame, QProgressBar, QPlainTextEdit, QMessageBox, QCheckBox
 )
-from PySide6.QtCore import Qt, Signal, QObject, QTimer
+from PySide6.QtCore import Qt, Signal, QObject, QTimer, QRunnable, QThreadPool
 
 from core.hardware import HardwareManager
 from core.database import JobDatabase
 from core.ffmpeg_engine import JobProgress, FFmpegProcessController
-from core.mp4auto_engine import MP4AutoEngine, MP4ScanResult, MP4CycleResult, match_mp4_files
+from core.mp4auto_engine import (
+    MP4AutoEngine,
+    MP4ScanResult,
+    MP4CycleResult,
+    MP4FolderWatcher,
+)
 from core.process_utils import open_path
 from gui.components import FluentCard, StatusBadge, BannerAlert
 from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
@@ -34,6 +39,29 @@ class MP4AutoBridge(QObject):
     run_finished = Signal(list)          # List[MP4CycleResult]
     run_failed = Signal(str)
     watch_trigger_ready = Signal(tuple)  # Stable file signature ready for GUI trigger
+
+
+class MP4AutoWorker(QRunnable):
+    """Background QRunnable executing MP4Auto cumulative merge and retention pruning."""
+
+    def __init__(self, engine: MP4AutoEngine, bridge: MP4AutoBridge, run_kwargs: Dict[str, Any]):
+        super().__init__()
+        self.setAutoDelete(True)
+        self.engine = engine
+        self.bridge = bridge
+        self.run_kwargs = dict(run_kwargs)
+
+    def run(self) -> None:
+        try:
+            results = self.engine.run_cumulative_processing(
+                **self.run_kwargs,
+                on_log=self.bridge.log_received.emit,
+                on_progress=self.bridge.progress_updated.emit,
+                on_cycle_done=self.bridge.cycle_completed.emit,
+            )
+            self.bridge.run_finished.emit(results)
+        except Exception as exc:
+            self.bridge.run_failed.emit(str(exc))
 
 
 class MP4AutoWorkspace(QWidget):
@@ -69,10 +97,12 @@ class MP4AutoWorkspace(QWidget):
         self._elapsed_timer.timeout.connect(self._tick_elapsed)
 
         self._watch_timer = QTimer(self)
-        self._watch_timer.setInterval(30000)
+        self._watch_timer.setInterval(5000)
         self._watch_timer.timeout.connect(self._watch_tick)
         self._watch_last_signature: Tuple[str, ...] = ()
         self._watch_ignored_outputs: set[str] = set()
+        self._watch_watcher = MP4FolderWatcher()
+        self._loading_settings = False
         self._disposed = False
 
         self._build_ui()
@@ -162,6 +192,7 @@ class MP4AutoWorkspace(QWidget):
         lbl_folder.setStyleSheet("font-weight: 600;")
         self.folder_edit = QLineEdit()
         self.folder_edit.setPlaceholderText("Select folder containing numbered MP4 files (e.g. C:\\Videos\\Stotras or G:\\My Drive\\...)")
+        self.folder_edit.textChanged.connect(lambda _t: self._watch_watcher.reset())
         btn_browse = QPushButton("Browse Folder...")
         btn_browse.clicked.connect(self._browse_folder)
         btn_open_dir = QPushButton("📁 Open Folder")
@@ -180,6 +211,7 @@ class MP4AutoWorkspace(QWidget):
         lbl_prefix.setStyleSheet("font-weight: 600;")
         self.prefix_edit = QLineEdit("SSH")
         self.prefix_edit.setPlaceholderText("Exact prefix before numeric suffix (e.g. SSH)")
+        self.prefix_edit.textChanged.connect(lambda _t: self._watch_watcher.reset())
         self.btn_scan = QPushButton("🔍 Scan MP4 Files")
         self.btn_scan.setFixedWidth(160)
         self.btn_scan.clicked.connect(self._start_scan)
@@ -336,17 +368,18 @@ class MP4AutoWorkspace(QWidget):
 
         watch_layout = QHBoxLayout()
         watch_layout.setSpacing(12)
-        self.chk_auto_watch = QCheckBox("Auto-Watch Folder for New Prefix Clips:")
+        self.chk_auto_watch = QCheckBox("Watch Auto-Pilot (Auto-Merge New Clips):")
         self.chk_auto_watch.toggled.connect(self._on_watch_toggled)
-        self.spin_watch_interval = QSpinBox()
-        self.spin_watch_interval.setRange(15, 300)
-        self.spin_watch_interval.setValue(30)
-        self.spin_watch_interval.setSuffix(" sec")
-        self.spin_watch_interval.valueChanged.connect(lambda v: self._watch_timer.setInterval(int(v) * 1000))
-        lbl_watch_hint = QLabel("(Checks file-size stability before auto-merging new clips)")
+        self.spin_watch_interval_sec = QSpinBox()
+        self.spin_watch_interval_sec.setRange(1, 300)
+        self.spin_watch_interval_sec.setValue(5)
+        self.spin_watch_interval_sec.setSuffix(" sec")
+        self.spin_watch_interval_sec.valueChanged.connect(self._on_watch_interval_changed)
+        self.spin_watch_interval = self.spin_watch_interval_sec
+        lbl_watch_hint = QLabel("(Non-blocking poll; skips incomplete/locked MP4s before launching MP4AutoWorker)")
         lbl_watch_hint.setObjectName("CardSub")
         watch_layout.addWidget(self.chk_auto_watch)
-        watch_layout.addWidget(self.spin_watch_interval)
+        watch_layout.addWidget(self.spin_watch_interval_sec)
         watch_layout.addWidget(lbl_watch_hint, 1)
         ret_vbox.addLayout(watch_layout)
 
@@ -444,6 +477,7 @@ class MP4AutoWorkspace(QWidget):
     def _load_saved_settings(self) -> None:
         if not self.db:
             return
+        self._loading_settings = True
         try:
             folder = self.db.get_setting("mp4auto_folder", "")
             if folder:
@@ -477,12 +511,14 @@ class MP4AutoWorkspace(QWidget):
             if mk_val:
                 self.spin_max_keep.setValue(int(mk_val))
             self.chk_archive_pruned.setChecked(self.db.get_setting("mp4auto_archive_pruned", "0") == "1")
-            wi = self.db.get_setting("mp4auto_watch_interval", "30")
+            wi = self.db.get_setting("mp4auto_watch_interval", "5")
             if wi:
-                self.spin_watch_interval.setValue(max(15, min(300, int(wi))))
+                self.spin_watch_interval_sec.setValue(max(1, min(300, int(wi))))
             self.chk_auto_watch.setChecked(self.db.get_setting("mp4auto_watch_enabled", "0") == "1")
         except Exception:
             pass
+        finally:
+            self._loading_settings = False
 
     def reload_from_db(self) -> None:
         self._load_saved_settings()
@@ -503,16 +539,28 @@ class MP4AutoWorkspace(QWidget):
             self.db.set_setting("mp4auto_max_keep", str(self.spin_max_keep.value()))
             self.db.set_setting("mp4auto_archive_pruned", "1" if self.chk_archive_pruned.isChecked() else "0")
             self.db.set_setting("mp4auto_watch_enabled", "1" if self.chk_auto_watch.isChecked() else "0")
-            self.db.set_setting("mp4auto_watch_interval", str(self.spin_watch_interval.value()))
+            self.db.set_setting("mp4auto_watch_interval", str(self.spin_watch_interval_sec.value()))
         except Exception:
             pass
 
+    def set_watch_mode(self, enabled: bool) -> None:
+        """Enable or disable Watch Auto-Pilot cleanly."""
+        self.chk_auto_watch.setChecked(bool(enabled))
+
+    def _on_watch_interval_changed(self, value: int) -> None:
+        self._watch_timer.setInterval(max(1, int(value)) * 1000)
+        if not self._loading_settings and self.db:
+            self.db.set_setting("mp4auto_watch_interval", str(int(value)))
+
     def _on_watch_toggled(self, enabled: bool) -> None:
-        self._watch_timer.setInterval(int(self.spin_watch_interval.value()) * 1000)
+        self._watch_timer.setInterval(max(1, int(self.spin_watch_interval_sec.value())) * 1000)
         if enabled:
+            self._watch_watcher.reset()
             self._watch_timer.start()
         else:
             self._watch_timer.stop()
+        if not self._loading_settings:
+            self._save_settings()
 
     def _watch_tick(self) -> None:
         if getattr(self, "_disposed", False) or self._is_running:
@@ -521,22 +569,15 @@ class MP4AutoWorkspace(QWidget):
         prefix = self.prefix_edit.text().strip()
         if not folder or not prefix or not os.path.isdir(folder):
             return
-        try:
-            candidates = match_mp4_files(folder, prefix)
-        except Exception:
+        poll_res = self._watch_watcher.poll(
+            folder=folder,
+            prefix=prefix,
+            ignore_names=self._watch_ignored_outputs,
+        )
+        if not poll_res.should_trigger:
             return
-        external_candidates = [p for p in candidates if p.name not in self._watch_ignored_outputs]
-        if len(external_candidates) < 2 and not (len(candidates) >= 2 and not self._watch_last_signature):
-            return
-        sig = tuple(sorted(p.name for p in external_candidates or candidates))
-        if sig == self._watch_last_signature:
-            return
-
-        def _stability_probe():
-            if MP4AutoEngine.are_files_stable(candidates, settle_seconds=1.0):
-                self.bridge.watch_trigger_ready.emit(sig)
-
-        threading.Thread(target=_stability_probe, daemon=True).start()
+        exclude = set(poll_res.skipped_unstable) if poll_res.skipped_unstable else None
+        self._start_processing(exclude_names=exclude)
 
     def _on_watch_trigger_ready(self, sig: tuple) -> None:
         if getattr(self, "_disposed", False) or self._is_running or sig == self._watch_last_signature:
@@ -693,7 +734,7 @@ class MP4AutoWorkspace(QWidget):
         self.lbl_scan_status.setText(f"❌ Scan error: {err}")
         self.table_scan.setRowCount(0)
 
-    def _start_processing(self) -> None:
+    def _start_processing(self, exclude_names: Optional[set[str]] = None) -> None:
         if getattr(self, "_disposed", False) or self._is_running:
             return
 
@@ -737,30 +778,25 @@ class MP4AutoWorkspace(QWidget):
         archive_pruned = self.chk_archive_pruned.isChecked()
         self._save_settings()
 
-        def worker():
-            try:
-                results = self.engine.run_cumulative_processing(
-                    folder=folder,
-                    prefix=prefix,
-                    target_duration=target_dur,
-                    cycles=cycles,
-                    audio_boost=audio_boost,
-                    encoder_choice=encoder_choice,
-                    crf=crf,
-                    preset=preset,
-                    max_keep_mp4s=max_keep_mp4s,
-                    archive_pruned=archive_pruned,
-                    on_log=self.bridge.log_received.emit,
-                    on_progress=self.bridge.progress_updated.emit,
-                    on_cycle_done=self.bridge.cycle_completed.emit,
-                    cancel_event=self._cancel_event,
-                    process_holder=self._process_holder,
-                )
-                self.bridge.run_finished.emit(results)
-            except Exception as exc:
-                self.bridge.run_failed.emit(str(exc))
+        run_kwargs: Dict[str, Any] = {
+            "folder": folder,
+            "prefix": prefix,
+            "target_duration": target_dur,
+            "cycles": cycles,
+            "audio_boost": audio_boost,
+            "encoder_choice": encoder_choice,
+            "crf": crf,
+            "preset": preset,
+            "max_keep_mp4s": max_keep_mp4s,
+            "archive_pruned": archive_pruned,
+            "cancel_event": self._cancel_event,
+            "process_holder": self._process_holder,
+        }
+        if exclude_names:
+            run_kwargs["exclude_names"] = set(exclude_names)
 
-        threading.Thread(target=worker, daemon=True).start()
+        worker = MP4AutoWorker(self.engine, self.bridge, run_kwargs)
+        QThreadPool.globalInstance().start(worker)
 
     def _cancel_processing(self) -> None:
         if not self._is_running:

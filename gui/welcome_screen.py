@@ -409,6 +409,7 @@ class WelcomeScreen(QWidget):
     """Aurora Studio Hub landing screen with search, category filters, recent strip, and drop routing."""
 
     app_selected = Signal(str)
+    shortcut_requested = Signal(str)
     file_routed = Signal(str, str)
     theme_toggle_requested = Signal()
     theme_selected = Signal(str)
@@ -418,6 +419,7 @@ class WelcomeScreen(QWidget):
     global_db_export_json_requested = Signal()
     global_db_open_dir_requested = Signal()
     cloud_backup_requested = Signal()
+    workflows_requested = Signal()
 
     def __init__(
         self,
@@ -434,6 +436,7 @@ class WelcomeScreen(QWidget):
         self._cards: Dict[str, ClickableAppCard] = {}
         self._card_buttons: Dict[str, QPushButton] = {}
         self._card_icons: Dict[str, QLabel] = {}
+        self._card_shortcut_buttons: Dict[str, QPushButton] = {}
         self._category_buttons: Dict[str, QPushButton] = {}
         self._recent_buttons: List[QPushButton] = []
 
@@ -482,6 +485,13 @@ class WelcomeScreen(QWidget):
         self.btn_cloud_backup.clicked.connect(self.cloud_backup_requested.emit)
         top_bar.addWidget(self.btn_cloud_backup)
 
+        self.btn_workflows = QPushButton("Workflows")
+        self.btn_workflows.setObjectName("HeaderPillBtn")
+        self.btn_workflows.setCursor(Qt.PointingHandCursor)
+        self.btn_workflows.setToolTip("Create and run cross-app Visual Workflow Pipelines (SQLite Recipes)")
+        self.btn_workflows.clicked.connect(self.workflows_requested.emit)
+        top_bar.addWidget(self.btn_workflows)
+
         self.btn_source_code = QPushButton("Source Code")
         self.btn_source_code.setObjectName("HeaderPillBtn")
         self.btn_source_code.setCursor(Qt.PointingHandCursor)
@@ -521,7 +531,7 @@ class WelcomeScreen(QWidget):
             lbl_hero_ico.setPixmap(QPixmap(icon_p).scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             lbl_hero_ico.setStyleSheet("background: transparent; border: none;")
             badge_row.addWidget(lbl_hero_ico)
-        lbl_badge = QLabel("v4.0.6  •  Aurora Studio 11-App Edition")
+        lbl_badge = QLabel("v5.0.0  •  Aurora Studio 11-App Edition")
         lbl_badge.setObjectName("WelcomeVersionBadge")
         badge_row.addWidget(lbl_badge)
         badge_row.addStretch()
@@ -626,14 +636,16 @@ class WelcomeScreen(QWidget):
 
     def _create_all_cards(self) -> None:
         for spec in WORKSPACE_SPECS:
-            card, btn, lbl_ico = self._make_app_card(spec)
+            card, btn, lbl_ico, btn_pin = self._make_app_card(spec)
             self._cards[spec.key] = card
             self._card_buttons[spec.key] = btn
             self._card_icons[spec.key] = lbl_ico
+            self._card_shortcut_buttons[spec.key] = btn_pin
             setattr(self, f"card_{spec.key}", card)
             setattr(self, f"btn_open_{spec.key}", btn)
+            setattr(self, f"btn_pin_{spec.key}", btn_pin)
 
-    def _make_app_card(self, spec: WorkspaceSpec) -> Tuple[ClickableAppCard, QPushButton, QLabel]:
+    def _make_app_card(self, spec: WorkspaceSpec) -> Tuple[ClickableAppCard, QPushButton, QLabel, QPushButton]:
         card = ClickableAppCard(self._cards_host)
         card.setMinimumWidth(240)
         c_layout = QVBoxLayout(card)
@@ -652,6 +664,17 @@ class WelcomeScreen(QWidget):
         lbl_tag.setObjectName("WelcomeCardTag")
         lbl_tag.setStyleSheet("background: transparent; border: none;")
         hdr.addWidget(lbl_tag, 1)
+
+        btn_pin = QPushButton("")
+        btn_pin.setObjectName("HeaderPillBtn")
+        btn_pin.setFixedSize(26, 24)
+        btn_pin.setCursor(Qt.PointingHandCursor)
+        btn_pin.setToolTip(f"Pin Desktop Shortcut for {spec.title}")
+        btn_pin.setIconSize(QSize(13, 13))
+        btn_pin.setStyleSheet("padding: 0px;")
+        btn_pin.clicked.connect(lambda _=False, k=spec.key: self.shortcut_requested.emit(k))
+        hdr.addWidget(btn_pin)
+
         c_layout.addLayout(hdr)
 
         lbl_title = QLabel(spec.title)
@@ -674,7 +697,7 @@ class WelcomeScreen(QWidget):
         c_layout.addWidget(btn)
 
         card.clicked.connect(lambda k=spec.key: self.app_selected.emit(k))
-        return card, btn, lbl_ico
+        return card, btn, lbl_ico, btn_pin
 
     def _matches_filter(self, spec: WorkspaceSpec) -> bool:
         if self._active_category != "all" and spec.category != self._active_category:
@@ -849,15 +872,19 @@ class WelcomeScreen(QWidget):
         self.btn_theme.setText("Light Mode" if dark else "Dark Mode")
         self.btn_theme.setIcon(get_svg_icon("sun" if dark else "moon", tokens.text_secondary, 14))
         self.btn_cloud_backup.setIcon(get_svg_icon("cloud", tokens.accent, 14))
+        self.btn_workflows.setIcon(get_svg_icon("split", tokens.accent, 14))
         self.btn_about.setIcon(get_svg_icon("info", tokens.text_secondary, 14))
         self.btn_global_db.setIcon(get_svg_icon("folder", tokens.text_secondary, 14))
-        for b in (self.btn_theme, self.btn_cloud_backup, self.btn_about, self.btn_global_db):
+        for b in (self.btn_theme, self.btn_cloud_backup, self.btn_workflows, self.btn_about, self.btn_global_db):
             b.setIconSize(QSize(14, 14))
 
         for spec in WORKSPACE_SPECS:
             lbl_ico = self._card_icons.get(spec.key)
             if lbl_ico is not None:
                 lbl_ico.setPixmap(render_svg_pixmap(spec.icon_name, tokens.accent, 22))
+            btn_pin = self._card_shortcut_buttons.get(spec.key)
+            if btn_pin is not None:
+                btn_pin.setIcon(get_svg_icon("pin", tokens.text_secondary, 13))
 
         self.drop_zone.update_theme_ui(self._current_theme)
 

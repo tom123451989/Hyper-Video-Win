@@ -15,6 +15,7 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QGridLayout,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -41,9 +43,15 @@ from core.loop100_engine import (
     Loop100Engine,
     build_loop100_html,
 )
+from core.native_media_backend import NativeAudioGridPanel, NativeAudioPool
 from gui.components import FluentCard, WorkerTaskRunner
 from gui.theme import is_dark_theme
-from gui.web_host import HostedWebViewport, create_compat_chrome_proxies, sync_compat_theme_widgets
+from gui.web_host import (
+    HostedWebViewport,
+    create_compat_chrome_proxies,
+    is_webengine_supported,
+    sync_compat_theme_widgets,
+)
 
 SETTINGS_KEY = "loop100_state"
 
@@ -67,6 +75,7 @@ class Loop100Workspace(QWidget):
         self.db = db
         self.media_server = media_server
         self.engine = Loop100Engine()
+        self.native_pool = NativeAudioPool(count=self.engine.player_count, parent=self)
         self._dark = True
         self._activated = False
         self._dirty_audio = False
@@ -131,6 +140,16 @@ class Loop100Workspace(QWidget):
         self.lbl_vol = QLabel("100%")
         r2.addWidget(self.lbl_vol)
 
+        self.chk_native_audio = QCheckBox("Use Native Qt Audio")
+        self.chk_native_audio.setToolTip(
+            "Use PySide6.QtMultimedia instead of Chromium WebEngine (auto-enabled on Windows ARM64/offscreen)."
+        )
+        if not is_webengine_supported():
+            self.chk_native_audio.setChecked(True)
+            self.chk_native_audio.setEnabled(False)
+        self.chk_native_audio.toggled.connect(self._on_native_audio_toggled)
+        r2.addWidget(self.chk_native_audio)
+
         r2.addStretch()
 
         self.btn_loop = QPushButton("🔁 Loop: ON")
@@ -139,14 +158,14 @@ class Loop100Workspace(QWidget):
         self.btn_loop.toggled.connect(self._on_loop_toggled)
         r2.addWidget(self.btn_loop)
 
-        btn_play_all = QPushButton("▶ Play All")
-        btn_play_all.setObjectName("PrimaryBtn")
-        btn_play_all.clicked.connect(lambda: self.viewport.run_js("window.loop100PlayAll && window.loop100PlayAll();"))
-        r2.addWidget(btn_play_all)
+        self.btn_play_all = QPushButton("▶ Play All")
+        self.btn_play_all.setObjectName("PrimaryBtn")
+        self.btn_play_all.clicked.connect(self.play_all)
+        r2.addWidget(self.btn_play_all)
 
-        btn_pause_all = QPushButton("⏸ Pause All")
-        btn_pause_all.clicked.connect(lambda: self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();"))
-        r2.addWidget(btn_pause_all)
+        self.btn_pause_all = QPushButton("⏸ Pause All")
+        self.btn_pause_all.clicked.connect(self.pause_all)
+        r2.addWidget(self.btn_pause_all)
         cl.addLayout(r2)
 
         # 10 Batch-of-10 Range Buttons (Play X-Y / Pause X-Y)
@@ -157,18 +176,10 @@ class Loop100Workspace(QWidget):
             base_row = (idx // 5) * 2
             b_play = QPushButton(f"▶ Play {s + 1}-{e}")
             b_play.setStyleSheet("font-size: 11px; padding: 4px 6px;")
-            b_play.clicked.connect(
-                lambda _=False, a=s, b=e: self.viewport.run_js(
-                    f"window.loop100PlayRange && window.loop100PlayRange({a}, {b});"
-                )
-            )
+            b_play.clicked.connect(lambda _=False, a=s + 1, b=e: self.play_range(a, b))
             b_pause = QPushButton(f"⏸ Pause {s + 1}-{e}")
             b_pause.setStyleSheet("font-size: 11px; padding: 4px 6px;")
-            b_pause.clicked.connect(
-                lambda _=False, a=s, b=e: self.viewport.run_js(
-                    f"window.loop100PauseRange && window.loop100PauseRange({a}, {b});"
-                )
-            )
+            b_pause.clicked.connect(lambda _=False, a=s + 1, b=e: self.pause_range(a, b))
             batch_grid.addWidget(b_play, base_row, col)
             batch_grid.addWidget(b_pause, base_row + 1, col)
         cl.addLayout(batch_grid)
@@ -188,10 +199,60 @@ class Loop100Workspace(QWidget):
         grid_card = FluentCard()
         gl = grid_card._layout
         gl.setContentsMargins(6, 6, 6, 6)
+        self.view_stack = QStackedWidget()
+        self.view_stack.setMinimumHeight(360)
         self.viewport = HostedWebViewport("100x Audio Looper Ready (Select audio file to load)")
-        self.viewport.setMinimumHeight(360)
-        gl.addWidget(self.viewport)
+        self.native_panel = NativeAudioGridPanel(self.native_pool, parent=self)
+        self.view_stack.addWidget(self.viewport)
+        self.view_stack.addWidget(self.native_panel)
+        self._sync_backend_view()
+        gl.addWidget(self.view_stack)
         lay.addWidget(grid_card, 1)
+
+    def is_native_audio_active(self) -> bool:
+        """Return True when Native QtMultimedia audio backend should drive playback."""
+        return (not is_webengine_supported()) or self.chk_native_audio.isChecked()
+
+    def _sync_backend_view(self) -> None:
+        self.view_stack.setCurrentWidget(self.native_panel if self.is_native_audio_active() else self.viewport)
+
+    def _on_native_audio_toggled(self, _checked: bool) -> None:
+        if self.is_native_audio_active():
+            try:
+                self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();")
+            except Exception:
+                pass
+        else:
+            self.native_pool.pause_all()
+        self._sync_backend_view()
+        if self._activated and self.engine.last_audio_path:
+            self._load_audio(allow_transcode=False, autoplay=False)
+
+    def play_all(self) -> None:
+        if self.is_native_audio_active():
+            self.native_pool.play_all()
+        else:
+            self.viewport.run_js("window.loop100PlayAll && window.loop100PlayAll();")
+
+    def pause_all(self) -> None:
+        if self.is_native_audio_active():
+            self.native_pool.pause_all()
+        else:
+            self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();")
+
+    def play_range(self, start_1based: int, end_1based: int) -> None:
+        if self.is_native_audio_active():
+            self.native_pool.play_range(start_1based, end_1based)
+        else:
+            start0 = max(0, int(start_1based) - 1)
+            self.viewport.run_js(f"window.loop100PlayRange && window.loop100PlayRange({start0}, {int(end_1based)});")
+
+    def pause_range(self, start_1based: int, end_1based: int) -> None:
+        if self.is_native_audio_active():
+            self.native_pool.pause_range(start_1based, end_1based)
+        else:
+            start0 = max(0, int(start_1based) - 1)
+            self.viewport.run_js(f"window.loop100PauseRange && window.loop100PauseRange({start0}, {int(end_1based)});")
 
     def toggle_nav_rail(self) -> None:
         """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
@@ -200,7 +261,8 @@ class Loop100Workspace(QWidget):
     def set_theme(self, theme_name: str) -> None:
         self._dark = is_dark_theme(theme_name)
         sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, theme_name)
-        if self._activated and self.engine.last_audio_path:
+        self.native_panel.set_dark_mode(self._dark)
+        if self._activated and self.engine.last_audio_path and not self.is_native_audio_active():
             self._load_audio(allow_transcode=False, autoplay=False)
 
     def update_theme_ui(self, theme_name: str) -> None:
@@ -217,6 +279,10 @@ class Loop100Workspace(QWidget):
 
     def dispose_workspace(self) -> None:
         self._disposed = True
+        try:
+            self.native_pool.dispose()
+        except Exception:
+            pass
         try:
             self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();")
         except Exception:
@@ -252,6 +318,10 @@ class Loop100Workspace(QWidget):
         self.btn_loop.setChecked(self.engine.loop_enabled)
         self.btn_loop.setText("🔁 Loop: ON" if self.engine.loop_enabled else "🔁 Loop: OFF")
         self.btn_loop.blockSignals(False)
+        self.native_pool.set_count(self.engine.player_count)
+        self.native_pool.set_volume(self.engine.volume_pct)
+        self.native_pool.set_loop(self.engine.loop_enabled)
+        self._sync_backend_view()
         self._refresh_recent()
         self._dirty_audio = bool(self.engine.last_audio_path)
         self.btn_reload_audio.setVisible(False)
@@ -262,15 +332,19 @@ class Loop100Workspace(QWidget):
             if self._activated:
                 self._load_audio(allow_transcode=False, autoplay=False)
         else:
-            self.viewport.clear_blank("Browse an audio file above to spawn 100 looping players.")
+            msg = "Browse an audio file above to spawn 100 looping players."
+            self.viewport.clear_blank(msg)
+            self.native_panel.show_message(msg)
 
     def on_workspace_activated(self) -> None:
         self._activated = True
+        self._sync_backend_view()
         if self._dirty_audio and self.engine.last_audio_path:
             self._dirty_audio = False
             self._load_audio(allow_transcode=False, autoplay=False)
 
     def on_workspace_deactivated(self) -> None:
+        self.native_pool.pause_all()
         self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();")
         self.flush_to_db()
 
@@ -301,28 +375,49 @@ class Loop100Workspace(QWidget):
 
     def _on_count_changed(self, n: int) -> None:
         self.engine.player_count = int(n)
+        self.native_pool.set_count(int(n))
         self.flush_to_db()
-        if self._activated and self.engine.last_audio_path:
+        if self._activated and self.engine.last_audio_path and not self.is_native_audio_active():
             self._load_audio(allow_transcode=False, autoplay=False)
 
     def _on_volume_changed(self, val: int) -> None:
         self.engine.volume_pct = int(val)
         self.lbl_vol.setText(f"{val}%")
-        self.viewport.run_js(f"window.loop100SetVolume && window.loop100SetVolume({int(val)});")
+        self.native_pool.set_volume(int(val))
+        if not self.is_native_audio_active():
+            self.viewport.run_js(f"window.loop100SetVolume && window.loop100SetVolume({int(val)});")
         self.flush_to_db()
 
     def _on_loop_toggled(self, on: bool) -> None:
         self.engine.loop_enabled = bool(on)
         self.btn_loop.setText("🔁 Loop: ON" if on else "🔁 Loop: OFF")
-        self.viewport.run_js(f"window.loop100SetLoop && window.loop100SetLoop({str(bool(on)).lower()});")
+        self.native_pool.set_loop(bool(on))
+        if not self.is_native_audio_active():
+            self.viewport.run_js(f"window.loop100SetLoop && window.loop100SetLoop({str(bool(on)).lower()});")
         self.flush_to_db()
 
     def _load_audio(self, allow_transcode: bool, autoplay: bool) -> None:
         self.btn_reload_audio.setVisible(False)
+        self._sync_backend_view()
         src = self.engine.last_audio_path
         if not src or not os.path.isfile(src):
             self.lbl_status.setText(f"Audio file not found: {src}")
             self.viewport.clear_blank(f"File not found on disk: {src}")
+            self.native_panel.show_message(f"File not found on disk: {src}")
+            return
+
+        if self.is_native_audio_active():
+            self.native_pool.set_count(self.engine.player_count)
+            self.native_pool.set_volume(self.engine.volume_pct)
+            self.native_pool.set_loop(self.engine.loop_enabled)
+            self.native_pool.set_source(src)
+            if autoplay:
+                self.native_pool.play_all()
+            self.native_panel.refresh()
+            state_txt = "Playing" if autoplay else "Ready & Paused (click Play All)"
+            self.lbl_status.setText(
+                f"Loaded {os.path.basename(src)} • {self.engine.player_count} native players • {state_txt}"
+            )
             return
 
         if needs_webengine_transcode(src, "audio") and not allow_transcode:

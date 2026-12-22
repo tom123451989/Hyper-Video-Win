@@ -19,7 +19,9 @@ from PySide6.QtCore import (
     QModelIndex,
     QObject,
     QPoint,
+    QPointF,
     QRect,
+    QRectF,
     Qt,
     QTimer,
     Signal,
@@ -32,6 +34,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QPolygon,
+    QPolygonF,
     QShortcut,
     QTextDocument,
 )
@@ -53,11 +56,13 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -65,6 +70,8 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyleOptionViewItem,
     QTableView,
+    QTableWidget,
+    QTableWidgetItem,
     QTableWidgetSelectionRange,
     QToolButton,
     QVBoxLayout,
@@ -81,6 +88,7 @@ from core.spreadsheet_engine import (
     _try_float,
     active_sheet,
     add_sheet,
+    build_pivot_summary,
     clean_hex_color,
     col_index_to_label,
     compute_autofill_values,
@@ -95,10 +103,12 @@ from core.spreadsheet_engine import (
     duplicate_workbook_in_db,
     evaluate_conditional_rules,
     evaluate_sheet,
+    evaluate_sparkline_series,
     export_sheet_to_csv,
     export_workbook_to_json,
     export_workbook_to_xlsx,
     extract_chart_series,
+    extract_sheet_rows,
     find_matching_cells,
     format_cell_ref,
     get_validation_choices,
@@ -110,9 +120,12 @@ from core.spreadsheet_engine import (
     list_workbooks_from_db,
     load_workbook_from_db,
     merge_range,
+    next_pivot_sheet_name,
     normalize_cell,
+    normalize_named_ranges,
     parse_cell_ref,
     parse_range_ref,
+    parse_table_text,
     parse_tsv_text,
     range_to_tsv,
     render_sheet_to_html,
@@ -121,6 +134,7 @@ from core.spreadsheet_engine import (
     shift_formula_refs,
     sort_sheet_rows,
     unmerge_overlapping,
+    write_rows_to_sheet,
 )
 from gui.components import get_current_theme
 from gui.theme import is_dark_theme
@@ -133,6 +147,7 @@ ROLE_NUMERIC = Qt.UserRole + 3
 ROLE_FREEZE = Qt.UserRole + 4
 ROLE_COND_STYLE = Qt.UserRole + 5
 ROLE_VALIDATION = Qt.UserRole + 6
+ROLE_SPARKLINE = Qt.UserRole + 7
 
 PALETTE_COLORS: List[List[str]] = [
     ["#000000", "#434343", "#666666", "#999999", "#CCCCCC", "#FFFFFF"],
@@ -258,6 +273,7 @@ class HyperSheetTableModel(QAbstractTableModel):
             ROLE_NUMERIC,
             ROLE_COND_STYLE,
             ROLE_VALIDATION,
+            ROLE_SPARKLINE,
         ):
             return None
         r, c = index.row(), index.column()
@@ -295,6 +311,13 @@ class HyperSheetTableModel(QAbstractTableModel):
                 cached_v = get_validation_choices(self._sheet, r, c)
                 self._val_cache[(r, c)] = cached_v
             return cached_v
+        if role == ROLE_SPARKLINE:
+            ev = self._evaluated.get(ref)
+            if ev is not None:
+                sp = ev.get("sparkline") or ev.get("value")
+                if isinstance(sp, dict) and sp.get("__sparkline__"):
+                    return sp
+            return None
         if role == Qt.ToolTipRole:
             ev = self._evaluated.get(ref)
             if ev and ev.get("error"):
@@ -426,7 +449,7 @@ class HyperSheetDelegate(QStyledItemDelegate):
 
     rawEdited = Signal(int, int, str)
 
-    def __init__(self, table: QTableView):
+    def __init__(self, table: Optional[QTableView] = None):
         super().__init__(table)
         self.zoom = 100
         self.show_gridlines = True
@@ -488,7 +511,57 @@ class HyperSheetDelegate(QStyledItemDelegate):
             sel_overlay = QColor(58, 160, 255, 72 if bg_hex else 58)
             painter.fillRect(rect, sel_overlay)
 
-        # 2. Text & Font styling
+        # 2. Cell Content (Text / Sparkline / Validation indicator)
+        self._paint_cell_content(painter, option, index, rect, style_dict, bg_hex, fg_hex, has_validation)
+
+        # 3. Default Gridlines + Explicit Cell Borders
+        if self.show_gridlines:
+            grid_pen = QPen(QColor("#2F333D" if self.dark_theme else "#E1E4E8"), 1)
+            painter.setPen(grid_pen)
+            painter.drawLine(rect.topRight(), rect.bottomRight())
+            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+
+        bcol = QColor(clean_hex_color(style_dict.get("borderColor") or "#555555") or "#555555")
+        for side_key, p1, p2 in (
+            ("borderTop", rect.topLeft(), rect.topRight()),
+            ("borderBottom", rect.bottomLeft(), rect.bottomRight()),
+            ("borderLeft", rect.topLeft(), rect.bottomLeft()),
+            ("borderRight", rect.topRight(), rect.bottomRight()),
+        ):
+            st = style_dict.get(side_key)
+            if st:
+                width = 2 if st in ("medium", "thick") else 1
+                pen_style = Qt.DashLine if st == "dashed" else (Qt.DotLine if st == "dotted" else Qt.SolidLine)
+                painter.setPen(QPen(bcol, width, pen_style))
+                painter.drawLine(p1, p2)
+
+        # 4. Freeze divider line visual cue
+        if self.freeze_rows > 0 and index.row() == self.freeze_rows - 1:
+            painter.setPen(QPen(QColor("#0078D4" if not self.dark_theme else "#56B6FF"), 2))
+            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+        if self.freeze_cols > 0 and index.column() == self.freeze_cols - 1:
+            painter.setPen(QPen(QColor("#0078D4" if not self.dark_theme else "#56B6FF"), 2))
+            painter.drawLine(rect.topRight(), rect.bottomRight())
+
+        if is_selected and option.widget is not None:
+            cur_idx = option.widget.currentIndex() if hasattr(option.widget, "currentIndex") else QModelIndex()
+            if cur_idx.isValid() and cur_idx.row() == index.row() and cur_idx.column() == index.column():
+                painter.setPen(QPen(QColor("#0067B8" if not self.dark_theme else "#60CDFF"), 2))
+                painter.drawRect(rect.adjusted(1, 1, -1, -1))
+
+        painter.restore()
+
+    def _paint_cell_content(
+        self,
+        painter: QPainter,
+        _option: QStyleOptionViewItem,
+        index,
+        rect: QRect,
+        style_dict: Dict[str, Any],
+        bg_hex: str,
+        fg_hex: str,
+        has_validation: bool,
+    ) -> None:
         text = str(index.data(Qt.DisplayRole) or "")
         if text:
             font = QFont(style_dict.get("fontFamily", "Segoe UI"))
@@ -529,7 +602,6 @@ class HyperSheetDelegate(QStyledItemDelegate):
             pad_rect = rect.adjusted(5, 2, pad_right, -2)
             painter.drawText(pad_rect, flags, text)
 
-        # 2b. Validation dropdown indicator
         if has_validation and rect.width() >= 16:
             tri_color = QColor("#60CDFF" if self.dark_theme else "#0078D4")
             painter.setPen(Qt.NoPen)
@@ -538,45 +610,109 @@ class HyperSheetDelegate(QStyledItemDelegate):
             cy = rect.center().y()
             painter.drawPolygon(QPolygon([QPoint(cx - 3, cy - 2), QPoint(cx + 3, cy - 2), QPoint(cx, cy + 2)]))
 
-        # 3. Default Gridlines + Explicit Cell Borders
-        if self.show_gridlines:
-            grid_pen = QPen(QColor("#2F333D" if self.dark_theme else "#E1E4E8"), 1)
-            painter.setPen(grid_pen)
-            painter.drawLine(rect.topRight(), rect.bottomRight())
-            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
 
-        bcol = QColor(clean_hex_color(style_dict.get("borderColor") or "#555555") or "#555555")
-        for side_key, p1, p2 in (
-            ("borderTop", rect.topLeft(), rect.topRight()),
-            ("borderBottom", rect.bottomLeft(), rect.bottomRight()),
-            ("borderLeft", rect.topLeft(), rect.bottomLeft()),
-            ("borderRight", rect.topRight(), rect.bottomRight()),
-        ):
-            st = style_dict.get(side_key)
-            if st:
-                width = 2 if st in ("medium", "thick") else 1
-                pen_style = Qt.DashLine if st == "dashed" else (Qt.DotLine if st == "dotted" else Qt.SolidLine)
-                painter.setPen(QPen(bcol, width, pen_style))
-                painter.drawLine(p1, p2)
+class SparklineDelegate(HyperSheetDelegate):
+    """Delegate painting crisp QPainter line/bar micro-charts for `=SPARKLINE(...)` cells."""
 
-        # 4. Freeze divider line visual cue
-        if self.freeze_rows > 0 and index.row() == self.freeze_rows - 1:
-            painter.setPen(QPen(QColor("#0078D4" if not self.dark_theme else "#56B6FF"), 2))
-            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
-        if self.freeze_cols > 0 and index.column() == self.freeze_cols - 1:
-            painter.setPen(QPen(QColor("#0078D4" if not self.dark_theme else "#56B6FF"), 2))
-            painter.drawLine(rect.topRight(), rect.bottomRight())
+    def _paint_cell_content(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index,
+        rect: QRect,
+        style_dict: Dict[str, Any],
+        bg_hex: str,
+        fg_hex: str,
+        has_validation: bool,
+    ) -> None:
+        raw = str(index.data(ROLE_RAW) or index.data(Qt.EditRole) or "")
+        spark_data = index.data(ROLE_SPARKLINE)
+        is_spark = raw.strip().upper().startswith("=SPARKLINE(") or (
+            isinstance(spark_data, dict) and bool(spark_data.get("__sparkline__"))
+        )
+        if not is_spark:
+            super()._paint_cell_content(painter, option, index, rect, style_dict, bg_hex, fg_hex, has_validation)
+            return
 
-        if is_selected and option.widget is not None:
-            cur_idx = option.widget.currentIndex() if hasattr(option.widget, "currentIndex") else QModelIndex()
-            if cur_idx.isValid() and cur_idx.row() == index.row() and cur_idx.column() == index.column():
-                painter.setPen(QPen(QColor("#0067B8" if not self.dark_theme else "#60CDFF"), 2))
-                painter.drawRect(rect.adjusted(1, 1, -1, -1))
+        values: List[float] = []
+        mode = "line"
+        if isinstance(spark_data, dict) and spark_data.get("__sparkline__"):
+            values = [float(v) for v in (spark_data.get("values") or [])]
+            mode = str(spark_data.get("mode") or "line").lower()
+        else:
+            model = index.model()
+            sheet = getattr(model, "_sheet", None)
+            if isinstance(sheet, dict):
+                values, mode = evaluate_sparkline_series(sheet, raw)
 
-        painter.restore()
+        plot = rect.adjusted(5, 4, -5, -4)
+        if plot.width() < 6 or plot.height() < 4:
+            return
+
+        accent = QColor(fg_hex) if fg_hex else QColor("#60CDFF" if self.dark_theme else "#0078D4")
+        neg_col = QColor("#EA5455")
+        painter.setRenderHint(QPainter.Antialiasing, True)
+
+        if not values:
+            painter.setPen(QPen(QColor("#777E8D"), 1, Qt.DashLine))
+            cy = plot.center().y()
+            painter.drawLine(plot.left(), cy, plot.right(), cy)
+            return
+
+        lo = min(values)
+        hi = max(values)
+        n = len(values)
+
+        if mode == "bar":
+            min_v = min(0.0, lo)
+            max_v = max(0.0, hi)
+            span = max_v - min_v
+            gap = 2.0 if plot.width() >= n * 5 else 1.0
+            slot_w = max(2.0, (plot.width() - gap * max(0, n - 1)) / max(1, n))
+            zero_y = (
+                plot.bottom()
+                if abs(span) < 1e-12
+                else plot.bottom() - ((0.0 - min_v) / span) * plot.height()
+            )
+            painter.setPen(Qt.NoPen)
+            for i, v in enumerate(values):
+                bx = plot.left() + i * (slot_w + gap)
+                if abs(span) < 1e-12:
+                    bh = max(2.0, plot.height() * 0.5) if v > 0 else 2.0
+                    by = plot.bottom() - bh
+                else:
+                    vy = plot.bottom() - ((v - min_v) / span) * plot.height()
+                    by = min(vy, zero_y)
+                    bh = max(2.0, abs(vy - zero_y))
+                painter.setBrush(neg_col if v < 0 else accent)
+                painter.drawRoundedRect(QRectF(bx, by, slot_w, bh), 1.0, 1.0)
+            return
+
+        # Line sparkline with subtle translucent area fill
+        span = hi - lo
+        pts: List[QPointF] = []
+        for i, v in enumerate(values):
+            px = float(plot.center().x()) if n == 1 else plot.left() + (i / (n - 1)) * plot.width()
+            py = float(plot.center().y()) if abs(span) < 1e-12 else plot.bottom() - ((v - lo) / span) * plot.height()
+            pts.append(QPointF(px, py))
+
+        if len(pts) >= 2:
+            fill_col = QColor(accent)
+            fill_col.setAlpha(44)
+            area_pts = [QPointF(pts[0].x(), float(plot.bottom()))] + pts + [QPointF(pts[-1].x(), float(plot.bottom()))]
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(fill_col)
+            painter.drawPolygon(QPolygonF(area_pts))
+
+            painter.setPen(QPen(accent, 1.6))
+            painter.drawPolyline(QPolygonF(pts))
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(accent)
+        painter.drawEllipse(pts[-1], 2.2, 2.2)
 
 
-SpreadsheetDelegate = HyperSheetDelegate
+SpreadsheetDelegate = SparklineDelegate
 
 
 class SheetChartDialog(QDialog):
@@ -744,6 +880,295 @@ class SheetChartDialog(QDialog):
         p, _ = QFileDialog.getSaveFileName(self, "Export Chart Image", "chart.png", "PNG Image (*.png)")
         if p:
             self._render_pixmap(900, 500).save(p, "PNG")
+
+
+class NamedRangesDialog(QDialog):
+    """Manager dialog for adding, editing, and deleting workbook Named Ranges (`Name -> Range`)."""
+
+    def __init__(
+        self,
+        named_ranges: Optional[Dict[str, str]] = None,
+        default_range: str = "A1:A5",
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("Named Ranges Manager")
+        self.resize(520, 380)
+        self.named_ranges: Dict[str, str] = normalize_named_ranges(named_ranges or {})
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(8)
+
+        hint = QLabel("Define uppercase aliases (e.g. SALES -> A1:A5) usable in formulas like =SUM(Sales) or =SPARKLINE(Sales).")
+        hint.setWordWrap(True)
+        hint.setObjectName("CardSub")
+        lay.addWidget(hint)
+
+        self.table_ranges = QTableWidget(0, 2)
+        self.table_ranges.setHorizontalHeaderLabels(["Name", "Range Reference"])
+        self.table_ranges.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table_ranges.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table_ranges.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table_ranges.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table_ranges.itemSelectionChanged.connect(self._on_row_selected)
+        lay.addWidget(self.table_ranges, 1)
+
+        form_row = QHBoxLayout()
+        form_row.setSpacing(8)
+        self.edit_name = QLineEdit()
+        self.edit_name.setPlaceholderText("Name (e.g. SALES)")
+        self.edit_range = QLineEdit(default_range)
+        self.edit_range.setPlaceholderText("Range (e.g. A1:B5 or Sheet2!A1:A5)")
+        self.btn_add_update = QPushButton("Add / Update")
+        self.btn_add_update.setObjectName("PrimaryBtn")
+        self.btn_add_update.clicked.connect(self._on_add_or_update)
+        form_row.addWidget(self.edit_name, 1)
+        form_row.addWidget(self.edit_range, 1)
+        form_row.addWidget(self.btn_add_update)
+        lay.addLayout(form_row)
+
+        self.lbl_error = QLabel("")
+        self.lbl_error.setStyleSheet("color: #EA5455; font-size: 11px;")
+        lay.addWidget(self.lbl_error)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        self.btn_delete = QPushButton("Delete Selected")
+        self.btn_delete.setObjectName("DangerBtn")
+        self.btn_delete.clicked.connect(self._on_delete)
+        btn_row.addWidget(self.btn_delete)
+        btn_row.addStretch()
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_save = QPushButton("Save && Recalculate")
+        self.btn_save.setObjectName("PrimaryBtn")
+        self.btn_save.clicked.connect(self.accept)
+        btn_row.addWidget(self.btn_cancel)
+        btn_row.addWidget(self.btn_save)
+        lay.addLayout(btn_row)
+
+        self._refresh_table()
+
+    def _refresh_table(self) -> None:
+        self.table_ranges.setRowCount(len(self.named_ranges))
+        for r_idx, (name, rng) in enumerate(sorted(self.named_ranges.items())):
+            self.table_ranges.setItem(r_idx, 0, QTableWidgetItem(name))
+            self.table_ranges.setItem(r_idx, 1, QTableWidgetItem(rng))
+
+    def _on_row_selected(self) -> None:
+        r = self.table_ranges.currentRow()
+        if r < 0:
+            return
+        n_item = self.table_ranges.item(r, 0)
+        r_item = self.table_ranges.item(r, 1)
+        if n_item and r_item:
+            self.edit_name.setText(n_item.text())
+            self.edit_range.setText(r_item.text())
+            self.lbl_error.setText("")
+
+    def _on_add_or_update(self) -> None:
+        raw_name = self.edit_name.text().strip().upper().replace(" ", "_")
+        raw_rng = self.edit_range.text().strip()
+        if not raw_name or not normalize_named_ranges({raw_name: raw_rng}):
+            self.lbl_error.setText("Enter a valid identifier (e.g. SALES, not a cell ref like A1).")
+            return
+        check_part = raw_rng.split("!", 1)[-1].strip()
+        if parse_range_ref(check_part) is None:
+            self.lbl_error.setText("Enter a valid range reference (e.g. A1:B5 or Sheet2!A1:A5).")
+            return
+        self.lbl_error.setText("")
+        self.named_ranges[raw_name] = raw_rng
+        self._refresh_table()
+
+    def _on_delete(self) -> None:
+        r = self.table_ranges.currentRow()
+        if r < 0:
+            return
+        n_item = self.table_ranges.item(r, 0)
+        if n_item:
+            self.named_ranges.pop(n_item.text(), None)
+            self._refresh_table()
+
+
+class PivotSummaryDialog(QDialog):
+    """Quick Pivot Summary dialog producing a live preview and creating a `Pivot_N` sheet."""
+
+    def __init__(self, rows: List[List[Any]], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle("Quick Pivot Summary")
+        self.resize(520, 420)
+        self._rows = rows or []
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(8)
+
+        ctrl = QGridLayout()
+        ctrl.setSpacing(8)
+        headers = self._rows[0] if self._rows else []
+        col_count = max((len(r) for r in self._rows), default=0)
+
+        self.combo_group_col = QComboBox()
+        self.combo_val_col = QComboBox()
+        for ci in range(col_count):
+            hdr = str(headers[ci]).strip() if ci < len(headers) and str(headers[ci] or "").strip() else f"Col {col_index_to_label(ci)}"
+            lbl = f"{col_index_to_label(ci)}: {hdr}"
+            self.combo_group_col.addItem(lbl, ci)
+            self.combo_val_col.addItem(lbl, ci)
+        if col_count >= 2:
+            self.combo_val_col.setCurrentIndex(1)
+
+        self.combo_agg = QComboBox()
+        for agg in ("SUM", "AVG", "COUNT", "MIN", "MAX"):
+            self.combo_agg.addItem(agg, agg)
+
+        ctrl.addWidget(QLabel("Group By Column:"), 0, 0)
+        ctrl.addWidget(self.combo_group_col, 0, 1)
+        ctrl.addWidget(QLabel("Value Column:"), 1, 0)
+        ctrl.addWidget(self.combo_val_col, 1, 1)
+        ctrl.addWidget(QLabel("Aggregation:"), 2, 0)
+        ctrl.addWidget(self.combo_agg, 2, 1)
+        lay.addLayout(ctrl)
+
+        self.table_preview = QTableWidget(0, 2)
+        self.table_preview.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table_preview.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        lay.addWidget(self.table_preview, 1)
+
+        for cb in (self.combo_group_col, self.combo_val_col, self.combo_agg):
+            cb.currentIndexChanged.connect(self._update_preview)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addStretch()
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_create = QPushButton("Create Pivot Sheet")
+        self.btn_create.setObjectName("PrimaryBtn")
+        self.btn_create.clicked.connect(self.accept)
+        btn_row.addWidget(self.btn_cancel)
+        btn_row.addWidget(self.btn_create)
+        lay.addLayout(btn_row)
+
+        self._update_preview()
+
+    def selected_options(self) -> Tuple[int, int, str]:
+        g = int(self.combo_group_col.currentData() or 0)
+        v = int(self.combo_val_col.currentData() or 0)
+        agg = str(self.combo_agg.currentData() or "SUM")
+        return g, v, agg
+
+    def _update_preview(self) -> None:
+        if not self._rows:
+            self.table_preview.setRowCount(0)
+            return
+        g, v, agg = self.selected_options()
+        summary = build_pivot_summary(self._rows, g, v, agg)
+        if not summary:
+            self.table_preview.setRowCount(0)
+            return
+        self.table_preview.setHorizontalHeaderLabels([str(summary[0][0]), str(summary[0][1])])
+        body = summary[1:]
+        self.table_preview.setRowCount(len(body))
+        for r_idx, row in enumerate(body):
+            self.table_preview.setItem(r_idx, 0, QTableWidgetItem(str(row[0])))
+            val = row[1]
+            txt = str(int(round(val))) if isinstance(val, float) and abs(val - round(val)) < 1e-11 else f"{val:g}" if isinstance(val, float) else str(val)
+            self.table_preview.setItem(r_idx, 1, QTableWidgetItem(txt))
+
+
+class TableImportDialog(QDialog):
+    """Dialog to import CSV/TSV files or pasted Markdown/pipe tables into active or new sheet."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle("Import CSV / TSV / Markdown Table")
+        self.resize(560, 440)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(8)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+        self.btn_load_file = QPushButton("Load File (.csv / .tsv / .md)...")
+        self.btn_load_file.clicked.connect(self._on_load_file)
+        self.combo_delimiter = QComboBox()
+        self.combo_delimiter.addItem("Auto-detect (CSV / TSV / Markdown |)", None)
+        self.combo_delimiter.addItem("Comma (CSV)", ",")
+        self.combo_delimiter.addItem("Tab (TSV)", "\t")
+        self.combo_delimiter.addItem("Markdown / Pipe (|)", "|")
+        self.combo_delimiter.currentIndexChanged.connect(self._update_preview)
+        top_row.addWidget(self.btn_load_file)
+        top_row.addWidget(self.combo_delimiter, 1)
+        lay.addLayout(top_row)
+
+        self.edit_text = QPlainTextEdit()
+        self.edit_text.setPlaceholderText(
+            "Paste CSV, TSV, or Markdown pipe table here...\n"
+            "Example:\n"
+            "| Name | Role | Score |\n"
+            "| --- | --- | ---: |\n"
+            "| Alice | Dev | 95 |"
+        )
+        self.edit_text.textChanged.connect(self._update_preview)
+        lay.addWidget(self.edit_text, 1)
+
+        dest_row = QHBoxLayout()
+        dest_row.setSpacing(8)
+        dest_row.addWidget(QLabel("Import Into:"))
+        self.combo_target = QComboBox()
+        self.combo_target.addItem("Active Sheet (at cursor)", "cursor")
+        self.combo_target.addItem("Active Sheet (from A1)", "a1")
+        self.combo_target.addItem("New Sheet", "new_sheet")
+        self.combo_target.currentIndexChanged.connect(self._on_target_changed)
+        self.edit_sheet_name = QLineEdit("Imported Table")
+        self.edit_sheet_name.setEnabled(False)
+        dest_row.addWidget(self.combo_target, 1)
+        dest_row.addWidget(self.edit_sheet_name, 1)
+        lay.addLayout(dest_row)
+
+        self.lbl_preview = QLabel("Detected: 0 rows × 0 cols")
+        self.lbl_preview.setObjectName("CardSub")
+        lay.addWidget(self.lbl_preview)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addStretch()
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_import = QPushButton("Import Table")
+        self.btn_import.setObjectName("PrimaryBtn")
+        self.btn_import.clicked.connect(self.accept)
+        btn_row.addWidget(self.btn_cancel)
+        btn_row.addWidget(self.btn_import)
+        lay.addLayout(btn_row)
+
+    def _on_target_changed(self) -> None:
+        is_new = self.combo_target.currentData() == "new_sheet"
+        self.edit_sheet_name.setEnabled(is_new)
+
+    def _on_load_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Load Table File",
+            "",
+            "Table Files (*.csv *.tsv *.md *.txt);;All Files (*)",
+        )
+        if not path:
+            return
+        with open(path, "r", encoding="utf-8-sig") as f:
+            self.edit_text.setPlainText(f.read())
+        stem = os.path.splitext(os.path.basename(path))[0]
+        if stem:
+            self.edit_sheet_name.setText(stem[:40])
+
+    def _update_preview(self) -> None:
+        delim = self.combo_delimiter.currentData()
+        rows = parse_table_text(self.edit_text.toPlainText(), delimiter=delim)
+        cols = max((len(r) for r in rows), default=0)
+        self.lbl_preview.setText(f"Detected: {len(rows)} rows × {cols} cols")
 
 
 class _CellViewProxy:
@@ -1183,6 +1608,13 @@ class SpreadsheetWorkspace(QWidget):
         self._add_menu_button(top_bar, "Insert", self._build_insert_menu)
         self._add_menu_button(top_bar, "Format", self._build_format_menu)
         self._add_menu_button(top_bar, "Data", self._build_data_menu)
+        self._add_menu_button(top_bar, "Tools", self._build_tools_menu)
+
+        self.btn_named_ranges = self._tb_btn("🏷️ Names", "Manage Named Ranges (Name -> Range)", self._open_named_ranges_dialog)
+        self.btn_pivot = self._tb_btn("📊 Pivot", "Create Quick Pivot Summary Sheet", self._open_pivot_dialog)
+        self.btn_import_table = self._tb_btn("📥 CSV/Table", "Import CSV / TSV / Markdown Pipe Table", self._open_table_import_dialog)
+        for w in (self.btn_named_ranges, self.btn_pivot, self.btn_import_table):
+            top_bar.addWidget(w)
 
         top_bar.addStretch()
         self.lbl_sidebar_stats = QLabel("Count: 0 • Sum: 0")
@@ -1466,7 +1898,7 @@ class SpreadsheetWorkspace(QWidget):
         grid_g.setRowStretch(1, 1)
         grid_g.setColumnStretch(1, 1)
 
-        self.delegate = HyperSheetDelegate(self.table)
+        self.delegate = SparklineDelegate(self.table)
         self.delegate.rawEdited.connect(self._on_cell_edited)
         for gt in (self.table, self.frozen_corner_table, self.frozen_top_table, self.frozen_left_table):
             gt.setItemDelegate(self.delegate)
@@ -1645,6 +2077,7 @@ class SpreadsheetWorkspace(QWidget):
         m.addAction("🗑 Delete Selected Column(s)", self._delete_selected_cols)
         m.addSeparator()
         m.addAction("📊 Insert Chart from Selection...", self._open_chart_dialog)
+        m.addAction("📈 Insert Sparkline from Selection", self._insert_sparkline_formula)
         m.addSeparator()
         m.addAction("📄 Add New Sheet", self._on_add_sheet)
         return m
@@ -1672,9 +2105,21 @@ class SpreadsheetWorkspace(QWidget):
         m.addAction("Z↓A Sort Selected Range Descending", lambda: self._sort_selection(False))
         m.addSeparator()
         m.addAction("📋 Dropdown Data Validation...", self._open_validation_dialog)
+        m.addAction("🏷️ Named Ranges Manager...", self._open_named_ranges_dialog)
+        m.addAction("📊 Quick Pivot Summary...", self._open_pivot_dialog)
+        m.addAction("📥 Import CSV / Markdown Table...", self._open_table_import_dialog)
         m.addAction("⧖ Toggle Filter Bar", self._toggle_filter_bar)
         m.addAction("🧼 Trim Whitespace in Selection", self._trim_selection)
         m.addAction("🧹 Clear Filter", self._clear_row_filter)
+        return m
+
+    def _build_tools_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction("🏷️ Named Ranges Manager...", self._open_named_ranges_dialog)
+        m.addAction("📊 Quick Pivot Summary...", self._open_pivot_dialog)
+        m.addAction("📥 Import CSV / Markdown Table...", self._open_table_import_dialog)
+        m.addSeparator()
+        m.addAction("📈 Insert =SPARKLINE(...) Formula", self._insert_sparkline_formula)
         return m
 
     def _build_borders_menu(self) -> QMenu:
@@ -1699,6 +2144,8 @@ class SpreadsheetWorkspace(QWidget):
         m.addAction("=IF(A1>0, \"Yes\", \"No\")", lambda: self._insert_template_formula('=IF(A1>0, "Yes", "No")'))
         m.addAction("=VLOOKUP(E1, A1:C10, 2, FALSE)", lambda: self._insert_template_formula("=VLOOKUP(E1, A1:C10, 2, FALSE)"))
         m.addAction("=CONCAT(A1, \" \", B1)", lambda: self._insert_template_formula('=CONCAT(A1, " ", B1)'))
+        m.addAction("=SPARKLINE(A1:A5)", lambda: self._insert_template_formula("=SPARKLINE(A1:A5)"))
+        m.addAction('=SPARKLINE(A1:A5, "bar")', lambda: self._insert_template_formula('=SPARKLINE(A1:A5, "bar")'))
         m.addAction("=TODAY()", lambda: self._insert_template_formula("=TODAY()"))
         return m
 
@@ -2530,6 +2977,106 @@ class SpreadsheetWorkspace(QWidget):
             vals.pop(rng_str, None)
         self._render_sheet_to_grid()
         self.schedule_save()
+
+    def apply_named_ranges(self, named_ranges: Dict[str, str]) -> None:
+        """Update workbook named ranges, recalculate active sheet, and persist."""
+        self._push_undo()
+        self.workbook["named_ranges"] = normalize_named_ranges(named_ranges)
+        self._render_sheet_to_grid()
+        self.schedule_save()
+
+    def _open_named_ranges_dialog(self) -> None:
+        top, left, bottom, right = self._selected_box()
+        default_rng = f"{format_cell_ref(top, left)}:{format_cell_ref(bottom, right)}"
+        dlg = NamedRangesDialog(self.workbook.get("named_ranges", {}), default_range=default_rng, parent=self)
+        dlg.setStyleSheet(self.window().styleSheet() if self.window() else "")
+        if dlg.exec():
+            self.apply_named_ranges(dlg.named_ranges)
+
+    def _pivot_source_rows(self) -> List[List[Any]]:
+        sh = active_sheet(self.workbook)
+        top, left, bottom, right = self._selected_box()
+        box = (top, left, bottom, right) if (bottom > top or right > left) else None
+        return extract_sheet_rows(sh, self.evaluated, box=box)
+
+    def create_pivot_sheet(
+        self,
+        group_col: int,
+        val_col: int,
+        agg: str = "SUM",
+        rows: Optional[List[List[Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Build pivot summary from rows (or active sheet) and insert into a new `Pivot_N` tab."""
+        src_rows = rows if rows is not None else self._pivot_source_rows()
+        summary = build_pivot_summary(src_rows, group_col, val_col, agg)
+        self._push_undo()
+        piv_name = next_pivot_sheet_name(self.workbook)
+        piv_sh = add_sheet(self.workbook, piv_name)
+        write_rows_to_sheet(piv_sh, summary, start_row=0, start_col=0, style_header=True)
+        self.workbook["activeSheetId"] = piv_sh["id"]
+        self._render_sheet_to_grid(preserve_cursor=False)
+        self.schedule_save()
+        return piv_sh
+
+    def _open_pivot_dialog(self) -> None:
+        rows = self._pivot_source_rows()
+        if len(rows) < 2:
+            QMessageBox.information(
+                self,
+                "Quick Pivot Summary",
+                "Add at least a header row and one data row (or select a table range) first.",
+            )
+            return
+        dlg = PivotSummaryDialog(rows, parent=self)
+        dlg.setStyleSheet(self.window().styleSheet() if self.window() else "")
+        if dlg.exec():
+            g, v, agg = dlg.selected_options()
+            self.create_pivot_sheet(g, v, agg, rows=rows)
+
+    def import_table_text(
+        self,
+        text: str,
+        target_mode: str = "cursor",
+        delimiter: Optional[str] = None,
+        sheet_name: Optional[str] = None,
+    ) -> int:
+        """Parse CSV/TSV/Markdown pipe table text and write into active sheet or a new sheet."""
+        rows = parse_table_text(text, delimiter=delimiter)
+        if not rows:
+            return 0
+        self._push_undo()
+        if target_mode == "new_sheet":
+            target_sh = add_sheet(self.workbook, (sheet_name or "").strip() or "Imported Table")
+            start_r, start_c = 0, 0
+            self.workbook["activeSheetId"] = target_sh["id"]
+        elif target_mode == "a1":
+            target_sh = active_sheet(self.workbook)
+            start_r, start_c = 0, 0
+        else:
+            target_sh = active_sheet(self.workbook)
+            start_r = max(0, self.table.currentRow())
+            start_c = max(0, self.table.currentColumn())
+        write_rows_to_sheet(target_sh, rows, start_row=start_r, start_col=start_c, style_header=False)
+        self._render_sheet_to_grid(preserve_cursor=(target_mode != "new_sheet"))
+        self.schedule_save()
+        return len(rows)
+
+    def _open_table_import_dialog(self) -> None:
+        dlg = TableImportDialog(parent=self)
+        dlg.setStyleSheet(self.window().styleSheet() if self.window() else "")
+        if dlg.exec():
+            text = dlg.edit_text.toPlainText()
+            if not text.strip():
+                return
+            self.import_table_text(
+                text,
+                target_mode=str(dlg.combo_target.currentData() or "cursor"),
+                delimiter=dlg.combo_delimiter.currentData(),
+                sheet_name=dlg.edit_sheet_name.text(),
+            )
+
+    def _insert_sparkline_formula(self) -> None:
+        self._insert_quick_function("SPARKLINE")
 
     def _insert_row_rel(self, offset: int) -> None:
         r = max(0, self.table.currentRow()) + offset

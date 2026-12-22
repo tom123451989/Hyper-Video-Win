@@ -14,6 +14,7 @@ from typing import Optional
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -22,16 +23,23 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from core.database import JobDatabase
 from core.local_media_server import LocalMediaServer, ensure_webengine_playable_file, needs_webengine_transcode
+from core.native_media_backend import NativeVideoTilePanel
 from core.vl1_engine import MAX_PLAYER_COUNT, Vl1Engine, build_vl1_grid_html, classify_video_url
 from gui.components import FluentCard, WorkerTaskRunner
 from gui.theme import is_dark_theme
-from gui.web_host import HostedWebViewport, create_compat_chrome_proxies, sync_compat_theme_widgets
+from gui.web_host import (
+    HostedWebViewport,
+    create_compat_chrome_proxies,
+    is_webengine_supported,
+    sync_compat_theme_widgets,
+)
 
 SETTINGS_KEY = "vl1_grid_state"
 
@@ -129,14 +137,24 @@ class Vl1GridWorkspace(QWidget):
         btn_gen.clicked.connect(lambda: self._load_current_source(allow_transcode=True))
         row2.addWidget(btn_gen)
 
+        self.chk_native_grid = QCheckBox("Use Native Qt Grid")
+        self.chk_native_grid.setToolTip(
+            "Use PySide6.QtMultimediaWidgets instead of Chromium WebEngine (auto-enabled on Windows ARM64/offscreen)."
+        )
+        if not is_webengine_supported():
+            self.chk_native_grid.setChecked(True)
+            self.chk_native_grid.setEnabled(False)
+        self.chk_native_grid.toggled.connect(self._on_native_grid_toggled)
+        row2.addWidget(self.chk_native_grid)
+
         row2.addStretch()
 
         self.btn_play_all = QPushButton("▶ Play All")
-        self.btn_play_all.clicked.connect(lambda: self.viewport.run_js("window.vl1PlayAll && window.vl1PlayAll();"))
+        self.btn_play_all.clicked.connect(self.play_all)
         row2.addWidget(self.btn_play_all)
 
         self.btn_pause_all = QPushButton("⏸ Pause All")
-        self.btn_pause_all.clicked.connect(lambda: self.viewport.run_js("window.vl1PauseAll && window.vl1PauseAll();"))
+        self.btn_pause_all.clicked.connect(self.pause_all)
         row2.addWidget(self.btn_pause_all)
 
         self.btn_repeat = QPushButton("🔁 Repeat All: OFF")
@@ -170,10 +188,46 @@ class Vl1GridWorkspace(QWidget):
         grid_card = FluentCard()
         gl = grid_card._layout
         gl.setContentsMargins(6, 6, 6, 6)
+        self.view_stack = QStackedWidget()
+        self.view_stack.setMinimumHeight(420)
         self.viewport = HostedWebViewport("VL1 Video Grid Ready (Pick video or URL to load tiles)")
-        self.viewport.setMinimumHeight(420)
-        gl.addWidget(self.viewport)
+        self.native_panel = NativeVideoTilePanel(parent=self)
+        self.view_stack.addWidget(self.viewport)
+        self.view_stack.addWidget(self.native_panel)
+        self._sync_backend_view()
+        gl.addWidget(self.view_stack)
         lay.addWidget(grid_card, 1)
+
+    def is_native_grid_active(self) -> bool:
+        """Return True when Native QtMultimedia video grid should render tiles."""
+        return (not is_webengine_supported()) or self.chk_native_grid.isChecked()
+
+    def _sync_backend_view(self) -> None:
+        self.view_stack.setCurrentWidget(self.native_panel if self.is_native_grid_active() else self.viewport)
+
+    def _on_native_grid_toggled(self, _checked: bool) -> None:
+        if self.is_native_grid_active():
+            try:
+                self.viewport.run_js("window.vl1PauseAll && window.vl1PauseAll();")
+            except Exception:
+                pass
+        else:
+            self.native_panel.pause_all()
+        self._sync_backend_view()
+        if self._activated and self.engine.source_type != "none":
+            self._load_current_source(allow_transcode=False)
+
+    def play_all(self) -> None:
+        if self.is_native_grid_active():
+            self.native_panel.play_all()
+        else:
+            self.viewport.run_js("window.vl1PlayAll && window.vl1PlayAll();")
+
+    def pause_all(self) -> None:
+        if self.is_native_grid_active():
+            self.native_panel.pause_all()
+        else:
+            self.viewport.run_js("window.vl1PauseAll && window.vl1PauseAll();")
 
     def toggle_nav_rail(self) -> None:
         """Legacy no-op kept for backward compatibility (sidebar moved to StudioAppDock)."""
@@ -182,6 +236,7 @@ class Vl1GridWorkspace(QWidget):
     def set_theme(self, theme_name: str) -> None:
         self._dark = is_dark_theme(theme_name)
         sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, theme_name)
+        self.native_panel.set_dark_mode(self._dark)
         if self._activated and self.engine.source_type != "none":
             self._load_current_source(allow_transcode=False)
 
@@ -199,6 +254,10 @@ class Vl1GridWorkspace(QWidget):
 
     def dispose_workspace(self) -> None:
         self._disposed = True
+        try:
+            self.native_panel.dispose()
+        except Exception:
+            pass
         try:
             self.viewport.run_js("window.vl1PauseAll && window.vl1PauseAll();")
         except Exception:
@@ -246,6 +305,9 @@ class Vl1GridWorkspace(QWidget):
         self.btn_mute.setText("🔇 Muted: ON" if self.engine.muted_all else "🔊 Muted: OFF")
         self.btn_mute.blockSignals(False)
         self.edit_url.setText(self.engine.source_value if self.engine.source_type == "url" else "")
+        self.native_panel.set_repeat_all(self.engine.repeat_all)
+        self.native_panel.set_muted_all(self.engine.muted_all)
+        self._sync_backend_view()
         self._refresh_recent()
         self._dirty_grid = self.engine.source_type != "none"
         self.btn_reload_media.setVisible(False)
@@ -254,15 +316,19 @@ class Vl1GridWorkspace(QWidget):
             if self._activated:
                 self._load_current_source(allow_transcode=False)
         else:
-            self.viewport.clear_blank("Select a local video file or enter a URL above.")
+            msg = "Select a local video file or enter a URL above."
+            self.viewport.clear_blank(msg)
+            self.native_panel.clear(msg)
 
     def on_workspace_activated(self) -> None:
         self._activated = True
+        self._sync_backend_view()
         if self._dirty_grid and self.engine.source_type != "none":
             self._dirty_grid = False
             self._load_current_source(allow_transcode=False)
 
     def on_workspace_deactivated(self) -> None:
+        self.native_panel.pause_all()
         self.viewport.run_js("window.vl1PauseAll && window.vl1PauseAll();")
         self.flush_to_db()
 
@@ -291,13 +357,17 @@ class Vl1GridWorkspace(QWidget):
     def _on_repeat_toggled(self, on: bool) -> None:
         self.engine.repeat_all = bool(on)
         self.btn_repeat.setText("🔁 Repeat All: ON" if on else "🔁 Repeat All: OFF")
-        self.viewport.run_js(f"window.vl1SetRepeatAll && window.vl1SetRepeatAll({str(bool(on)).lower()});")
+        self.native_panel.set_repeat_all(bool(on))
+        if not self.is_native_grid_active():
+            self.viewport.run_js(f"window.vl1SetRepeatAll && window.vl1SetRepeatAll({str(bool(on)).lower()});")
         self.flush_to_db()
 
     def _on_mute_toggled(self, on: bool) -> None:
         self.engine.muted_all = bool(on)
         self.btn_mute.setText("🔇 Muted: ON" if on else "🔊 Muted: OFF")
-        self.viewport.run_js(f"window.vl1SetMutedAll && window.vl1SetMutedAll({str(bool(on)).lower()});")
+        self.native_panel.set_muted_all(bool(on))
+        if not self.is_native_grid_active():
+            self.viewport.run_js(f"window.vl1SetMutedAll && window.vl1SetMutedAll({str(bool(on)).lower()});")
         self.flush_to_db()
 
     def _on_browse_video(self) -> None:
@@ -343,11 +413,49 @@ class Vl1GridWorkspace(QWidget):
         self.edit_url.clear()
         self.btn_reload_media.setVisible(False)
         self.lbl_status.setText("Grid cleared.")
-        self.viewport.clear_blank("Grid cleared — select a video or paste a URL above.")
+        msg = "Grid cleared — select a video or paste a URL above."
+        self.viewport.clear_blank(msg)
+        self.native_panel.clear(msg)
         self.flush_to_db()
 
     def _load_current_source(self, allow_transcode: bool) -> None:
         self.btn_reload_media.setVisible(False)
+        self._sync_backend_view()
+        if self.is_native_grid_active():
+            if self.engine.source_type == "url":
+                info = classify_video_url(self.engine.source_value)
+                if not info:
+                    return
+                self.native_panel.load_grid(
+                    [{"type": "url", "url": self.engine.source_value}],
+                    count=self.engine.player_count,
+                    show_urls=True,
+                )
+                self.native_panel.set_repeat_all(self.engine.repeat_all)
+                self.native_panel.set_muted_all(self.engine.muted_all)
+                self.lbl_status.setText(
+                    f"Native Grid: {self.engine.player_count} tiles ({info['kind'].upper()} — Open in Browser available)"
+                )
+                return
+
+            if self.engine.source_type == "local":
+                src_path = self.engine.source_value
+                if not os.path.isfile(src_path):
+                    self.lbl_status.setText(f"Saved local video not found: {src_path}")
+                    self.native_panel.clear(f"File not found on disk: {src_path}")
+                    return
+                self.native_panel.load_grid(
+                    [{"type": "local", "path": src_path}],
+                    count=self.engine.player_count,
+                    show_urls=True,
+                )
+                self.native_panel.set_repeat_all(self.engine.repeat_all)
+                self.native_panel.set_muted_all(self.engine.muted_all)
+                self.lbl_status.setText(
+                    f"Native Grid loaded {os.path.basename(src_path)} • {self.engine.player_count} tiles (Paused — click Play All)"
+                )
+                return
+
         if self.engine.source_type == "url":
             info = classify_video_url(self.engine.source_value)
             if not info:

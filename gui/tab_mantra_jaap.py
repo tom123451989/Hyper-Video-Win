@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import base64
 import datetime
+import math
 import os
-from typing import Optional
+from typing import List, Optional, Tuple
 
-from PySide6.QtCore import Qt, Signal, QTimer, QBuffer, QIODevice, QByteArray, QEvent, QObject
-from PySide6.QtGui import QPixmap, QImage, QPainter, QPainterPath, QKeySequence
+from PySide6.QtCore import Qt, Signal, QTimer, QBuffer, QIODevice, QByteArray, QEvent, QObject, QRectF
+from PySide6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPixmap, QTextCursor, QTextFormat
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QTextEdit,
+    QToolTip,
     QVBoxLayout,
     QWidget,
     QAbstractButton,
@@ -50,7 +52,9 @@ from core.mantra_jaap_engine import (
     active_session,
     add_physical_malas,
     clear_custom_shortcut,
+    compute_highlighted_line,
     compute_mala_progress,
+    compute_practice_heatmap,
     compute_streak_stats,
     compute_suite_summary,
     create_mantra,
@@ -65,8 +69,10 @@ from core.mantra_jaap_engine import (
     record_event,
     reset_active_session,
     save_state_to_db,
+    set_ambient_sound,
     set_custom_shortcut,
     set_daily_target,
+    set_highlight_every_n,
     set_reader_font_pt,
     set_reader_mode,
     switch_mantra,
@@ -78,7 +84,7 @@ from gui.components import (
     FluentCard,
     get_current_theme,
 )
-from gui.theme import is_dark_theme
+from gui.theme import get_theme_tokens, is_dark_theme
 from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 
 
@@ -267,6 +273,199 @@ class PhysicalMalaDialog(QDialog):
     def _on_confirm(self) -> None:
         self.selected_malas = self.spin_malas.value()
         self.accept()
+
+
+class MantraHeatmapWidget(QWidget):
+    """Interactive 52-week x 7-day GitHub-style QPainter practice intensity grid."""
+
+    _DARK_COLORS = ("#1E293B", "#0E4429", "#006D32", "#26A641", "#39D353")
+    _LIGHT_COLORS = ("#E2E8F0", "#9BE9A8", "#40C463", "#30A14E", "#216E39")
+
+    def __init__(self, entries: Optional[List[Tuple[str, int]]] = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._entries: List[Tuple[str, int]] = []
+        self._cell_rects: List[Tuple[QRectF, str, int]] = []
+        self._max_count: int = 0
+        self.setMouseTracking(True)
+        self.setMinimumSize(720, 148)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.set_data(entries or [])
+
+    def set_data(self, entries: List[Tuple[str, int]]) -> None:
+        self._entries = [(str(d), max(0, int(c or 0))) for d, c in entries]
+        self._max_count = max((c for _, c in self._entries), default=0)
+        self._cell_rects = []
+        self.update()
+
+    @staticmethod
+    def _intensity_level(count: int, max_count: int) -> int:
+        if count <= 0 or max_count <= 0:
+            return 0
+        if max_count <= 10_000:
+            ratio = count / float(max_count)
+        else:
+            ratio = math.log1p(count) / max(1e-9, math.log1p(max_count))
+        if ratio >= 0.75:
+            return 4
+        if ratio >= 0.50:
+            return 3
+        if ratio >= 0.25:
+            return 2
+        return 1
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        tokens = get_theme_tokens(get_current_theme())
+        dark = is_dark_theme(tokens.key)
+        palette = self._DARK_COLORS if dark else self._LIGHT_COLORS
+        border_empty = QColor("#2D3B52") if dark else QColor("#CBD5E1")
+        label_color = QColor(tokens.text_muted)
+
+        self._cell_rects = []
+        if not self._entries:
+            painter.setPen(label_color)
+            painter.drawText(self.rect(), Qt.AlignCenter, "No practice data available.")
+            painter.end()
+            return
+
+        try:
+            start_date = datetime.date.fromisoformat(self._entries[0][0])
+        except ValueError:
+            start_date = datetime.date.today() - datetime.timedelta(days=len(self._entries) - 1)
+        start_wd = start_date.weekday()
+        num_cols = max(1, (start_wd + len(self._entries) - 1) // 7 + 1)
+
+        left_pad = 34.0
+        right_pad = 12.0
+        top_pad = 22.0
+        bottom_pad = 26.0
+        gap = 3.0
+        avail_w = max(120.0, self.width() - left_pad - right_pad)
+        avail_h = max(70.0, self.height() - top_pad - bottom_pad)
+        cell = max(6.0, min(14.0, (avail_w - gap * (num_cols - 1)) / num_cols, (avail_h - gap * 6) / 7.0))
+        step = cell + gap
+
+        font = QFont(self.font())
+        font.setPointSize(8)
+        painter.setFont(font)
+
+        # Weekday labels (Mon, Wed, Fri)
+        painter.setPen(label_color)
+        for row_idx, day_lbl in ((0, "Mon"), (2, "Wed"), (4, "Fri")):
+            y = top_pad + row_idx * step
+            painter.drawText(QRectF(0, y, left_pad - 6, cell + 2), Qt.AlignRight | Qt.AlignVCenter, day_lbl)
+
+        # Grid cells + Month headers
+        last_month_x = -999.0
+        prev_month = -1
+        for i, (d_str, count) in enumerate(self._entries):
+            col = (start_wd + i) // 7
+            row = (start_wd + i) % 7
+            x = left_pad + col * step
+            y = top_pad + row * step
+
+            cur_date = start_date + datetime.timedelta(days=i)
+            if cur_date.month != prev_month:
+                prev_month = cur_date.month
+                if x - last_month_x >= 28.0:
+                    painter.setPen(label_color)
+                    painter.drawText(QRectF(x, 2, 36, 16), Qt.AlignLeft | Qt.AlignVCenter, cur_date.strftime("%b"))
+                    last_month_x = x
+
+            lvl = self._intensity_level(count, self._max_count)
+            rect = QRectF(x, y, cell, cell)
+            painter.setBrush(QColor(palette[lvl]))
+            painter.setPen(border_empty if lvl == 0 else Qt.NoPen)
+            painter.drawRoundedRect(rect, 2.5, 2.5)
+            self._cell_rects.append((rect, d_str, count))
+
+        # Bottom-right intensity legend
+        legend_y = top_pad + 7 * step + 6.0
+        legend_box = 10.0
+        legend_w = 5 * (legend_box + 3.0) + 74.0
+        lx = max(left_pad, left_pad + num_cols * step - legend_w)
+        painter.setPen(label_color)
+        painter.drawText(QRectF(lx, legend_y - 1, 30, 14), Qt.AlignLeft | Qt.AlignVCenter, "Less")
+        cx = lx + 32.0
+        for lvl, col_hex in enumerate(palette):
+            r = QRectF(cx + lvl * (legend_box + 3.0), legend_y + 1, legend_box, legend_box)
+            painter.setBrush(QColor(col_hex))
+            painter.setPen(border_empty if lvl == 0 else Qt.NoPen)
+            painter.drawRoundedRect(r, 2.0, 2.0)
+        painter.setPen(label_color)
+        painter.drawText(QRectF(cx + 5 * (legend_box + 3.0) + 2, legend_y - 1, 34, 14), Qt.AlignLeft | Qt.AlignVCenter, "More")
+        painter.end()
+
+    def mouseMoveEvent(self, event) -> None:
+        pos = event.position()
+        for rect, d_str, count in self._cell_rects:
+            if rect.contains(pos):
+                QToolTip.showText(event.globalPosition().toPoint(), f"{d_str}: {count:,} jaap", self)
+                return
+        QToolTip.hideText()
+        super().mouseMoveEvent(event)
+
+
+class MantraHeatmapDialog(QDialog):
+    """365-Day Yearly Sankalp Practice Heatmap modal dialog."""
+
+    def __init__(
+        self,
+        entries: List[Tuple[str, int]],
+        title: str = "365-Day Practice Heatmap",
+        subtitle: str = "Combined daily jaap activity over the past year.",
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(860, 320)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(12)
+
+        lbl_h = QLabel(f"📅 {title}")
+        lbl_h.setStyleSheet("font-size: 18px; font-weight: 800;")
+        lay.addWidget(lbl_h)
+
+        lbl_sub = QLabel(subtitle)
+        lbl_sub.setObjectName("CardSub")
+        lbl_sub.setWordWrap(True)
+        lay.addWidget(lbl_sub)
+
+        total_count = sum(c for _, c in entries)
+        active_days = sum(1 for _, c in entries if c > 0)
+        best_date, best_count = max(entries, key=lambda item: item[1], default=("—", 0))
+        best_txt = f"{best_count:,} ({best_date})" if best_count > 0 else "0"
+
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(8)
+        for cap, val in (
+            ("365-DAY TOTAL", f"{total_count:,}"),
+            ("ACTIVE DAYS", f"{active_days} / {len(entries)}"),
+            ("BEST DAY", best_txt),
+        ):
+            _, chip = MantraJaapWorkspace._make_summary_chip(cap, val)
+            stats_row.addWidget(chip, 1)
+        lay.addLayout(stats_row)
+
+        card = QFrame()
+        card.setObjectName("NestedOptionsFrame")
+        c_lay = QVBoxLayout(card)
+        c_lay.setContentsMargins(12, 10, 12, 10)
+        self.heatmap = MantraHeatmapWidget(entries, parent=card)
+        c_lay.addWidget(self.heatmap)
+        lay.addWidget(card)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_close = QPushButton("Close")
+        btn_close.setObjectName("PrimaryBtn")
+        btn_close.setCursor(Qt.PointingHandCursor)
+        btn_close.clicked.connect(self.accept)
+        btn_row.addWidget(btn_close)
+        lay.addLayout(btn_row)
 
 
 class FloatingMantraMiniWindow(QWidget):
@@ -570,6 +769,13 @@ class MantraJaapWorkspace(QWidget):
         self.btn_custom_chime.clicked.connect(self._configure_custom_chimes)
         top_hdr.addWidget(self.btn_custom_chime)
 
+        self.btn_heatmap = QPushButton("📅 Heatmap")
+        self.btn_heatmap.setFocusPolicy(Qt.NoFocus)
+        self.btn_heatmap.setCursor(Qt.PointingHandCursor)
+        self.btn_heatmap.setToolTip("View 365-day yearly Sankalp practice heatmap")
+        self.btn_heatmap.clicked.connect(self._on_open_heatmap)
+        top_hdr.addWidget(self.btn_heatmap)
+
         self.btn_reader_mode = QPushButton("📖 Read View")
         self.btn_reader_mode.setCheckable(True)
         self.btn_reader_mode.setFocusPolicy(Qt.NoFocus)
@@ -637,6 +843,21 @@ class MantraJaapWorkspace(QWidget):
         self.btn_reader_font_up.setToolTip("Increase Mantra reading font size")
         self.btn_reader_font_up.clicked.connect(lambda: self._adjust_reader_font(1))
         rb_lay.addWidget(self.btn_reader_font_up)
+
+        self.combo_line_tracker = QComboBox()
+        self.combo_line_tracker.setFocusPolicy(Qt.NoFocus)
+        self.combo_line_tracker.setToolTip("Highlight current verse line every N jaap counts")
+        for lbl, n_val in (
+            ("Highlight: Off", 0),
+            ("Highlight: Every 1", 1),
+            ("Highlight: Every 2", 2),
+            ("Highlight: Every 3", 3),
+            ("Highlight: Every 5", 5),
+            ("Highlight: Every 10", 10),
+        ):
+            self.combo_line_tracker.addItem(lbl, n_val)
+        self.combo_line_tracker.currentIndexChanged.connect(self._on_line_tracker_changed)
+        rb_lay.addWidget(self.combo_line_tracker)
 
         self.btn_exit_reader = QPushButton("✏️ Edit")
         self.btn_exit_reader.setFocusPolicy(Qt.NoFocus)
@@ -817,6 +1038,21 @@ class MantraJaapWorkspace(QWidget):
         self.chk_sound_feedback.toggled.connect(self._on_sound_toggled)
         cb_layout.addWidget(self.chk_sound_feedback)
 
+        amb_row = QHBoxLayout()
+        amb_row.setSpacing(6)
+        lbl_amb = QLabel("🔔 Ambient:")
+        lbl_amb.setStyleSheet("font-weight: 600; font-size: 12px;")
+        amb_row.addWidget(lbl_amb)
+        self.combo_ambient = QComboBox()
+        self.combo_ambient.setFocusPolicy(Qt.NoFocus)
+        self.combo_ambient.setToolTip("Play subtle looping Temple Bowl or Tanpura Drone background sound")
+        self.combo_ambient.addItem("Off", "")
+        self.combo_ambient.addItem("Temple Bowl", "bowl")
+        self.combo_ambient.addItem("Tanpura Drone", "tanpura")
+        self.combo_ambient.currentIndexChanged.connect(self._on_ambient_changed)
+        amb_row.addWidget(self.combo_ambient, 1)
+        cb_layout.addLayout(amb_row)
+
         # Dual Shortcut Mapper (Spacebar + any user-chosen Custom Key)
         key_row_frame = QFrame()
         key_row_frame.setObjectName("NestedOptionsFrame")
@@ -965,6 +1201,7 @@ class MantraJaapWorkspace(QWidget):
     def reload_from_db(self) -> None:
         self._save_timer.stop()
         self._stop_capture_custom_key()
+        self.chime.stop_ambient()
         self.state = load_state_from_db(self.db)
         self.chime.set_custom_chimes(
             self.state.get("customTapChimePath", ""),
@@ -975,6 +1212,15 @@ class MantraJaapWorkspace(QWidget):
     def flush_state_to_db(self) -> None:
         self.save_now()
 
+    def on_workspace_activated(self) -> None:
+        amb = str(self.state.get("ambientSound") or "")
+        if amb in ("bowl", "tanpura"):
+            self.chime.start_ambient(amb)
+
+    def on_workspace_deactivated(self) -> None:
+        self.chime.stop_ambient()
+        self.save_now()
+
     def dispose_workspace(self) -> None:
         self._toast_timer.stop()
         self.shutdown()
@@ -983,6 +1229,7 @@ class MantraJaapWorkspace(QWidget):
         self._toast_timer.stop()
         self._save_timer.stop()
         self._stop_capture_custom_key()
+        self.chime.stop_ambient()
         if self._mini_window is not None:
             try:
                 self._mini_window.close()
@@ -1109,6 +1356,14 @@ class MantraJaapWorkspace(QWidget):
             self.btn_add_physical_mala.setText(f"📿 ＋ Physical Mala ({mala_size})")
             self.chk_sound_feedback.setChecked(m.get("vibrationEnabled", True))
             self.spin_daily_target.setValue(int(m.get("dailyTarget") or 0))
+            hl_val = int(self.state.get("highlightEveryN", 1))
+            hl_idx = self.combo_line_tracker.findData(hl_val)
+            if hl_idx < 0:
+                hl_idx = self.combo_line_tracker.findData(1)
+            self.combo_line_tracker.setCurrentIndex(max(0, hl_idx))
+            amb_val = str(self.state.get("ambientSound") or "")
+            amb_idx = self.combo_ambient.findData(amb_val)
+            self.combo_ambient.setCurrentIndex(max(0, amb_idx))
             self._refresh_shortcut_ui()
             self._apply_reader_mode_ui()
 
@@ -1163,6 +1418,7 @@ class MantraJaapWorkspace(QWidget):
         self.lbl_sum_mantras.setText(str(summary["mantras"]))
         self.lbl_sum_sessions.setText(str(summary["sessions"]))
         self.lbl_sum_totals.setText(f"{summary['totals']:,}")
+        self._update_reader_line_highlight()
 
         # History rows (latest 2 visible cleanly matching Android behavior)
         while self.history_rows_container.count():
@@ -1250,6 +1506,72 @@ class MantraJaapWorkspace(QWidget):
             self.edit_mantra_text.setStyleSheet("")
             self.top_split.setStretch(0, 1)
             self.top_split.setStretch(1, 1)
+        self._update_reader_line_highlight()
+
+    def _update_reader_line_highlight(self) -> None:
+        if not bool(self.state.get("readerMode", False)):
+            self.edit_mantra_text.setExtraSelections([])
+            return
+        every_n = int(self.state.get("highlightEveryN", 1))
+        m = active_mantra(self.state)
+        block_idx = compute_highlighted_line(
+            self.edit_mantra_text.toPlainText(),
+            int(m.get("count") or 0),
+            every_n,
+        )
+        if block_idx is None:
+            self.edit_mantra_text.setExtraSelections([])
+            return
+        block = self.edit_mantra_text.document().findBlockByNumber(block_idx)
+        if not block.isValid():
+            self.edit_mantra_text.setExtraSelections([])
+            return
+        sel = QTextEdit.ExtraSelection()
+        cursor = QTextCursor(block)
+        sel.cursor = cursor
+        sel.format.setProperty(QTextFormat.FullWidthSelection, True)
+        dark = is_dark_theme(get_current_theme())
+        sel.format.setBackground(QColor(56, 189, 248, 56) if dark else QColor(0, 103, 184, 38))
+        self.edit_mantra_text.setExtraSelections([sel])
+        if self.edit_mantra_text.isReadOnly():
+            self.edit_mantra_text.setTextCursor(cursor)
+            self.edit_mantra_text.ensureCursorVisible()
+
+    def _on_line_tracker_changed(self) -> None:
+        if self._is_loading_ui:
+            return
+        val = self.combo_line_tracker.currentData()
+        set_highlight_every_n(self.state, 1 if val is None else int(val))
+        self.save_now()
+        self._update_reader_line_highlight()
+        if self.state.get("readerMode"):
+            self.setFocus()
+
+    def _on_ambient_changed(self) -> None:
+        if self._is_loading_ui:
+            return
+        kind = set_ambient_sound(self.state, str(self.combo_ambient.currentData() or ""))
+        self.save_now()
+        if kind:
+            if self.chime.start_ambient(kind):
+                label = "Temple Bowl" if kind == "bowl" else "Tanpura Drone"
+                self.show_toast(f"Ambient {label} started")
+        else:
+            self.chime.stop_ambient()
+            self.show_toast("Ambient sound stopped")
+
+    def _on_open_heatmap(self) -> None:
+        entries = compute_practice_heatmap(self.state, days=365)
+        dlg = MantraHeatmapDialog(
+            entries,
+            title="365-Day Mantra Jaap Heatmap",
+            subtitle="Combined daily Sankalp activity across all Mantra Jaap mantras.",
+            parent=self,
+        )
+        win = self.window()
+        if win:
+            dlg.setStyleSheet(win.styleSheet())
+        dlg.exec()
 
     def _on_reader_mode_toggled(self, checked: bool) -> None:
         if self._is_loading_ui:
@@ -1579,6 +1901,8 @@ class MantraJaapWorkspace(QWidget):
                 set_custom_shortcut(imported, kc, kl)
             set_reader_mode(imported, bool(self.state.get("readerMode", False)))
             set_reader_font_pt(imported, int(self.state.get("readerFontPt") or 15))
+            set_highlight_every_n(imported, int(self.state.get("highlightEveryN", 1)))
+            set_ambient_sound(imported, str(self.state.get("ambientSound") or ""))
             self.state = imported
             self.save_now()
             self._refresh_all_ui()
