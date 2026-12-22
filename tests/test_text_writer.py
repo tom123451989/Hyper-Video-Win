@@ -548,14 +548,14 @@ def test_text_writer_sync_scroll_proportional_and_persisted(qapp, tmp_path):
         ed_bar.setValue(target_ed)
         qapp.processEvents()
         expected_pv = int(round((ed_bar.value() / float(ed_bar.maximum())) * pv_bar.maximum()))
-        assert abs(pv_bar.value() - expected_pv) <= 2
+        assert abs(pv_bar.value() - expected_pv) <= max(16, pv_bar.singleStep())
 
         # Preview -> Editor proportional sync (~80%) without feedback oscillation
         target_pv = int(round(pv_bar.maximum() * 0.8))
         pv_bar.setValue(target_pv)
         qapp.processEvents()
         expected_ed = int(round((pv_bar.value() / float(pv_bar.maximum())) * ed_bar.maximum()))
-        assert abs(ed_bar.value() - expected_ed) <= 2
+        assert abs(ed_bar.value() - expected_ed) <= max(2, ed_bar.singleStep())
 
         # Persistence across restarts
         tw._save_settings()

@@ -1031,6 +1031,10 @@ class TextWriterWorkspace(QWidget):
             self.preview.setMarkdown(self.editor.toPlainText())
             if self._color_mode in ("line", "word"):
                 self._apply_random_preview_colors()
+            # Settle Qt's incremental document layout before reading/applying scrollbar maximum
+            doc_layout = self.preview.document().documentLayout()
+            if doc_layout is not None:
+                doc_layout.documentSize()
 
             new_max = vbar.maximum()
             if new_max > 0:
@@ -1319,6 +1323,11 @@ class TextWriterWorkspace(QWidget):
         try:
             if target_bar.value() != target_val:
                 target_bar.setValue(target_val)
+                updated_max = target_bar.maximum()
+                if updated_max > 0 and updated_max != dst_max:
+                    adjusted_val = int(round(ratio * updated_max))
+                    if target_bar.value() != adjusted_val:
+                        target_bar.setValue(adjusted_val)
         finally:
             self._scroll_syncing = False
 
