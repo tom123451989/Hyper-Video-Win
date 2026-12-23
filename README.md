@@ -15,7 +15,7 @@ Download the latest installers for your operating system from the **[GitHub Rele
 | **Windows (10/11 x64)** | `HyperSetTools_Setup.exe` | `HyperSetTools_Win64_Portable.zip` | Frameless Windows 11 custom GUI installer (`--onedir` app, Qt6/WebEngine/Pdf, FFmpeg, FFprobe, AppUserModelID shortcuts, native uninstaller, docs & source) |
 | **Windows 11 (ARM64)** | `HyperSetTools_WinARM64_Setup.exe` | `HyperSetTools_WinARM64_Portable.zip` | Native Snapdragon / ARM64 frameless Windows 11 installer (`win_arm64` PySide6/WebEngine, native ARM64 FFmpeg/FFprobe, AppUserModelID shortcuts, docs & source) |
 | **Ubuntu / Debian / Linux** | `HyperSetTools_6.0.0_linux_amd64.deb` | `HyperSetTools_6.0.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB & WebEngine libs, FFmpeg integration, docs & source |
-| **macOS (Apple Silicon & Intel)** | `HyperSetTools_6.0.0_macOS_arm64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle, VideoToolbox GPU support, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_6.0.0_macOS_x86_64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle (Intel & Apple Silicon via Rosetta 2), FFmpeg integration, docs & source |
 
 ---
 
@@ -129,7 +129,7 @@ All eleven applications launch from the **Aurora Studio Hub** featuring **Studio
 
 ### macOS (Apple Silicon & Intel)
 - **Option A — `.dmg` Installer:**
-  Open `HyperSetTools_6.0.0_macOS_arm64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
+  Open `HyperSetTools_6.0.0_macOS_x86_64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
   *(If macOS Gatekeeper prompts on first launch of an unsigned open-source app: Right-click **Hyper Set Tools.app** → **Open**.)*
 - **Option B — Double-Click / Terminal Installer (auto-installs Homebrew, Python 3 & FFmpeg):**
   Double-click `install_macos.command` in Finder, or run:

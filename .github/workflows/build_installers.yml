@@ -55,9 +55,8 @@ jobs:
             HyperSetTools_*.tar.gz
 
   build-macos:
-    runs-on: macos-15
-    timeout-minutes: 25
-    continue-on-error: true
+    runs-on: macos-15-intel
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -67,9 +66,19 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install FFmpeg via Homebrew
+      - name: Install Static FFmpeg & FFprobe (No Brew source compile)
         run: |
-          brew install ffmpeg
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o /tmp/ffmpeg.zip "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip"
+          curl -fsSL -o /tmp/ffprobe.zip "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffprobe.zip"
+          unzip -o -q /tmp/ffmpeg.zip -d "$HOME/.local/bin"
+          unzip -o -q /tmp/ffprobe.zip -d "$HOME/.local/bin"
+          rm -f /tmp/ffmpeg.zip /tmp/ffprobe.zip
+          chmod +x "$HOME/.local/bin/ffmpeg" "$HOME/.local/bin/ffprobe"
+          xattr -cr "$HOME/.local/bin/ffmpeg" "$HOME/.local/bin/ffprobe" 2>/dev/null || true
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ffmpeg" -version | head -n 2
+          "$HOME/.local/bin/ffprobe" -version | head -n 2
 
       - name: Install dependencies & run automated test suite
         env:
@@ -84,47 +93,10 @@ jobs:
           chmod +x macos/build_macos.sh install_macos.command
           bash macos/build_macos.sh
 
-      - name: Upload macOS ARM64 Installer (.dmg)
+      - name: Upload macOS Installer (.dmg)
         uses: actions/upload-artifact@v4
         with:
-          name: HyperSetTools-macOS-ARM64-Installer
-          path: |
-            HyperSetTools_*.dmg
-
-  build-macos-intel:
-    runs-on: macos-15-intel
-    timeout-minutes: 40
-    continue-on-error: true
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install FFmpeg via Homebrew
-        run: |
-          brew install ffmpeg
-
-      - name: Install dependencies & run automated test suite
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          python -m pytest tests/ -v
-
-      - name: Build native macOS Intel .app and .dmg Installer
-        run: |
-          chmod +x macos/build_macos.sh install_macos.command
-          bash macos/build_macos.sh
-
-      - name: Upload macOS Intel Installer (.dmg)
-        uses: actions/upload-artifact@v4
-        with:
-          name: HyperSetTools-macOS-Intel-Installer
+          name: HyperSetTools-macOS-Installer
           path: |
             HyperSetTools_*.dmg
 
@@ -226,13 +198,8 @@ jobs:
             release/HyperSetTools_WinARM64_Portable.zip
 
   publish-release:
-    needs: [build-ubuntu, build-macos, build-macos-intel, test-windows, build-windows-arm64]
-    if: >-
-      always() &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      needs.build-ubuntu.result == 'success' &&
-      needs.test-windows.result == 'success' &&
-      needs.build-windows-arm64.result == 'success'
+    needs: [build-ubuntu, build-macos, test-windows, build-windows-arm64]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
