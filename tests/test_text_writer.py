@@ -685,3 +685,94 @@ def test_text_writer_vault_lock_unlock_ui_and_persistence(qapp, tmp_path, monkey
         win2.close()
     finally:
         win.close()
+
+
+def test_text_writer_100_page_hold_paste_speed_and_zen_mode(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    db_path = str(tmp_path / "tw_100pg_speed.db")
+    win = MainWindow(db_path=db_path)
+    try:
+        win.resize(1100, 700)
+        win.show()
+        win.activateWindow()
+        win.switch_app("textwriter")
+        qapp.processEvents()
+
+        tw = win.textwriter_workspace
+        idx_100 = tw.combo_pages.findData(100)
+        assert idx_100 >= 0
+        tw.combo_pages.setCurrentIndex(idx_100)
+        tw.combo_view.setCurrentIndex(1)  # Write Only
+        idx_word = tw.combo_color_mode.findData("word")
+        tw.combo_color_mode.setCurrentIndex(idx_word)  # Random Word Colors
+
+        # Pre-fill rolling buffer to ~99.9% of 100 pages (300,000 chars)
+        mantra_line = (
+            "Maa om ksharaum narasimhaaya shree trailokyavijaya bagalaamukhee kavachasya "
+            "bhairavaha rishi ushNik Chanda ananta ati rayo japa phalaavaapnuyaat sakala "
+            "mantra sarvoccha ati siddhi sadaa sarvatra sarvadaa hum phat svahaa ||\n"
+        )
+        reps = 299_800 // len(mantra_line)
+        tw.editor.setPlainText(mantra_line * reps)
+        cur = tw.editor.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        tw.editor.setTextCursor(cur)
+        qapp.processEvents()
+        assert tw._max_chars == 300_000
+        assert tw.editor.document().characterCount() - 1 > 290_000
+
+        # Configure End key hold-to-paste at Full Speed (0ms throttle)
+        cb_cls = type(qapp.clipboard())
+        monkeypatch.setattr(cb_cls, "text", lambda _self, *a, **k: mantra_line.rstrip("\n"))
+        tw.btn_map_paste_key.click()
+        QTest.keyClick(tw, Qt.Key_End)
+        tw.combo_paste_sep.setCurrentIndex(tw.combo_paste_sep.findData("newline"))
+        tw.combo_paste_delay.setCurrentIndex(tw.combo_paste_delay.findData(0))
+        tw.editor.setFocus()
+        qapp.processEvents()
+
+        # Stress test: 50 continuous full-speed auto-repeat pastes pushing past 300k boundary
+        t0 = time.perf_counter()
+        for i in range(50):
+            QApplication.sendEvent(
+                tw.editor,
+                QKeyEvent(QEvent.KeyPress, Qt.Key_End, Qt.NoModifier, "", autorep=(i > 0)),
+            )
+        qapp.processEvents()
+        elapsed = time.perf_counter() - t0
+        assert elapsed < 3.0, f"100-page hold paste too slow: {elapsed:.2f}s"
+        assert tw.editor.document().characterCount() - 1 <= 300_000
+        assert tw.total_purged_chars > 10_000
+
+        # Coalesced word count catch-up produces exact words match
+        tw._flush_exact_word_count()
+        exact_words = len(tw.editor.toPlainText().split())
+        assert f"{exact_words:,}" in tw.lbl_words_stat.text()
+
+        # Verify Zen Typewriter Mode centers scroll & persists
+        assert tw.editor.centerOnScroll() is False
+        tw.btn_zen_mode.setChecked(True)
+        qapp.processEvents()
+        assert tw.editor.centerOnScroll() is True
+        assert "Zen: ON" in tw.btn_zen_mode.text()
+
+        tw._save_settings()
+    finally:
+        win.close()
+
+    win2 = MainWindow(db_path=db_path)
+    try:
+        win2.switch_app("textwriter")
+        qapp.processEvents()
+        tw2 = win2.textwriter_workspace
+        assert tw2.btn_zen_mode.isChecked() is True
+        assert tw2.editor.centerOnScroll() is True
+        tw2.btn_zen_mode.setChecked(False)
+        qapp.processEvents()
+        assert tw2.editor.centerOnScroll() is False
+        assert tw2.btn_zen_mode.text() == "🧘 Zen"
+    finally:
+        win2.close()

@@ -36,11 +36,13 @@ from core.text_writer_engine import (
     compute_max_chars,
     compute_text_stats,
     compute_trim_pos,
+    compute_trim_pos_from_head,
     is_vault_locked_payload,
     new_color_seed,
     pick_random_color,
     seal_note_vault,
     unseal_note_vault,
+    _splitmix64,
 )
 from gui.components import get_current_theme
 from gui.theme import is_dark_theme
@@ -65,7 +67,9 @@ A fast, **freeze-proof rolling Markdown notebook** built into Hyper Set Tools.
 
 
 class MarkdownHighlighter(QSyntaxHighlighter):
-    """Lightweight regex-based Markdown syntax highlighter with optional random line/word colors."""
+    """Lightweight regex-based Markdown syntax highlighter with pooled Golden-Angle random line/word colors."""
+
+    _POOL_SIZE = 1024
 
     def __init__(self, document, theme: str = "dark"):
         super().__init__(document)
@@ -75,7 +79,23 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.line_offset = 0
         self.inline_word_offset = 0
         self._word_re = re.compile(r"\S+")
+        self._pool_key: Optional[Tuple[int, bool]] = None
+        self._fmt_pool: List[QTextCharFormat] = []
         self._build_rules()
+        self._ensure_color_pool()
+
+    def _ensure_color_pool(self) -> None:
+        is_light = self.theme in ("light", "neumorphism", "neumorphic", "soft")
+        key = (self.color_seed, is_light)
+        if self._pool_key == key and len(self._fmt_pool) == self._POOL_SIZE:
+            return
+        pool: List[QTextCharFormat] = []
+        for idx in range(self._POOL_SIZE):
+            fmt = QTextCharFormat()
+            fmt.setForeground(QColor(pick_random_color(idx, self.color_seed, self.theme)))
+            pool.append(fmt)
+        self._fmt_pool = pool
+        self._pool_key = key
 
     def set_line_offset(self, line_offset: int, inline_word_offset: int = 0) -> None:
         """Advance rolling line/word color index without rehighlighting existing lines."""
@@ -85,72 +105,74 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     def set_theme(self, theme: str) -> None:
         self.theme = theme.lower()
         self._build_rules()
+        self._ensure_color_pool()
         self.rehighlight()
 
     def set_color_mode(self, mode: str, seed: Optional[int] = None) -> None:
         self.color_mode = (mode or "standard").lower()
         if seed is not None:
             self.color_seed = int(seed)
+        self._ensure_color_pool()
         self.rehighlight()
 
     def _build_rules(self) -> None:
         is_dark = is_dark_theme(self.theme)
 
-        self.rules = []
+        self.rules: List[Tuple[re.Pattern, QTextCharFormat, str]] = []
 
         # Headings (# .. ######)
         h_fmt = QTextCharFormat()
         h_fmt.setForeground(QColor("#56B6FF" if is_dark else "#005A9E"))
         h_fmt.setFontWeight(QFont.Bold)
-        self.rules.append((re.compile(r"^#{1,6}\s+.*$"), h_fmt))
+        self.rules.append((re.compile(r"^#{1,6}\s+.*$"), h_fmt, "#"))
 
         # Bold (**text** or __text__)
         b_fmt = QTextCharFormat()
         b_fmt.setFontWeight(QFont.Bold)
         b_fmt.setForeground(QColor("#F3F3F3" if is_dark else "#111111"))
-        self.rules.append((re.compile(r"(\*\*|__)(?=\S)(.+?[*_]*)(?<=\S)\1"), b_fmt))
+        self.rules.append((re.compile(r"(\*\*|__)(?=\S)(.+?[*_]*)(?<=\S)\1"), b_fmt, "*_"))
 
         # Italic (*text* or _text_)
         i_fmt = QTextCharFormat()
         i_fmt.setFontItalic(True)
         i_fmt.setForeground(QColor("#D7BA7D" if is_dark else "#795E26"))
-        self.rules.append((re.compile(r"(?<!\*)\*(?!\*)([^*\n]+)\*(?!\*)"), i_fmt))
+        self.rules.append((re.compile(r"(?<!\*)\*(?!\*)([^*\n]+)\*(?!\*)"), i_fmt, "*"))
 
         # Strikethrough (~~text~~)
         s_fmt = QTextCharFormat()
         s_fmt.setFontStrikeOut(True)
         s_fmt.setForeground(QColor("#999999" if is_dark else "#666666"))
-        self.rules.append((re.compile(r"~~[^~\n]+~~"), s_fmt))
+        self.rules.append((re.compile(r"~~[^~\n]+~~"), s_fmt, "~"))
 
         # Inline code (`code`)
         c_fmt = QTextCharFormat()
         c_fmt.setForeground(QColor("#CE9178" if is_dark else "#A31515"))
         c_fmt.setBackground(QColor("#2D2D30" if is_dark else "#ECECEE"))
-        self.rules.append((re.compile(r"`[^`\n]+`"), c_fmt))
+        self.rules.append((re.compile(r"`[^`\n]+`"), c_fmt, "`"))
 
         # Blockquote (> ...)
         q_fmt = QTextCharFormat()
         q_fmt.setForeground(QColor("#6A9955" if is_dark else "#008000"))
         q_fmt.setFontItalic(True)
-        self.rules.append((re.compile(r"^\s*>.*$"), q_fmt))
+        self.rules.append((re.compile(r"^\s*>.*$"), q_fmt, ">"))
 
         # Lists & Task Checkboxes (-, *, +, 1., - [ ], - [x])
         l_fmt = QTextCharFormat()
         l_fmt.setForeground(QColor("#4EC9B0" if is_dark else "#0078D4"))
         l_fmt.setFontWeight(QFont.Bold)
-        self.rules.append((re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?"), l_fmt))
+        self.rules.append((re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?"), l_fmt, "-*+."))
 
         # Links [label](url)
         link_fmt = QTextCharFormat()
         link_fmt.setForeground(QColor("#4FC1FF" if is_dark else "#0066CC"))
         link_fmt.setFontUnderline(True)
-        self.rules.append((re.compile(r"\[[^\]]+\]\([^)]+\)"), link_fmt))
+        self.rules.append((re.compile(r"\[[^\]]+\]\([^)]+\)"), link_fmt, "["))
 
         # Horizontal rule
         hr_fmt = QTextCharFormat()
         hr_fmt.setForeground(QColor("#666666" if is_dark else "#999999"))
         hr_fmt.setFontWeight(QFont.Bold)
-        self.rules.append((re.compile(r"^\s*(?:---|\*\*\*|___)\s*$"), hr_fmt))
+        self.rules.append((re.compile(r"^\s*(?:---|\*\*\*|___)\s*$"), hr_fmt, "-*_"))
 
         # Code fence format (```)
         self.fence_fmt = QTextCharFormat()
@@ -161,7 +183,7 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         prev_state = self.previousBlockState()
         in_code = (prev_state == 1)
 
-        if text.strip().startswith("```"):
+        if text.startswith("```") or (len(text) > 3 and text.lstrip().startswith("```")):
             self.setFormat(0, len(text), self.fence_fmt)
             self.setCurrentBlockState(0 if in_code else 1)
             return
@@ -173,21 +195,23 @@ class MarkdownHighlighter(QSyntaxHighlighter):
 
         self.setCurrentBlockState(0)
         matched_any = False
-        for pattern, fmt in self.rules:
-            for m in pattern.finditer(text):
-                matched_any = True
-                self.setFormat(m.start(), m.end() - m.start(), fmt)
+        # Fast pre-check avoids scanning all 9 Markdown regexes on plain/mantra lines
+        if text and ("#" in text or "*" in text or "_" in text or "~" in text or "`" in text or ">" in text or "[" in text or "-" in text or "+" in text or "." in text):
+            for pattern, fmt, triggers in self.rules:
+                if any(ch in text for ch in triggers):
+                    for m in pattern.finditer(text):
+                        matched_any = True
+                        self.setFormat(m.start(), m.end() - m.start(), fmt)
 
-        # Apply random line or word colors using cumulative line index (never stalling at buffer cap)
+        # Apply pooled Golden-Angle random line or word colors with zero per-word QColor/QTextCharFormat allocations
         if self.color_mode == "line" and text:
             blk_idx = self.line_offset + self.currentBlock().blockNumber()
-            color_hex = pick_random_color(blk_idx, self.color_seed, self.theme)
-            qcol = QColor(color_hex)
+            slot = _splitmix64(((blk_idx + 1) * 0xD6E8FEB86659FD93) ^ (self.color_seed * 0xA5A3564E27F8865B)) & 1023
+            pool_fmt = self._fmt_pool[slot]
             if not matched_any:
-                fmt = QTextCharFormat()
-                fmt.setForeground(qcol)
-                self.setFormat(0, len(text), fmt)
+                self.setFormat(0, len(text), pool_fmt)
             else:
+                qcol = pool_fmt.foreground()
                 for i in range(len(text)):
                     fmt = self.format(i)
                     fmt.setForeground(qcol)
@@ -196,14 +220,17 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             raw_blk = self.currentBlock().blockNumber()
             blk_idx = self.line_offset + raw_blk
             word_base = self.inline_word_offset if raw_blk == 0 else 0
-            for w_idx, m in enumerate(self._word_re.finditer(text)):
-                color_hex = pick_random_color(blk_idx * 1_000_003 + word_base + w_idx, self.color_seed, self.theme)
-                qcol = QColor(color_hex)
-                if not matched_any:
-                    fmt = QTextCharFormat()
-                    fmt.setForeground(qcol)
-                    self.setFormat(m.start(), m.end() - m.start(), fmt)
-                else:
+            pool = self._fmt_pool
+            seed_mix = self.color_seed * 0xA5A3564E27F8865B
+            base_idx = blk_idx * 1_000_003 + word_base
+            if not matched_any:
+                for w_idx, m in enumerate(self._word_re.finditer(text)):
+                    slot = _splitmix64(((base_idx + w_idx + 1) * 0xD6E8FEB86659FD93) ^ seed_mix) & 1023
+                    self.setFormat(m.start(), m.end() - m.start(), pool[slot])
+            else:
+                for w_idx, m in enumerate(self._word_re.finditer(text)):
+                    slot = _splitmix64(((base_idx + w_idx + 1) * 0xD6E8FEB86659FD93) ^ seed_mix) & 1023
+                    qcol = pool[slot].foreground()
                     for i in range(m.start(), m.end()):
                         fmt = self.format(i)
                         fmt.setForeground(qcol)
@@ -254,6 +281,12 @@ class TextWriterWorkspace(QWidget):
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(900)
         self._save_timer.timeout.connect(self._save_draft_only)
+
+        self._word_count_timer = QTimer(self)
+        self._word_count_timer.setSingleShot(True)
+        self._word_count_timer.setInterval(120)
+        self._word_count_timer.timeout.connect(self._flush_exact_word_count)
+        self._cached_word_count: int = 0
 
         self._build_ui()
         app = QApplication.instance()
@@ -344,7 +377,7 @@ class TextWriterWorkspace(QWidget):
             return f" [{datetime.now().strftime('%H:%M:%S')}]\n"
         return ""
 
-    def _paste_clipboard_fast(self) -> bool:
+    def _paste_clipboard_fast(self, is_repeat: bool = False) -> bool:
         """Insert clipboard text at cursor immediately at full speed (supports continuous key-hold)."""
         if self._is_active_tab_locked():
             return False
@@ -353,11 +386,20 @@ class TextWriterWorkspace(QWidget):
         if not clip_text:
             return False
         payload = clip_text + self._formatted_paste_suffix()
-        cur = self.editor.textCursor()
-        cur.insertText(payload)
-        self.editor.setTextCursor(cur)
-        self.editor.ensureCursorVisible()
-        self.editor.viewport().update()
+        doc = self.editor.document()
+        doc_len = max(0, doc.characterCount() - 1)
+        disable_undo = bool(is_repeat and doc_len >= 50_000)
+        was_undo = doc.isUndoRedoEnabled()
+        if disable_undo and was_undo:
+            doc.setUndoRedoEnabled(False)
+        try:
+            cur = self.editor.textCursor()
+            cur.insertText(payload)
+            self.editor.setTextCursor(cur)
+            self.editor.ensureCursorVisible()
+        finally:
+            if disable_undo and was_undo:
+                doc.setUndoRedoEnabled(True)
         return True
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
@@ -423,7 +465,7 @@ class TextWriterWorkspace(QWidget):
                         event.accept()
                         return True
                 self._last_hold_paste_ts = now_mono
-                self._paste_clipboard_fast()
+                self._paste_clipboard_fast(is_repeat=event.isAutoRepeat())
                 event.accept()
                 return True
 
@@ -729,7 +771,7 @@ class TextWriterWorkspace(QWidget):
         self.btn_zen_mode.setCursor(Qt.PointingHandCursor)
         self.btn_zen_mode.setFixedHeight(28)
         self.btn_zen_mode.setStyleSheet("padding: 2px 8px; font-size: 12px; font-weight: 600;")
-        self.btn_zen_mode.toggled.connect(lambda _c: (self._on_cursor_pos_zen(), self._save_settings()))
+        self.btn_zen_mode.toggled.connect(self._on_zen_mode_toggled)
         tb_layout.addWidget(self.btn_zen_mode)
 
         self.btn_compare_tabs = add_md_btn("🆚 Diff", "Compare two note tabs side-by-side (unified diff)", self._open_tab_diff_dialog)
@@ -923,10 +965,12 @@ class TextWriterWorkspace(QWidget):
     def _on_editor_text_changed(self) -> None:
         if self._is_trimming or self._is_active_tab_locked():
             return
-        trimmed_text = self._enforce_rolling_limit_with_text()
-        self._update_stats(precomputed_text=trimmed_text)
-        if not self._preview_timer.isActive():
+        self._enforce_rolling_limit_core()
+        self._update_stats()
+        if not self.preview_container.isHidden() and not self._preview_timer.isActive():
             self._preview_timer.start()
+        doc_len = max(0, self.editor.document().characterCount() - 1)
+        self._save_timer.setInterval(1400 if doc_len >= 60_000 else 900)
         self._save_timer.start()
 
     def _enforce_rolling_limit(self) -> int:
@@ -952,13 +996,19 @@ class TextWriterWorkspace(QWidget):
         if doc_len <= self._max_chars:
             return 0, None
 
-        full_text = self.editor.toPlainText()
-        cut = compute_trim_pos(full_text, self._max_chars)
+        raw_cut = doc_len - self._max_chars
+        head_end = min(doc_len, raw_cut + 160)
+        head_cur = QTextCursor(doc)
+        head_cur.setPosition(0)
+        head_cur.setPosition(head_end, QTextCursor.KeepAnchor)
+        # Qt uses U+2029 paragraph separator inside QTextCursor.selectedText()
+        head_text = head_cur.selectedText().replace("\u2029", "\n")
+
+        cut = compute_trim_pos_from_head(head_text, raw_cut, doc_len)
         if cut <= 0:
             return 0, None
 
-        purged_chunk = full_text[:cut]
-        kept_text = full_text[cut:]
+        purged_chunk = head_text[:cut]
 
         cur = self.editor.textCursor()
         old_pos = cur.position()
@@ -967,10 +1017,11 @@ class TextWriterWorkspace(QWidget):
 
         self._is_trimming = True
         self.editor.blockSignals(True)
-        big_purge = cut > 50000
+        # Skip undo snapshots during large-buffer or large rolling purges so 100-page paste holds O(1) memory
+        big_purge = cut > 5_000 or doc_len > 20_000
+        was_undo = doc.isUndoRedoEnabled()
         try:
-            if big_purge:
-                # Release large undo snapshot allocations when purging huge pastes
+            if big_purge and was_undo:
                 doc.setUndoRedoEnabled(False)
             trim_cur = QTextCursor(doc)
             trim_cur.setPosition(0)
@@ -986,7 +1037,7 @@ class TextWriterWorkspace(QWidget):
             restore_cur.setPosition(new_pos, QTextCursor.MoveMode.KeepAnchor if new_pos != new_anchor else QTextCursor.MoveMode.MoveAnchor)
             self.editor.setTextCursor(restore_cur)
         finally:
-            if big_purge:
+            if big_purge and was_undo:
                 doc.setUndoRedoEnabled(True)
             self.editor.blockSignals(False)
             self._is_trimming = False
@@ -1011,7 +1062,31 @@ class TextWriterWorkspace(QWidget):
         self.lbl_status.setText(
             f"Auto-purged oldest {cut:,} chars (limit {self._pages_limit} pages / {self._max_chars:,} chars) — keeping editor smooth."
         )
-        return cut, kept_text
+        return cut, None
+
+    def _flush_exact_word_count(self) -> None:
+        if self._is_active_tab_locked():
+            return
+        doc = self.editor.document()
+        chars = max(0, doc.characterCount() - 1)
+        if chars == 0:
+            self._cached_word_count = 0
+        else:
+            text = self.editor.toPlainText()
+            self._cached_word_count = len(text.split()) if text.strip() else 0
+        lines = doc.blockCount() if chars > 0 else 0
+        self.lbl_words_stat.setText(f"Words: {self._cached_word_count:,}  •  Lines: {lines:,}")
+        self._refresh_word_goal_badge(self._cached_word_count)
+
+    def _refresh_word_goal_badge(self, words: int) -> None:
+        if hasattr(self, "spin_word_goal") and hasattr(self, "lbl_word_goal"):
+            goal = int(self.spin_word_goal.value())
+            if goal > 0:
+                pct_g = min(100, int(round((words / float(goal)) * 100.0)))
+                mark = " ✅" if words >= goal else ""
+                self.lbl_word_goal.setText(f"{words:,}/{goal:,} ({pct_g}%){mark}")
+            else:
+                self.lbl_word_goal.setText("")
 
     def _update_stats(self, precomputed_text: Optional[str] = None) -> None:
         if self._is_active_tab_locked():
@@ -1022,24 +1097,38 @@ class TextWriterWorkspace(QWidget):
             self.lbl_chars_stat.setText("Chars: 🔒 Locked")
             self.lbl_words_stat.setText("Words: 🔒  •  Lines: 🔒")
             return
-        text = self.editor.toPlainText() if precomputed_text is None else precomputed_text
-        stats = compute_text_stats(text, pages=self._pages_limit, chars_per_page=self._chars_per_page)
-        self.prog_buffer.setValue(int(round(stats.fill_percent)))
+        doc = self.editor.document()
+        if precomputed_text is not None:
+            stats = compute_text_stats(precomputed_text, pages=self._pages_limit, chars_per_page=self._chars_per_page)
+            chars, lines, words = stats.chars, stats.lines, stats.words
+            self._cached_word_count = words
+            pages_used = stats.pages_used
+            fill_pct = stats.fill_percent
+            self._word_count_timer.stop()
+        else:
+            chars = max(0, doc.characterCount() - 1)
+            lines = doc.blockCount() if chars > 0 else 0
+            pages_used = round(chars / float(self._chars_per_page), 2) if self._chars_per_page > 0 else 0.0
+            fill_pct = min(100.0, (chars / float(self._max_chars)) * 100.0) if self._max_chars > 0 else 0.0
+            if chars < 15_000:
+                text = self.editor.toPlainText()
+                words = len(text.split()) if text.strip() else 0
+                self._cached_word_count = words
+                self._word_count_timer.stop()
+            else:
+                # Avoid synchronous O(300k) string split per key repeat; coalesce exact count cleanly
+                words = self._cached_word_count
+                self._word_count_timer.start()
+
+        self.prog_buffer.setValue(int(round(fill_pct)))
         if hasattr(self, "lbl_buf_hdr"):
             self.lbl_buf_hdr.setText(f"ROLLING BUFFER (MAX {self._pages_limit} PAGES)")
-        self.lbl_pages_stat.setText(f"Pages: {stats.pages_used:.2f} / {self._pages_limit}.0")
-        self.lbl_chars_stat.setText(f"Chars: {stats.chars:,} / {stats.max_chars:,}")
-        self.lbl_words_stat.setText(f"Words: {stats.words:,}  •  Lines: {stats.lines:,}")
+        self.lbl_pages_stat.setText(f"Pages: {pages_used:.2f} / {self._pages_limit}.0")
+        self.lbl_chars_stat.setText(f"Chars: {chars:,} / {self._max_chars:,}")
+        self.lbl_words_stat.setText(f"Words: {words:,}  •  Lines: {lines:,}")
         line_note = f" • {self._purged_lines_offset:,} lines" if self._purged_lines_offset > 0 else ""
         self.lbl_purged_stat.setText(f"Auto-purged: {self.total_purged_chars:,} chars{line_note}")
-        if hasattr(self, "spin_word_goal") and hasattr(self, "lbl_word_goal"):
-            goal = int(self.spin_word_goal.value())
-            if goal > 0:
-                pct_g = min(100, int(round((stats.words / float(goal)) * 100.0)))
-                mark = " ✅" if stats.words >= goal else ""
-                self.lbl_word_goal.setText(f"{stats.words:,}/{goal:,} ({pct_g}%){mark}")
-            else:
-                self.lbl_word_goal.setText("")
+        self._refresh_word_goal_badge(words)
 
     def _update_preview(self) -> None:
         if self.preview_container.isHidden():
@@ -1323,9 +1412,11 @@ class TextWriterWorkspace(QWidget):
             self.spin_word_goal.setValue(wg)
             self.spin_word_goal.blockSignals(False)
         if hasattr(self, "btn_zen_mode"):
+            zen_on = self.db.get_setting("textwriter_zen_mode", "0") == "1"
             self.btn_zen_mode.blockSignals(True)
-            self.btn_zen_mode.setChecked(self.db.get_setting("textwriter_zen_mode", "0") == "1")
+            self.btn_zen_mode.setChecked(zen_on)
             self.btn_zen_mode.blockSignals(False)
+            self._apply_zen_mode_ui(zen_on)
 
     # ------------------------------------------------------------------
     # Sync Scroll & PBKDF2 Note Vault Helpers
@@ -1788,7 +1879,25 @@ class TextWriterWorkspace(QWidget):
             self.db.set_setting("textwriter_zen_mode", "1" if self.btn_zen_mode.isChecked() else "0")
         self.db.set_setting("textwriter_draft", self._active_draft_for_storage())
 
+    def _apply_zen_mode_ui(self, enabled: bool) -> None:
+        self.editor.setCenterOnScroll(bool(enabled))
+        if hasattr(self, "btn_zen_mode"):
+            self.btn_zen_mode.setText("🧘 Zen: ON" if enabled else "🧘 Zen")
+        if enabled:
+            self._on_cursor_pos_zen()
+
+    def _on_zen_mode_toggled(self, checked: bool) -> None:
+        self._apply_zen_mode_ui(bool(checked))
+        self.lbl_status.setText(
+            "Zen Typewriter Mode ON — active line centered vertically."
+            if checked
+            else "Zen Typewriter Mode OFF."
+        )
+        self._save_settings()
+
     def _on_cursor_pos_zen(self) -> None:
+        if self._is_trimming:
+            return
         if hasattr(self, "btn_zen_mode") and self.btn_zen_mode.isChecked():
             try:
                 self.editor.centerCursor()
@@ -2204,11 +2313,13 @@ class TextWriterWorkspace(QWidget):
     def dispose_workspace(self) -> None:
         self._preview_timer.stop()
         self._save_timer.stop()
+        self._word_count_timer.stop()
         self.shutdown()
 
     def shutdown(self) -> None:
         self._preview_timer.stop()
         self._save_timer.stop()
+        self._word_count_timer.stop()
         self._stop_capture_paste_key()
         app = QApplication.instance()
         if app is not None:

@@ -118,6 +118,28 @@ def compute_trim_pos(text: str, max_chars: int) -> int:
     return raw_cut
 
 
+def compute_trim_pos_from_head(head_text: str, raw_cut: int, doc_len: int) -> int:
+    """
+    O(excess) boundary snap matching `compute_trim_pos` using ONLY the leading
+    `head_text = doc[0 : min(doc_len, raw_cut + 160)]` slice, avoiding full-document copies.
+    """
+    if raw_cut <= 0 or doc_len <= 0:
+        return 0
+    if len(head_text) < raw_cut:
+        return min(raw_cut, doc_len)
+
+    search_end = min(len(head_text), doc_len, raw_cut + 160)
+    newline_idx = head_text.find("\n", raw_cut, search_end)
+    if newline_idx != -1:
+        return newline_idx + 1
+
+    space_idx = head_text.find(" ", raw_cut, search_end)
+    if space_idx != -1:
+        return space_idx + 1
+
+    return raw_cut
+
+
 def trim_rolling_text(text: str, max_chars: int) -> Tuple[str, str]:
     """Return (purged_prefix, kept_suffix) cleanly trimmed to <= max_chars."""
     cut = compute_trim_pos(text, max_chars)
