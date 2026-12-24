@@ -9,6 +9,7 @@ Native Single-Pass Architecture:
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
@@ -17,8 +18,8 @@ import threading
 import zipfile
 from typing import Callable, Optional
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, QVariantAnimation, QEasingCurve, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QVariantAnimation, QEasingCurve, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -60,6 +61,32 @@ except ImportError:
     )
 
 APP_SUBTITLE = "HyperNova Studio • 11-in-1 Desktop Video, Mantra, Markdown, PDF, Grid & Spreadsheet Suite"
+SETUP_APP_USER_MODEL_ID = "HyperSetTools.Installer.Windows11.Setup"
+
+
+def _set_installer_app_id() -> None:
+    """Bind a dedicated Windows AppUserModelID so the installer never falls back to a generic taskbar icon."""
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(SETUP_APP_USER_MODEL_ID)
+        except Exception:
+            pass
+
+
+def _load_installer_icon() -> QIcon:
+    """Build a multi-resolution QIcon from bundled PNG/ICO without depending on qico imageformat plugin."""
+    icon = QIcon()
+    png_p = _res_path(os.path.join("resources", "icon.png"))
+    if os.path.exists(png_p):
+        pm = QPixmap(png_p)
+        if not pm.isNull():
+            for sz in (16, 24, 32, 48, 64, 128, 256):
+                icon.addPixmap(pm.scaled(sz, sz, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            icon.addFile(png_p)
+    ico_p = _res_path(os.path.join("resources", "icon.ico"))
+    if os.path.exists(ico_p):
+        icon.addFile(ico_p)
+    return icon
 
 
 def _res_path(rel_path: str) -> str:
@@ -187,6 +214,11 @@ class CustomSetupWindow(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setWindowTitle(f"{APP_NAME} Setup v{APP_VERSION}")
+        self._app_icon = _load_installer_icon()
+        if not self._app_icon.isNull():
+            self.setWindowIcon(self._app_icon)
+        self._win32_hicons: list[int] = []
+        self._win32_icon_applied = False
         self.resize(620, 490)
         self._drag_pos: Optional[QPoint] = None
 
@@ -294,6 +326,14 @@ class CustomSetupWindow(QWidget):
 
         # Frameless Title Bar
         title_bar = QHBoxLayout()
+        title_bar.setSpacing(8)
+        icon_mini = QLabel()
+        ico_png = _res_path(os.path.join("resources", "icon.png"))
+        if os.path.exists(ico_png):
+            pm_mini = QPixmap(ico_png)
+            if not pm_mini.isNull():
+                icon_mini.setPixmap(pm_mini.scaled(18, 18, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        title_bar.addWidget(icon_mini)
         lbl_tb = QLabel(f"{APP_NAME} Installer")
         lbl_tb.setStyleSheet("font-size: 12px; font-weight: 600; color: #94a3b8;")
         title_bar.addWidget(lbl_tb)
@@ -620,6 +660,41 @@ class CustomSetupWindow(QWidget):
         self.stack.setCurrentIndex(2)
         self.check_anim.play()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._apply_native_win32_icons()
+
+    def _apply_native_win32_icons(self) -> None:
+        """Send WM_SETICON directly to the frameless HWND so Windows 11 taskbar always renders our icon."""
+        if self._win32_icon_applied or sys.platform != "win32":
+            return
+        if (os.environ.get("QT_QPA_PLATFORM") or "").strip().lower() == "offscreen":
+            return
+        ico_p = _res_path(os.path.join("resources", "icon.ico"))
+        if not os.path.exists(ico_p):
+            return
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = int(self.winId())
+            if not hwnd:
+                return
+            IMAGE_ICON = 1
+            LR_LOADFROMFILE = 0x0010
+            WM_SETICON = 0x0080
+            ICON_SMALL = 0
+            ICON_BIG = 1
+            h_big = user32.LoadImageW(None, ico_p, IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
+            h_small = user32.LoadImageW(None, ico_p, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+            if h_big:
+                self._win32_hicons.append(int(h_big))
+                user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, h_big)
+            if h_small:
+                self._win32_hicons.append(int(h_small))
+                user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, h_small)
+            self._win32_icon_applied = True
+        except Exception:
+            pass
+
     def _launch_installed_app(self) -> None:
         exe_path = os.path.join(self._target_dir, APP_EXE_NAME)
         if os.path.isfile(exe_path):
@@ -628,8 +703,14 @@ class CustomSetupWindow(QWidget):
 
 
 def main() -> None:
+    _set_installer_app_id()
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
+    app.setApplicationName(f"{APP_NAME} Installer")
+    app.setOrganizationName("Chotu TPP")
+    app_icon = _load_installer_icon()
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
     win = CustomSetupWindow()
     win.show()
     sys.exit(app.exec())

@@ -143,10 +143,15 @@ def test_mainwindow_11_app_integration_and_persistence(tmp_path):
 
 def test_custom_installer_ui_steps():
     _app()
-    from installer_app.setup_ui import APP_VERSION, CustomSetupWindow
+    from installer_app.setup_ui import APP_VERSION, CustomSetupWindow, SETUP_APP_USER_MODEL_ID, _load_installer_icon, _set_installer_app_id
 
     assert APP_VERSION == "6.0.0"
+    assert "Installer" in SETUP_APP_USER_MODEL_ID
+    _set_installer_app_id()
+    assert not _load_installer_icon().isNull()
     setup = CustomSetupWindow()
+    assert not setup.windowIcon().isNull()
+    assert hasattr(setup, "_apply_native_win32_icons")
     assert setup.stack.count() == 3
     assert setup.stack.currentIndex() == 0
     assert setup.drawer.isHidden()

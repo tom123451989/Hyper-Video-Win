@@ -2245,6 +2245,26 @@ class MainWindow(QMainWindow):
             apply_theme_effects(self, self.current_theme)
         except Exception:
             pass
+        if sys.platform == "win32" and not getattr(self, "_win32_icon_applied", False):
+            if (os.environ.get("QT_QPA_PLATFORM") or "").strip().lower() != "offscreen":
+                self._win32_icon_applied = True
+                try:
+                    import ctypes
+                    base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                    ico_p = os.path.join(base_dir, "resources", "icon.ico")
+                    if os.path.isfile(ico_p):
+                        user32 = ctypes.windll.user32
+                        hwnd = int(self.winId())
+                        if hwnd:
+                            hb = user32.LoadImageW(None, ico_p, 1, 48, 48, 0x0010)
+                            hs = user32.LoadImageW(None, ico_p, 1, 16, 16, 0x0010)
+                            self._win32_hicons = [int(h) for h in (hb, hs) if h]
+                            if hb:
+                                user32.SendMessageW(hwnd, 0x0080, 1, hb)
+                            if hs:
+                                user32.SendMessageW(hwnd, 0x0080, 0, hs)
+                except Exception:
+                    pass
 
     def changeEvent(self, event) -> None:
         if (
