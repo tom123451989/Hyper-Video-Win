@@ -1110,6 +1110,8 @@ def test_hypervideo_storyboard_and_mp4auto_live_diff(qapp, tmp_path, monkeypatch
         tile_out.mousePressEvent(ev_out)
         assert tq.spin_trim_start.value() == pytest.approx(frames[1]["timestamp_sec"], abs=0.01)
         assert tq.spin_trim_end.value() == pytest.approx(frames[3]["timestamp_sec"], abs=0.01)
+        assert tq.trim_timeline._start_sec == pytest.approx(frames[1]["timestamp_sec"], abs=0.01)
+        assert tq.trim_timeline._end_sec == pytest.approx(frames[3]["timestamp_sec"], abs=0.01)
 
         # Async load via QThreadPool refreshes strip cleanly & evicts previous owned temp dir
         async_seen_main_thread = []
@@ -1205,6 +1207,10 @@ def test_hypervideo_storyboard_and_mp4auto_live_diff(qapp, tmp_path, monkeypatch
         assert ws.diff_preview_panel.isHidden()
 
         ws.btn_preview_diff.click()
+        deadline = time.time() + 5.0
+        while time.time() < deadline and getattr(ws, "_diff_preview_busy", False):
+            qapp.processEvents()
+            time.sleep(0.01)
         qapp.processEvents()
         assert not ws.diff_preview_panel.isHidden()
         assert ws.table_diff_preview.rowCount() == 1
@@ -1257,3 +1263,260 @@ def test_hypervideo_storyboard_and_mp4auto_live_diff(qapp, tmp_path, monkeypatch
     finally:
         win.close()
         qapp.processEvents()
+
+
+def test_v7_final_fix_wave_regressions(tmp_path, qapp, monkeypatch):
+    import threading
+    import time
+    from pathlib import Path
+    from PySide6.QtCore import QThreadPool
+    from core.database import JobDatabase
+    from core.hardware import HardwareManager
+    from core.hyper_mantra_engine import (
+        _entry_effective_sci_rank,
+        big_pow,
+        compute_unlocked_milestones,
+        sci_rank,
+        to_big,
+    )
+    from core.spreadsheet_engine import (
+        SETTING_KEY_ACTIVE_WORKBOOK,
+        add_sheet,
+        create_starter_workbook,
+        save_workbook_to_db,
+    )
+    from core.workflow_pipeline import (
+        WorkflowPipeline,
+        WorkflowStep,
+        WorkflowStore,
+        WorkflowWatchPoller,
+        append_spreadsheet_row,
+    )
+    from gui.main_window import MainWindow
+    from gui.tab_mp4auto import MP4AutoWorkspace
+    from gui.tab_spreadsheet import SpreadsheetWorkspace
+
+    db_path = str(tmp_path / "fix_wave.db")
+
+    # 1. Minor #3: 3^^3 = 3^27 (not falsely Googol 1e100)
+    rank_3_3 = _entry_effective_sci_rank({"hyperState": {"base": "3", "op": 4, "iter": 3}})
+    assert rank_3_3 == sci_rank(big_pow(to_big(3), 27))
+    unlocked_ids = {t["id"] for t in compute_unlocked_milestones({"hyperState": {"base": "3", "op": 4, "iter": 3}})}
+    assert "crore_10m" in unlocked_ids
+    assert "googol" not in unlocked_ids
+
+    # 2. Important #3: append_spreadsheet_row does not hijack hypersheets_active_workbook_id,
+    #    and SpreadsheetWorkspace.reload_from_db preserves unsaved edits & active sheet.
+    db = JobDatabase(db_path)
+    try:
+        user_wb = create_starter_workbook("User Ledger")
+        user_s2 = add_sheet(user_wb, "Notes")
+        user_wb["activeSheetId"] = user_s2["id"]
+        save_workbook_to_db(db, user_wb, set_active=True)
+        assert db.get_setting(SETTING_KEY_ACTIVE_WORKBOOK) == user_wb["id"]
+
+        res = append_spreadsheet_row(db, ["2026-12-27", "clip.mp4", "ok"], workbook_name="Workflow Log")
+        assert res["workbook_name"] == "Workflow Log"
+        assert res["workbook_id"] != user_wb["id"]
+        assert db.get_setting(SETTING_KEY_ACTIVE_WORKBOOK) == user_wb["id"]
+
+        sw = SpreadsheetWorkspace(db=db)
+        try:
+            assert sw.workbook["id"] == user_wb["id"]
+            assert sw.workbook["activeSheetId"] == user_s2["id"]
+
+            # Unsaved pending edit in open workbook must NOT be discarded by reload_from_db()
+            sw.workbook["sheets"][1]["cells"]["A1"] = {"raw": "UNSAVED_DRAFT"}
+            sw._save_timer.start()
+            sw.reload_from_db()
+            assert sw.workbook["id"] == user_wb["id"]
+            assert sw.workbook["sheets"][1]["cells"]["A1"]["raw"] == "UNSAVED_DRAFT"
+            sw._save_timer.stop()
+
+            # Same-workbook workflow append refreshes updated cells while preserving active sheet
+            append_spreadsheet_row(db, ["appended_val"], workbook_id=user_wb["id"], sheet_name="Sheet1")
+            sw.reload_from_db()
+            assert sw.workbook["id"] == user_wb["id"]
+            assert sw.workbook["activeSheetId"] == user_s2["id"]
+            assert sw.workbook["sheets"][0]["cells"]["A1"]["raw"] == "appended_val"
+        finally:
+            sw.dispose_workspace()
+            sw.close()
+            sw.deleteLater()
+            qapp.processEvents()
+    finally:
+        db.close()
+
+    # 3. Important #1: MP4AutoWorkspace.refresh_diff_preview runs off GUI thread & ignores stale generations
+    dir_a = tmp_path / "mp4_a"
+    dir_b = tmp_path / "mp4_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    (dir_a / "a_5.mp4").write_bytes(b"a")
+    (dir_b / "b_5.mp4").write_bytes(b"b")
+    (dir_b / "b_10.mp4").write_bytes(b"b2")
+
+    db_m = JobDatabase(db_path)
+    hw_m = HardwareManager(db=db_m, defer_probe=True)
+    mp4_ws = MP4AutoWorkspace(hw_m, db=db_m)
+    try:
+        probe_threads = []
+        gate = threading.Event()
+
+        def _fake_probe(p):
+            probe_threads.append(threading.current_thread() is threading.main_thread())
+            name = Path(p).name
+            if name == "a_5.mp4":
+                gate.wait(timeout=1.5)
+                return {"duration": 5.0, "width": 1280, "height": 720, "has_audio": True}
+            return {"duration": 5.0, "width": 1280, "height": 720, "has_audio": True}
+
+        monkeypatch.setattr(mp4_ws.engine, "probe_media", _fake_probe)
+
+        # Trigger slow dir_a preview, then immediately switch to dir_b and trigger again
+        mp4_ws.folder_edit.setText(str(dir_a))
+        mp4_ws.prefix_edit.setText("a_")
+        mp4_ws.refresh_diff_preview()
+
+        mp4_ws.folder_edit.setText(str(dir_b))
+        mp4_ws.prefix_edit.setText("b_")
+        mp4_ws.refresh_diff_preview()
+
+        deadline = time.time() + 5.0
+        while time.time() < deadline and getattr(mp4_ws, "_diff_preview_busy", False):
+            qapp.processEvents()
+            time.sleep(0.01)
+        gate.set()
+        for _ in range(10):
+            qapp.processEvents()
+            time.sleep(0.01)
+
+        assert probe_threads and all(is_main is False for is_main in probe_threads)
+        assert mp4_ws.table_diff_preview.rowCount() == 1
+        assert "b_5.mp4" in mp4_ws.table_diff_preview.item(0, 0).text()
+        assert mp4_ws.table_diff_preview.item(0, 1).text() == "b_15.mp4"
+    finally:
+        mp4_ws.dispose_workspace()
+        QThreadPool.globalInstance().waitForDone(1500)
+        mp4_ws.close()
+        mp4_ws.deleteLater()
+        qapp.processEvents()
+        hw_m.close()
+        db_m.close()
+
+    # 4. Critical #1 + Minor #2: MainWindow WorkflowWatchPoller wiring, _seen pruning,
+    #    Prism Workspace Hub status text, and Global Search PDF #page= jump
+    watch_dir = tmp_path / "win_watch"
+    watch_dir.mkdir()
+    watched_file = watch_dir / "drop_clip.mp4"
+    watched_file.write_bytes(b"video_payload")
+    old_ts = time.time() - 10.0
+    os.utime(watched_file, (old_ts, old_ts))
+
+    from tests.test_v3_media_and_viewers import _write_minimal_text_pdf
+
+    pdf_path = tmp_path / "search_jump.pdf"
+    _write_minimal_text_pdf(pdf_path, ["PageOneAlpha", "PageTwoBetaJump", "PageThreeGamma"])
+
+    win = MainWindow(db_path=db_path)
+    try:
+        # Minor #2a: Prism Workspace Hub status label
+        assert "Prism Workspace Hub" in win.lbl_status_context.text()
+        assert "Aurora Studio Hub" not in win.lbl_status_context.text()
+
+        # Critical #1: _workflow_watch_poller exists and dispatches once per file snapshot
+        assert isinstance(win._workflow_watch_poller, WorkflowWatchPoller)
+        assert win._workflow_watch_timer.isActive()
+
+        wf = WorkflowPipeline(
+            id="wf_win_watch",
+            name="Win Watch Pipe",
+            steps=[WorkflowStep(kind="toast_notify", params={"title": "Watched", "message": "{last_output}"})],
+            watch_enabled=True,
+            watch_folder=str(watch_dir),
+            watch_extensions=[".mp4"],
+        )
+        WorkflowStore(win.db).upsert_pipeline(wf)
+
+        dispatched = []
+        monkeypatch.setattr(
+            win,
+            "trigger_workflow_pipeline",
+            lambda pid, initial_context=None: (dispatched.append((pid, initial_context)), True)[1],
+        )
+
+        def _run_poll_once():
+            win._poll_workflow_watch_triggers()
+            dl = time.time() + 4.0
+            while time.time() < dl and win._workflow_watch_busy:
+                qapp.processEvents()
+                time.sleep(0.01)
+            qapp.processEvents()
+
+        _run_poll_once()
+        assert dispatched == []
+        _run_poll_once()
+        assert len(dispatched) == 1
+        assert dispatched[0][0] == "wf_win_watch"
+        assert dispatched[0][1]["last_output"] == str(watched_file)
+        assert dispatched[0][1]["last_folder"] == str(watch_dir)
+        assert len(win._workflow_watch_poller._seen) == 1
+
+        # Same file snapshot does not re-fire
+        _run_poll_once()
+        assert len(dispatched) == 1
+
+        # Deleting the file prunes _seen cleanly on next poll
+        watched_file.unlink()
+        _run_poll_once()
+        assert len(win._workflow_watch_poller._seen) == 0
+
+        # Disabling pipeline prunes _seen and LRU cap bounds long-session memory
+        cap_poller = WorkflowWatchPoller(min_stable_polls=1, max_seen=16)
+        cap_dir = tmp_path / "cap_watch"
+        cap_dir.mkdir()
+        for idx in range(20):
+            f = cap_dir / f"c_{idx}.mp4"
+            f.write_bytes(b"x")
+        cap_wf = WorkflowPipeline(
+            id="wf_cap",
+            name="Cap Pipe",
+            steps=[WorkflowStep(kind="toast_notify", params={"title": "x", "message": "y"})],
+            watch_enabled=True,
+            watch_folder=str(cap_dir),
+            watch_extensions=[".mp4"],
+        )
+        cap_poller.poll([cap_wf])
+        assert len(cap_poller._seen) == 16
+        cap_wf.watch_enabled = False
+        cap_poller.poll([cap_wf])
+        assert len(cap_poller._seen) == 0
+
+        # Minor #2b: Global Search PDF #page= jump opens PDFViewer4 at exact page index
+        pdf_ws = win.switch_app("pdfviewer4")
+        pdf_ws.open_file(str(pdf_path))
+        pdf_ws.spin_bm_page.setValue(2)
+        pdf_ws.edit_bm_note.setPlainText("UniqueV7SearchJumpMarker")
+        pdf_ws.btn_bm_save.click()
+        pdf_ws._on_clear()
+        assert pdf_ws.doc.pageCount() == 0
+
+        dlg = win.build_global_search_dialog()
+        try:
+            dlg.search_edit.setText("UniqueV7SearchJumpMarker")
+            qapp.processEvents()
+            assert dlg.list_results.count() >= 1
+            dlg.list_results.setCurrentRow(0)
+            dlg.search_edit.returnPressed.emit()
+            qapp.processEvents()
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+
+        assert pdf_ws.doc.pageCount() == 3
+        assert pdf_ws._current_page_idx == 1
+    finally:
+        win.close()
+        win.deleteLater()
+        qapp.processEvents()
+        assert not win._workflow_watch_timer.isActive()

@@ -3807,11 +3807,39 @@ class SpreadsheetWorkspace(QWidget):
         self.switch_home_requested.emit()
 
     def reload_from_db(self) -> None:
-        self._save_timer.stop()
+        curr_id = str(self.workbook.get("id") or "").strip()
+        curr_sheet_id = str(self.workbook.get("activeSheetId") or "").strip()
+        active_id = (
+            (self.db.get_setting(SETTING_KEY_ACTIVE_WORKBOOK, "") or "").strip()
+            if self.db is not None
+            else ""
+        )
+        known_ids = (
+            {m.get("id") for m in list_workbooks_from_db(self.db)}
+            if self.db is not None
+            else set()
+        )
+        curr_exists = bool(curr_id and curr_id in known_ids)
+
+        # Do not silently discard unsaved pending edits in an open workbook.
+        if self._save_timer.isActive():
+            self._reload_workbook_selector()
+            return
+
+        # Keep user's open workbook if it still exists cleanly and differs from active DB setting.
+        if curr_exists and active_id and curr_id != active_id:
+            reloaded = load_workbook_from_db(self.db, curr_id, set_active=False)
+        else:
+            reloaded = load_workbook_from_db(self.db)
+
+        same_workbook = str(reloaded.get("id") or "") == curr_id
         self._clear_undo_history()
-        self.workbook = load_workbook_from_db(self.db)
+        self.workbook = reloaded
+        if same_workbook and curr_sheet_id:
+            if any(sh.get("id") == curr_sheet_id for sh in self.workbook.get("sheets") or []):
+                self.workbook["activeSheetId"] = curr_sheet_id
         self._reload_workbook_selector()
-        self._render_sheet_to_grid(preserve_cursor=False)
+        self._render_sheet_to_grid(preserve_cursor=same_workbook)
         self.lbl_save_status.setText("Loaded from DB")
 
     def toggle_nav_rail(self) -> None:

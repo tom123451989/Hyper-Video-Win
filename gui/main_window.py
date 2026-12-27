@@ -260,7 +260,7 @@ class MainWindow(QMainWindow):
         sb_lay = QHBoxLayout(self.status_bar)
         sb_lay.setContentsMargins(12, 0, 12, 0)
         sb_lay.setSpacing(12)
-        self.lbl_status_context = QLabel("Aurora Studio Hub • 11 Local Desktop Suites")
+        self.lbl_status_context = QLabel("Prism Workspace Hub • 11 Local Desktop Suites")
         self.lbl_status_context.setStyleSheet("background: transparent; border: none;")
         sb_lay.addWidget(self.lbl_status_context, 1)
         self.lbl_status_hint = QLabel("Ctrl+K Palette  •  F11 Focus Mode  •  Ctrl+B Toggle Dock")
@@ -320,6 +320,16 @@ class MainWindow(QMainWindow):
         self._auto_backup_timer.setInterval(60000)
         self._auto_backup_timer.timeout.connect(self._poll_auto_backup)
         self._auto_backup_timer.start()
+
+        # Periodic non-blocking Visual Workflow Watch-Folder trigger poller (every 4s)
+        from core.workflow_pipeline import WorkflowWatchPoller
+
+        self._workflow_watch_poller = WorkflowWatchPoller(stable_age_sec=1.5)
+        self._workflow_watch_busy = False
+        self._workflow_watch_timer = QTimer(self)
+        self._workflow_watch_timer.setInterval(4000)
+        self._workflow_watch_timer.timeout.connect(self._poll_workflow_watch_triggers)
+        self._workflow_watch_timer.start()
 
     # ------------------------------------------------------------------
     # Shell Signal Wiring & Chrome Synchronization
@@ -420,7 +430,7 @@ class MainWindow(QMainWindow):
             lbl = LAYOUT_LABELS.get(layout_mode, "Split View")
             self.lbl_status_context.setText(f"{lbl}: {sep.join(names)}")
         elif active_key == "welcome":
-            self.lbl_status_context.setText("Aurora Studio Hub • Choose a workspace or drop a file")
+            self.lbl_status_context.setText("Prism Workspace Hub • Choose a workspace or drop a file")
         else:
             spec = get_workspace_spec(active_key)
             self.lbl_status_context.setText(
@@ -871,7 +881,7 @@ class MainWindow(QMainWindow):
                 self.switch_app("welcome")
                 self.toast_overlay.show_toast(
                     "Unknown Workspace",
-                    f"Unknown app key '{app_key}'. Returned to Aurora Studio Hub.",
+                    f"Unknown app key '{app_key}'. Returned to Prism Workspace Hub.",
                     level="warning",
                     duration_ms=3500,
                 )
@@ -1673,6 +1683,20 @@ class MainWindow(QMainWindow):
             dlg.accept()
             if app_key == "spreadsheet" and target_id:
                 self._open_workbook_from_palette(target_id)
+            elif app_key == "pdfviewer4" and "#page=" in target_id:
+                pdf_path, _, page_str = target_id.rpartition("#page=")
+                ws = self.switch_app("pdfviewer4")
+                if ws is not None:
+                    if pdf_path and os.path.isfile(pdf_path) and hasattr(ws, "open_file"):
+                        cur = getattr(ws, "_current_pdf_path", "") or ""
+                        if not cur or os.path.normcase(os.path.abspath(cur)) != os.path.normcase(os.path.abspath(pdf_path)):
+                            ws.open_file(pdf_path)
+                    try:
+                        page_idx = int(page_str)
+                    except ValueError:
+                        page_idx = 0
+                    if hasattr(ws, "_jump_to_page"):
+                        ws._jump_to_page(page_idx)
             elif meta.get("kind") == "Workflow Pipeline":
                 self.open_workflow_pipelines_dialog()
             else:
@@ -1961,6 +1985,53 @@ class MainWindow(QMainWindow):
 
         self.worker_runner.submit(_run, on_result=_done, on_error=_err)
         return True
+
+    def _poll_workflow_watch_triggers(self) -> None:
+        if getattr(self, "_closing", False) or getattr(self, "_workflow_watch_busy", False):
+            return
+        from core.workflow_pipeline import WorkflowStore, evaluate_watch_triggers
+
+        try:
+            pipelines = WorkflowStore(self.db).load_pipelines()
+        except Exception:
+            return
+        watched = [p for p in pipelines if p.watch_enabled]
+        if not watched:
+            if self._workflow_watch_poller._seen or self._workflow_watch_poller._pending:
+                self._workflow_watch_poller.poll([])
+            return
+
+        self._workflow_watch_busy = True
+        try:
+            job_count = len(self.db.get_all_jobs())
+        except Exception:
+            job_count = 0
+
+        def _scan():
+            return evaluate_watch_triggers(watched, poller=self._workflow_watch_poller)
+
+        def _done(triggers: List[Dict[str, Any]]) -> None:
+            self._workflow_watch_busy = False
+            if getattr(self, "_closing", False) or not triggers:
+                return
+            for trig in triggers:
+                pid = str(trig.get("pipeline_id") or "").strip()
+                fpath = str(trig.get("file_path") or "").strip()
+                folder = str(trig.get("folder") or (os.path.dirname(fpath) if fpath else ""))
+                if pid:
+                    self.trigger_workflow_pipeline(
+                        pid,
+                        initial_context={
+                            "last_output": fpath,
+                            "last_folder": folder,
+                            "job_count": job_count,
+                        },
+                    )
+
+        def _err(_msg: str) -> None:
+            self._workflow_watch_busy = False
+
+        self.worker_runner.submit(_scan, on_result=_done, on_error=_err, track_activity=False)
 
     def _poll_auto_backup(self) -> None:
         if self._closing or self._auto_backup_busy:
@@ -2716,7 +2787,13 @@ class MainWindow(QMainWindow):
                 if pop is not None:
                     pop.close()
 
-            for timer_attr in ("telemetry_timer", "_hw_boot_timer", "_recovery_timer", "_auto_backup_timer"):
+            for timer_attr in (
+                "telemetry_timer",
+                "_hw_boot_timer",
+                "_recovery_timer",
+                "_auto_backup_timer",
+                "_workflow_watch_timer",
+            ):
                 tmr = getattr(self, timer_attr, None)
                 if tmr is not None:
                     tmr.stop()

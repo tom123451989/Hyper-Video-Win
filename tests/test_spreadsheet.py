@@ -674,10 +674,13 @@ def test_v7_xlookup_ifs_pivot_and_undo_redo(qapp, tmp_path):
         "G3": {"raw": '=IFS(TRUE, "A", FALSE)'},                         # odd args -> #VALUE!
         "G4": {"raw": '=IFS(TRUE)'},                                     # <2 args -> #VALUE!
         # VLOOKUP / TEXTJOIN polish
+        "A5": {"raw": ""}, "B5": {"raw": "BlankRow"},
+        "A6": {"raw": "Zeta"}, "B6": {"raw": "99"},
         "G5": {"raw": '=VLOOKUP(0, A1:B4, 2, FALSE)'},                   # 0 must not match blank -> #N/A
         "G6": {"raw": '=TEXTJOIN("-", FALSE, "a", "", "b")'},             # keep empty -> a--b
         "G7": {"raw": '=TEXTJOIN("-", TRUE, "a", "", "b")'},              # ignore empty -> a-b
         "G8": {"raw": '=TEXTJOIN("-", TRUE)'},                           # <3 args -> #VALUE!
+        "G9": {"raw": '=VLOOKUP("Alpha", A5:B6, 2, TRUE)'},              # approx must skip blank key -> #N/A
         # Cross-sheet circular reference
         "H1": {"raw": "=Rates!C1"},
     }
@@ -705,6 +708,7 @@ def test_v7_xlookup_ifs_pivot_and_undo_redo(qapp, tmp_path):
     assert ev["G6"]["display"] == "a--b"
     assert ev["G7"]["display"] == "a-b"
     assert ev["G8"]["error"] == "#VALUE!"
+    assert ev["G9"]["error"] == "#N/A"
     assert ev["H1"]["error"] == "#CYCLE!"
 
     # 2. Pivot summary across SUM, AVG, COUNT, MIN, MAX, MEDIAN + include_total=True

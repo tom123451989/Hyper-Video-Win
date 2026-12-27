@@ -13,6 +13,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -365,8 +366,15 @@ def validate_pipeline(
 class WorkflowWatchPoller:
     """Non-blocking watch-folder trigger poller requiring file size/mtime stability across polls."""
 
-    def __init__(self, min_stable_polls: int = 2) -> None:
+    def __init__(
+        self,
+        min_stable_polls: int = 2,
+        stable_age_sec: float = 0.0,
+        max_seen: int = 4096,
+    ) -> None:
         self.min_stable_polls = max(1, int(min_stable_polls))
+        self.stable_age_sec = max(0.0, float(stable_age_sec or 0.0))
+        self.max_seen = max(16, int(max_seen))
         self._pending: Dict[Tuple[str, str], Tuple[int, int, int]] = {}
         self._seen: Dict[Tuple[str, str], Tuple[int, int]] = {}
 
@@ -374,6 +382,8 @@ class WorkflowWatchPoller:
         """Scan enabled watch folders once and return newly stabilized unseen files."""
         triggered: List[Dict[str, Any]] = []
         active_keys: Set[Tuple[str, str]] = set()
+        active_watch_pipeline_ids: Set[str] = {p.id for p in pipelines if p.watch_enabled}
+        now_wall = time.time()
 
         for pipeline in pipelines:
             if not pipeline.watch_enabled:
@@ -407,6 +417,8 @@ class WorkflowWatchPoller:
                         active_keys.add(key)
 
                         if self._seen.get(key) == sig:
+                            # Refresh insertion order so active watched files stay warm under LRU cap
+                            self._seen[key] = self._seen.pop(key)
                             continue
 
                         prev = self._pending.get(key)
@@ -415,7 +427,11 @@ class WorkflowWatchPoller:
                         else:
                             streak = 1
 
-                        if streak >= self.min_stable_polls:
+                        age_ok = (
+                            self.stable_age_sec <= 0.0
+                            or (now_wall - (sig[1] / 1_000_000_000.0)) >= self.stable_age_sec
+                        )
+                        if streak >= self.min_stable_polls and age_ok:
                             self._pending.pop(key, None)
                             self._seen[key] = sig
                             triggered.append(
@@ -434,6 +450,15 @@ class WorkflowWatchPoller:
         # Drop pending entries for removed files or disabled pipelines to keep state bounded
         for stale_key in [k for k in self._pending if k not in active_keys]:
             self._pending.pop(stale_key, None)
+        # Prune _seen entries for disabled/deleted pipelines or deleted files, and enforce LRU cap
+        for seen_key in list(self._seen.keys()):
+            pid, norm_path = seen_key
+            if pid not in active_watch_pipeline_ids:
+                self._seen.pop(seen_key, None)
+            elif seen_key not in active_keys and not os.path.exists(norm_path):
+                self._seen.pop(seen_key, None)
+        while len(self._seen) > self.max_seen:
+            self._seen.pop(next(iter(self._seen)), None)
         return triggered
 
 
@@ -544,7 +569,7 @@ def append_spreadsheet_row(
                 break
 
     if existing_wb_id:
-        wb = load_workbook_from_db(db, existing_wb_id)
+        wb = load_workbook_from_db(db, existing_wb_id, set_active=False)
     else:
         wb = create_starter_workbook(target_name)
 

@@ -41,6 +41,32 @@ class MP4AutoBridge(QObject):
     run_finished = Signal(list)          # List[MP4CycleResult]
     run_failed = Signal(str)
     watch_trigger_ready = Signal(tuple)  # Stable file signature ready for GUI trigger
+    diff_preview_ready = Signal(int, object)  # generation, List[Dict[str, Any]]
+    diff_preview_failed = Signal(int, str)    # generation, error message
+
+
+class _DiffPreviewWorker(QRunnable):
+    """Background QRunnable computing MP4Auto live folder diff preview off the GUI thread."""
+
+    def __init__(self, gen: int, bridge: MP4AutoBridge, fn: Any):
+        super().__init__()
+        self.setAutoDelete(True)
+        self.gen = gen
+        self.bridge = bridge
+        self.fn = fn
+
+    def run(self) -> None:
+        try:
+            plan = self.fn()
+            try:
+                self.bridge.diff_preview_ready.emit(self.gen, plan)
+            except RuntimeError:
+                pass
+        except Exception as exc:
+            try:
+                self.bridge.diff_preview_failed.emit(self.gen, str(exc))
+            except RuntimeError:
+                pass
 
 
 class MP4AutoWorker(QRunnable):
@@ -89,11 +115,15 @@ class MP4AutoWorkspace(QWidget):
         self.bridge.run_finished.connect(self._on_run_finished)
         self.bridge.run_failed.connect(self._on_run_failed)
         self.bridge.watch_trigger_ready.connect(self._on_watch_trigger_ready)
+        self.bridge.diff_preview_ready.connect(self._on_diff_preview_ready)
+        self.bridge.diff_preview_failed.connect(self._on_diff_preview_failed)
 
         self._is_running = False
         self._cancel_event: Optional[threading.Event] = None
         self._process_holder: List[Optional[FFmpegProcessController]] = [None]
         self._start_time: Optional[float] = None
+        self._diff_preview_gen = 0
+        self._diff_preview_busy = False
 
         self._elapsed_timer = QTimer(self)
         self._elapsed_timer.setInterval(1000)
@@ -816,6 +846,8 @@ class MP4AutoWorkspace(QWidget):
 
     def dispose_workspace(self) -> None:
         self._disposed = True
+        self._diff_preview_gen += 1
+        self._diff_preview_busy = False
         self._elapsed_timer.stop()
         self._watch_timer.stop()
         if self._cancel_event is not None:
@@ -891,24 +923,48 @@ class MP4AutoWorkspace(QWidget):
             if folder and prefix and os.path.isdir(folder):
                 self.refresh_diff_preview()
 
-    def refresh_diff_preview(self) -> List[Dict[str, Any]]:
-        """Populate the Live Folder Diff Preview table via non-mutating engine dry-run."""
+    def refresh_diff_preview(self) -> None:
+        """Compute and populate the Live Folder Diff Preview table off the Qt GUI thread."""
+        if getattr(self, "_disposed", False):
+            return
         folder = self.folder_edit.text().strip()
         prefix = self.prefix_edit.text().strip()
         target_dur = self.target_edit.text().strip() or "30"
         cycles = int(self.spin_cycles.value())
         max_keep = self.spin_max_keep.value() if self.chk_max_keep.isChecked() else None
 
-        plan = self.engine.preview_next_batch(
-            folder=folder,
-            prefix=prefix,
-            target_duration=target_dur,
-            cycles=cycles,
-            max_keep_mp4s=max_keep,
-        )
+        self._diff_preview_gen += 1
+        gen = self._diff_preview_gen
         self._set_diff_preview_expanded(True)
+
+        if not folder or not prefix or not os.path.isdir(folder):
+            self._diff_preview_busy = False
+            self.table_diff_preview.setRowCount(0)
+            self.lbl_diff_summary.setText("No matching MP4 batch ready in selected folder.")
+            return
+
+        self._diff_preview_busy = True
+        self.lbl_diff_summary.setText("Calculating live folder diff preview...")
+        worker = _DiffPreviewWorker(
+            gen,
+            self.bridge,
+            lambda: self.engine.preview_next_batch(
+                folder=folder,
+                prefix=prefix,
+                target_duration=target_dur,
+                cycles=cycles,
+                max_keep_mp4s=max_keep,
+            ),
+        )
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_diff_preview_ready(self, gen: int, plan: Any) -> None:
+        if getattr(self, "_disposed", False) or gen != self._diff_preview_gen:
+            return
+        self._diff_preview_busy = False
+        rows = list(plan or [])
         self.table_diff_preview.setRowCount(0)
-        for row_idx, item in enumerate(plan):
+        for row_idx, item in enumerate(rows):
             self.table_diff_preview.insertRow(row_idx)
             sources = ", ".join(item.get("source_files") or [])
             out_name = str(item.get("planned_output_name") or "--")
@@ -919,13 +975,19 @@ class MP4AutoWorkspace(QWidget):
             self.table_diff_preview.setItem(row_idx, 2, QTableWidgetItem(f"{cum_sec:.3f}s"))
             self.table_diff_preview.setItem(row_idx, 3, QTableWidgetItem(status))
 
-        if plan:
-            last = plan[-1]
+        if rows:
+            last = rows[-1]
             target_lbl = last.get("planned_output_name") or last.get("status")
-            self.lbl_diff_summary.setText(f"Planned {len(plan)} cycle(s) -> {target_lbl}")
+            self.lbl_diff_summary.setText(f"Planned {len(rows)} cycle(s) -> {target_lbl}")
         else:
             self.lbl_diff_summary.setText("No matching MP4 batch ready in selected folder.")
-        return plan
+
+    def _on_diff_preview_failed(self, gen: int, err: str) -> None:
+        if getattr(self, "_disposed", False) or gen != self._diff_preview_gen:
+            return
+        self._diff_preview_busy = False
+        self.table_diff_preview.setRowCount(0)
+        self.lbl_diff_summary.setText(f"Diff preview error: {err}")
 
     def _on_scan_finished(self, res: MP4ScanResult) -> None:
         if getattr(self, "_disposed", False):

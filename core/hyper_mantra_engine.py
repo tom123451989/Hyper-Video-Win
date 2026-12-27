@@ -1021,6 +1021,8 @@ def _entry_effective_sci_rank(entry: Any) -> Tuple[int, float, float]:
                 return sci_rank(to_big(16))
             if math.isfinite(it_num) and base_num == 2.0 and it_num == 4:
                 return sci_rank(to_big(65536))
+            if math.isfinite(it_num) and base_num == 3.0 and it_num == 3:
+                return sci_rank(big_pow(to_big(3), 27))
             return (1, 1e100, 1.0)
         if math.isfinite(it_num) and op == 5 and base_num == 2.0 and it_num == 3:
             return sci_rank(to_big(65536))

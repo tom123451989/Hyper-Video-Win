@@ -1406,6 +1406,7 @@ class TabQueue(QWidget):
         cur_end = float(self.spin_trim_end.value())
         new_end = cur_end if (cur_end <= 0.0 or cur_end > new_start) else 0.0
         self._on_timeline_trim_changed(new_start, new_end)
+        self._sync_timeline_from_spins()
 
     def _on_storyboard_trim_out(self, ts: float) -> None:
         sec = max(0.0, float(ts))
@@ -1413,6 +1414,7 @@ class TabQueue(QWidget):
         new_start = min(cur_start, sec)
         new_end = max(sec, new_start + 0.1)
         self._on_timeline_trim_changed(new_start, new_end)
+        self._sync_timeline_from_spins()
 
     def dispose_workspace(self) -> None:
         self._disposed = True

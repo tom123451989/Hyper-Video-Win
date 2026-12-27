@@ -1518,6 +1518,8 @@ class _FormulaParser:
                         best_row = row_vals
                 elif l_num is None and f_num is None:
                     f_str = ("" if first_v is None else str(first_v)).strip().lower()
+                    if f_str == "" and approx:
+                        continue
                     if f_str == l_str:
                         return row_vals[col_idx - 1]
                     if approx and f_str <= l_str:
@@ -2105,7 +2107,7 @@ def save_workbook_to_db(db: Any, workbook: Dict[str, Any], set_active: bool = Tr
         db.set_setting(SETTING_KEY_ACTIVE_WORKBOOK, wb["id"])
 
 
-def load_workbook_from_db(db: Any, wb_id: Optional[str] = None) -> Dict[str, Any]:
+def load_workbook_from_db(db: Any, wb_id: Optional[str] = None, set_active: bool = True) -> Dict[str, Any]:
     if db is None:
         return create_starter_workbook()
     _ensure_table(db)
@@ -2120,12 +2122,13 @@ def load_workbook_from_db(db: Any, wb_id: Optional[str] = None) -> Dict[str, Any
     if row is not None:
         try:
             wb = normalize_workbook(json.loads(row["data_json"]))
-            db.set_setting(SETTING_KEY_ACTIVE_WORKBOOK, wb["id"])
+            if set_active:
+                db.set_setting(SETTING_KEY_ACTIVE_WORKBOOK, wb["id"])
             return wb
         except Exception:
             pass
     wb = create_starter_workbook()
-    save_workbook_to_db(db, wb, set_active=True)
+    save_workbook_to_db(db, wb, set_active=set_active)
     return wb
 
 

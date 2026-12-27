@@ -692,10 +692,17 @@ def test_v7_viewer_and_grid_enhancements(qapp, tmp_path):
             for _ in range(15):
                 l100._on_fade_tick()
             assert l100.native_pool.volume_pct == 0
+            l100.play_range(1, 10)
+            assert l100.native_pool.volume_pct > 0
+            l100.start_fade_out()
+            for _ in range(15):
+                l100._on_fade_tick()
+            assert l100.native_pool.volume_pct == 0
             l100.save_scene_preset("Evening Ambient")
             assert any(s["name"] == "Evening Ambient" for s in load_loop100_scenes(db))
             assert l100.apply_scene_preset("Deep Drone") is True
             assert l100.engine.player_count == 24
+            assert l100.native_pool.volume_pct > 0
             assert delete_loop100_scene(db, "Evening Ambient") is True
         finally:
             l100.dispose_workspace()

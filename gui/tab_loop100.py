@@ -303,10 +303,13 @@ class Loop100Workspace(QWidget):
         if self._activated and self.engine.last_audio_path:
             self._load_audio(allow_transcode=False, autoplay=False)
 
-    def play_all(self) -> None:
+    def _restore_fade_if_muted(self) -> None:
         if not self._fade_timer.isActive() and self._fade_factor <= 0.0:
             self._fade_factor = 1.0
             self._apply_effective_volume()
+
+    def play_all(self) -> None:
+        self._restore_fade_if_muted()
         if self.is_native_audio_active():
             self.native_pool.play_all()
         else:
@@ -321,6 +324,7 @@ class Loop100Workspace(QWidget):
             self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();")
 
     def play_range(self, start_1based: int, end_1based: int) -> None:
+        self._restore_fade_if_muted()
         if self.is_native_audio_active():
             self.native_pool.play_range(start_1based, end_1based)
         else:
@@ -639,6 +643,9 @@ class Loop100Workspace(QWidget):
         target = next((s for s in self._scenes if s.get("name") == name), None)
         if target is None:
             return False
+        if self._fade_timer.isActive():
+            self._fade_timer.stop()
+        self._fade_factor = 1.0
         self.spin_count.setValue(int(target.get("player_count") or DEFAULT_AUDIO_COUNT))
         self.slider_vol.setValue(int(target.get("volume_pct", 100)))
         self.btn_loop.setChecked(bool(target.get("loop_enabled", True)))
@@ -646,6 +653,7 @@ class Loop100Workspace(QWidget):
         self.chk_ab_loop.setChecked(bool(target.get("ab_enabled", False)))
         self.spin_ab_start.setValue(float(target.get("ab_a") or 0.0))
         self.spin_ab_end.setValue(float(target.get("ab_b") or 0.0))
+        self._apply_effective_volume()
         audio_p = str(target.get("audio_path") or "")
         if audio_p and os.path.isfile(audio_p):
             self.open_file(audio_p)
