@@ -1,4 +1,4 @@
-"""SQLite-persisted Visual Workflow Pipeline Engine for Hyper Set Tools v6.0.0.
+"""SQLite-persisted Visual Workflow Pipeline Engine for Hyper Set Tools v7.0.0.
 
 Allows chaining actions across HyperVideo Win, MP4Auto Processor, HyperBatch
 Renamer, Cloud Backup, Text Writer, HyperSheets Grid, 100x Audio Looper, and

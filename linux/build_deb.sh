@@ -10,7 +10,7 @@ set -euo pipefail
 
 APP_NAME="Hyper Set Tools"
 PKG_NAME="hypersettools"
-VERSION="6.0.0"
+VERSION="7.0.0"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -103,9 +103,9 @@ Installed-Size: ${INSTALLED_SIZE_KB}
 Depends: ffmpeg, xdg-utils, libxcb-cursor0, libxcb-xinerama0, libxkbcommon-x11-0, libgl1, libegl1, libdbus-1-3, libfontconfig1
 Maintainer: Chotu TPP <https://github.com/tom123451989/Hyper-Video-Win>
 Homepage: https://github.com/tom123451989/Hyper-Video-Win
-Description: Hyper Set Tools v6.0.0 HyperNova Studio (11-App Media, Docs, Mantra & Spreadsheet Suite)
+Description: Hyper Set Tools v7.0.0 Prism Workspace OS (11-App Media, Docs, Mantra & Spreadsheet Suite)
  All-in-one production media, file, Markdown, Mantra Jaap, PDF, grid & spreadsheet suite by Chotu TPP:
-  - Aurora Studio Shell: Lazy workspace factory, 44px StudioTopBar tabs, 52px SVG StudioAppDock, Split View & Focus Mode (F11)
+  - Prism Workspace OS Shell: Spatial multi-pane layouts (1x1, Split L|R, Split T|B, 1+2 Cockpit, 2x2 Quad), Workspace Scenes, Asset Shelf, Mica/Acrylic DWM, Reduce Motion & Focus Mode (F11)
   - HyperVideo Win: High-speed multi-round video speedup, stream-copy join, per-job Auto-Chain & telemetry
   - MP4Auto Processor: Cumulative prefix MP4 merger with automated folder retention
   - HyperBatch Renamer: Atomic batch renamer with sequential/template modes & safe undo

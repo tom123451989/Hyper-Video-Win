@@ -290,7 +290,7 @@ class StudioTrayController(QObject):
         self,
         parent: Optional[QObject] = None,
         icon: Optional[QIcon] = None,
-        tooltip: str = "Hyper Set Tools v6.0 — HyperNova Studio",
+        tooltip: str = "Hyper Set Tools v7.0 — Prism Workspace OS",
         auto_show: bool = True,
     ):
         super().__init__(parent)

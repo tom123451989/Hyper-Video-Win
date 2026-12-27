@@ -1,4 +1,4 @@
-"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v6.0.0 (HyperNova Studio).
+"""Windows 11 Frameless Fluent Custom Setup Front-End for Hyper Set Tools v7.0.0 (Prism Workspace OS).
 
 Native Single-Pass Architecture:
   - Step 1: Hero Welcome screen (Icon, Version, Install CTA, Customize options drawer)
@@ -60,7 +60,7 @@ except ImportError:
         stop_running_app,
     )
 
-APP_SUBTITLE = "HyperNova Studio • 11-in-1 Desktop Video, Mantra, Markdown, PDF, Grid & Spreadsheet Suite"
+APP_SUBTITLE = "Prism Workspace OS • 11-in-1 Desktop Video, Mantra, Markdown, PDF, Grid & Spreadsheet Suite"
 SETUP_APP_USER_MODEL_ID = "HyperSetTools.Installer.Windows11.Setup"
 
 
@@ -374,7 +374,7 @@ class CustomSetupWindow(QWidget):
 
         badge_row = QHBoxLayout()
         badge_row.addStretch()
-        lbl_ver = QLabel(f"v{APP_VERSION}  •  Aurora Studio Edition")
+        lbl_ver = QLabel(f"v{APP_VERSION}  •  Prism Workspace OS Edition")
         lbl_ver.setObjectName("Badge")
         badge_row.addWidget(lbl_ver)
         badge_row.addStretch()

@@ -151,7 +151,7 @@ def test_custom_installer_ui_steps():
     _app()
     from installer_app.setup_ui import APP_VERSION, CustomSetupWindow, SETUP_APP_USER_MODEL_ID, _load_installer_icon, _set_installer_app_id
 
-    assert APP_VERSION == "6.0.0"
+    assert APP_VERSION == "7.0.0"
     assert "Installer" in SETUP_APP_USER_MODEL_ID
     _set_installer_app_id()
     assert not _load_installer_icon().isNull()

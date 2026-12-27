@@ -1,8 +1,8 @@
-# Hyper Set Tools v6.0.0 (HyperNova Studio)
+# Hyper Set Tools v7.0.0 (Prism Workspace OS)
 
 **Cross-Platform 11-App Media, Mantra, File, Markdown, Document, Grid & Spreadsheet Suite** — by **Chotu TPP**
 
-Available natively for **Windows 11/10 (x64 & ARM64)**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** featuring the **HyperNova Studio** Obsidian Prism Frameless Shell, **Prism Core 3D** iconography & direct `--app` app shortcuts, **5 compiled themes** (**Dark Fluent**, **Light Fluent**, **Liquid Glass**, **Neumorphism**, **Midnight OLED**) + **6 dynamic accent presets** (`Azure`, `Cyan`, `Violet`, `Emerald`, `Amber`, `Rose`), **Detachable Pop-Out Windows**, **SQLite FTS5 Global Search (`Ctrl+Shift+F`)**, Bento Hero Hub, System Tray + Floating Telemetry/Jaap HUD, Thermal Guard queue throttling, native `QtMultimedia` grids (Windows ARM64 parity), Visual Workflow Pipelines, Scheduled Auto Cloud Backup with retention pruning, SHA-256 Verified In-App Updater, Split View, Focus Mode (`F11`), and Universal Drag-and-Drop Hub.
+Available natively for **Windows 11/10 (x64 & ARM64)**, **Ubuntu / Debian / Linux**, and **macOS (Apple Silicon & Intel)** featuring the **Prism Workspace OS** Spatial Multi-Pane Shell (`1x1`, `Split L|R`, `Split T|B`, `1+2 Cockpit`, `2x2 Quad`), **Saved Workspace Scenes** & **Shared Asset Shelf**, Windows 11 **Mica/Acrylic DWM Backdrop** & **Reduce Motion**, **Prism Halo** iconography & direct `--app` app shortcuts, **5 compiled themes** (**Dark Fluent**, **Midnight OLED**, **Light Fluent**, **Liquid Glass**, **Neumorphism**) + **dynamic accent presets**, **Detachable Pop-Out Windows**, **SQLite FTS5 Global Search (`Ctrl+Shift+F`)**, Bento Hero Hub, System Tray + Floating Telemetry/Jaap HUD, **Thermal Guard Hysteresis** & Multi-GPU Balancing, native `QtMultimedia` grids (Windows ARM64 parity), **Visual Workflow Builder v2**, Scheduled Auto Cloud Backup with retention pruning, SHA-256 Verified In-App Updater, Focus Mode (`F11`), and Universal Drag-and-Drop Hub.
 
 ---
 
@@ -14,27 +14,27 @@ Download the latest installers for your operating system from the **[GitHub Rele
 | :--- | :--- | :--- | :--- |
 | **Windows (10/11 x64)** | `HyperSetTools_Setup.exe` | `HyperSetTools_Win64_Portable.zip` | Frameless Windows 11 custom GUI installer (`--onedir` app, Qt6/WebEngine/Pdf, FFmpeg, FFprobe, AppUserModelID shortcuts, native uninstaller, docs & source) |
 | **Windows 11 (ARM64)** | `HyperSetTools_WinARM64_Setup.exe` | `HyperSetTools_WinARM64_Portable.zip` | Native Snapdragon / ARM64 frameless Windows 11 installer (`win_arm64` PySide6/WebEngine, native ARM64 FFmpeg/FFprobe, AppUserModelID shortcuts, docs & source) |
-| **Ubuntu / Debian / Linux** | `HyperSetTools_6.0.0_linux_amd64.deb` | `HyperSetTools_6.0.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB & WebEngine libs, FFmpeg integration, docs & source |
-| **macOS (Apple Silicon & Intel)** | `HyperSetTools_6.0.0_macOS_x86_64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle (Intel & Apple Silicon via Rosetta 2), FFmpeg integration, docs & source |
+| **Ubuntu / Debian / Linux** | `HyperSetTools_7.0.0_linux_amd64.deb` | `HyperSetTools_7.0.0_linux_amd64.tar.gz` or `./install_linux.sh` | Standalone app, CLI launcher, Desktop/Menu icons, XCB & WebEngine libs, FFmpeg integration, docs & source |
+| **macOS (Apple Silicon & Intel)** | `HyperSetTools_7.0.0_macOS_x86_64.dmg` | `./install_macos.command` | Drag-and-drop `Hyper Set Tools.app` bundle (Intel & Apple Silicon via Rosetta 2), FFmpeg integration, docs & source |
 
 ---
 
-## ✨ HyperNova Studio v6.0.0 Flagship Architecture & Highlights
+## ✨ Prism Workspace OS v7.0.0 Flagship Architecture & Highlights
 
-- **Prism Core 3D Icon & Obsidian Prism Frameless Chrome:** Multi-size (`16px..256px`) **Prism Core 3D** master emblem + duotone chrome SVGs + 11 per-workspace `.ico`/`.png` badges in `resources/app_icons/`. Frameless top bar with drag-to-move, double-click maximize/restore, custom window buttons, and **Detachable Pop-Out Workspace Windows** (`popout`).
-- **Midnight OLED Theme & 6 Dynamic Accent Presets + QSS Disk Cache:** True-black `#000000` OLED surface theme alongside Dark Fluent, Light Fluent, Liquid Glass & Neumorphism, custom accent picker persisted in SQLite (`accent_color`), and hash-keyed compiled QSS disk caching.
-- **Bento Hero Hub & FTS5 Global Search (`Ctrl+Shift+F`):** Dual Hero Bento cards (Resume + Live Hardware Pulse), interactive category filters, and sub-millisecond SQLite `FTS5` search across jobs, spreadsheets, mantras & unlocked notes (strictly excluding PBKDF2-encrypted vault tabs).
-- **System Tray, Floating HUD, Thermal Guard & Sparklines:** Optional Minimize-to-Tray background mode, always-on-top translucent Floating HUD (`CPU/RAM/GPU/HDD` + Quick `+1 Jaap`), 5-minute rolling `TabHardware` dual-axis sparklines, and configurable hysteresis **Thermal Guard** (`>= threshold` pauses active encodes; cools `5°C` before resuming).
-- **Native `QtMultimedia` Grids (Windows ARM64 & Headless Parity):** `Loop100` (`NativeAudioPool`) and `VL1` (`NativeVideoTilePanel`) fall back automatically to pure `PySide6.QtMultimedia` + FFmpeg poster extraction when Chromium WebEngine is unavailable.
-- **Visual Workflow Pipelines, Scheduled Auto-Backup & Verified Updater:** Build reusable SQLite workflow recipes across apps (`Workflows`), enable periodic / on-exit **Auto Cloud Backup** with `Keep Latest N` pruning, and verify GitHub Release installers via SHA-256 directly inside **About & Docs**.
-- **Workspace v6.0 Upgrades:**
-  - *HyperVideo Win:* Interactive Trim Timeline Scrubber + visual aspect Crop reticle overlay, **Lossless Smart Cut (`-c copy`)** when `1.0x` + Trim + no Crop + `Target MB = 0`, and GPU `-hwaccel` (`cuda` / `d3d11va` / `videotoolbox`) decode toggle.
-  - *MP4Auto Processor:* Non-blocking **Watch Auto-Pilot** (`MP4FolderWatcher`) + **Saved Multi-Watch Profiles** persisted in SQLite.
-  - *HyperBatch Renamer:* Extended `{width}`, `{height}`, `{duration}` media tokens via cached `ffprobe` + live **Regex Match Indicator** in the preview table.
-  - *Text Writer:* **Zen Typewriter Mode** (cursor centering), **Daily Word Goal** tracker, **Tab Diff Compare (`difflib`)**, Sync Scroll, and PBKDF2 Encrypted Note Vault.
-  - *Mantra Jaap & MC6:* Sankalp 100% 60fps `QPainter` lotus celebration overlay, optional offline microphone acoustic RMS beat trigger (`detect_acoustic_beat_peak`), 365-day Heatmap, and ambient tanpura/bowl synth.
-  - *HyperSheets Grid:* **Color-Scale** conditional formatting (`color_scale`), double-click header column **Auto-Fit**, floating **Inline Chart Overlay**, `=SPARKLINE(...)`, Named Ranges, Pivot Summary & Table Import.
-  - *VL1, Loop100, PDFViewer4 & 500i:* **A-B Loop** range markers & saved playlist presets (`VL1` / `Loop100`), **Dual-Page Spread Reading** toggle (`PDFViewer4`), and **4K Collage PNG/JPG/WebP Exporter** (`500i`).
+- **Prism Halo Icon, DWM Mica/Acrylic Backdrop & Reduce Motion:** Multi-size (`16px..256px`) chamfered **Prism Halo** master emblem + 11 per-workspace `.ico`/`.png` badges in `resources/app_icons/`, Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE` Mica/Acrylic titlebar & window backdrop (`apply_dwm_window_frame`), and an accessibility **Reduce Motion** toggle collapsing animations to `0ms` cleanly.
+- **Spatial Multi-Pane Layout Engine (`1x1`, `Split L|R`, `Split T|B`, `1+2 Cockpit`, `2x2 Quad`), Workspace Scenes & Asset Shelf:** Reparent live singleton workspaces seamlessly across 1- to 4-pane `QSplitter` layouts without destroying widget state, save/restore named **Workspace Scenes** from the Hub or `Ctrl+K`, and pin/drop cross-app files onto the **Shared Asset Shelf** inside the Activity Drawer.
+- **5 Compiled Themes (`<18KB` QSS) & Dynamic Accent Presets:** Includes **Dark Fluent**, **Midnight OLED** (`hypernova` alias preserved), **Light Fluent**, **Liquid Glass**, and **Neumorphism**, plus accent presets persisted in SQLite (`accent_color`) with hash-keyed QSS disk caching.
+- **Bento Hero Hub & FTS5 Global Search (`Ctrl+Shift+F`):** Dual Hero Bento cards (Resume + Live Hardware Pulse), Workspace Scenes quick-launch strip, Hub-synced MP4Auto Watch status pill, and sub-millisecond SQLite `FTS5` search across jobs, spreadsheets, mantras, PDF bookmarks/notes & unlocked notes (strictly excluding PBKDF2-encrypted vault tabs).
+- **Thermal Guard Hysteresis, Multi-GPU Balancing & Visual Workflow Builder v2:** Automatic hysteresis throttling (`pause_temp_c` / `resume_temp_c = threshold - 5°C`), multi-GPU encoder load balancing, and **Workflow Builder v2** with `{last_output}` / `{last_folder}` / `{date}` / `{job_count}` token chaining, step failure abort guards, Dry-Run validation, Watch Folder triggers, and `textwriter_append`, `spreadsheet_append_row`, and `loop100_scene` step types.
+- **System Tray, Floating HUD & Native `QtMultimedia` Parity:** Optional Minimize-to-Tray background mode, translucent Floating HUD (`CPU/RAM/GPU/HDD` + Quick `+1 Jaap`), 5-minute rolling `TabHardware` dual-axis sparklines, pure `PySide6.QtMultimedia` fallbacks for Windows ARM64/headless hosts, Scheduled Auto Cloud Backup with retention pruning, and SHA-256 Verified In-App Updater.
+- **Workspace v7.0 Upgrades (All 11 Apps):**
+  - *HyperVideo Win:* Interactive **Storyboard Keyframe Strip** (click/Shift+click Trim In/Out markers), **Batch Profile Matrix** apply-all toolbar, Post-Job **Workflow Pipeline** trigger, Trim/Crop reticle + Lossless Smart Cut (`-c copy`) & GPU `-hwaccel`.
+  - *MP4Auto Processor:* Non-blocking **Watch Auto-Pilot** + Saved Multi-Watch Profiles + collapsible **Live Diff Preview** table showing exact planned merges and summed suffix outputs + Hub Watch status badge.
+  - *HyperBatch Renamer:* Multi-batch **SQLite Rollback Timeline** (`undo_batch_id`), **Preset Chaining** rule pipeline, `{width}/{height}/{duration}` media tokens, and live regex match indicator.
+  - *Text Writer:* `Ctrl+Shift+O` collapsible **H1–H3 Heading Outline Navigator** (debounced for 100-page zero-lag pasting), auto-expanding `;snippet` triggers, **Linked Practice** mini pill syncing with `Mantra Jaap`/`Loop100`, Zen Typewriter Mode, Daily Word Goal, Tab Diff Compare, and PBKDF2 Vault.
+  - *Mantra Jaap & MC6:* **365-Day Sankalp Analytics Heatmap**, synthesized pure-Python PCM **Ambient Drone Resonance** audio mode, Sankalp 100% lotus celebration, acoustic beat trigger (`Mantra Jaap`); **Milestone Achievement Vault** (`108` to `Googol` tiers), live ops/sec & target ETA gauge, and 1-click export to Text Writer (`MC6`).
+  - *HyperSheets Grid:* **`XLOOKUP` / `VLOOKUP` / `IFS` / `TEXTJOIN`** formulas with circular-reference `#CYCLE!`/`#REF!` detection, **Quick Pivot Summary** (`SUM`/`COUNT`/`AVG`/`MEDIAN` + totals), bounded multi-step **Undo/Redo** (`Ctrl+Z`/`Ctrl+Y`) across edits/fills/pastes/pivots, color-scale rules, column Auto-Fit, and inline floating chart overlay.
+  - *VL1, PDFViewer4, 500i & Loop100:* Multi-tile **Synced Scene Presets**, Global Speed (`0.25x–4x`) & Synced Scrub bar (`VL1`); Full-Text Search bar, **Copy Page Text**, SQLite **FTS5-indexed Bookmarks/Margin Notes**, Jump-to-Page strip & Dual-Page mode (`PDFViewer4`); cached **Tile Filter Presets** (`Warm`, `Mono`, `High Contrast`, `Rounded Card`), **4-Image Comparison Strip** & 4K Collage export (`500i`); **Soundscape Scene Mixer** presets, Master Fade In/Out timer & **Auto-Duck** toggle (`Loop100`).
 
 - **Lazy Workspace Factory:** `MainWindow` boots directly into the Hub without loading heavy `gui.tab_*` modules, mounting each of the 11 workspaces on demand and freeing memory/timers cleanly on tab close.
 - **44px `StudioTopBar` & 52px SVG `StudioAppDock`:** Open multiple closable workspace tabs across the top bar, pin favorite apps on the animated `52px ↔ 220px` SVG dock (`Ctrl+B`), and jump to any workspace, workbook, preset, or split pair via `Ctrl+K` Command Palette.
@@ -46,7 +46,7 @@ Download the latest installers for your operating system from the **[GitHub Rele
 
 ## 🚀 Suite Applications (11 Workspaces)
 
-All eleven applications launch from the **Aurora Studio Hub** featuring **StudioTopBar** tabs, **StudioAppDock** favorites, `Ctrl+K` Command Palette, **Split View**, `F11` **Focus Mode**, **Theme Selector & Dark/Light Mode**, **Global DB ▾** backup/restore menu, **☁️ Cloud Backup**, **About & Docs**, and a built-in **Source Code** developer portal:
+All eleven applications launch from the **Prism Workspace Hub** featuring **StudioTopBar** tabs & Spatial Layout Switcher, **StudioAppDock** favorites, `Ctrl+K` Command Palette, **Multi-Pane Spatial Layouts**, `F11` **Focus Mode**, **Theme Selector & Mica/Reduce Motion**, **Global DB ▾** backup/restore menu, **☁️ Cloud Backup**, **Workflows v2**, **About & Docs**, and a built-in **Source Code** developer portal:
 
 1. **⚡ HyperVideo Win (Multi-Round Speed & Concat + Auto-Chain)**
    - High-speed recursive video speedup (`0.001x` to `1,000,000,000,000x`), stream-copy joining (`-c copy`), uncapped repeat rounds, and **Per-Job Headless Auto-Chain** (automatically run a saved *HyperBatch Renamer Preset* or drop verified output into *MP4Auto Processor*).
@@ -109,7 +109,7 @@ All eleven applications launch from the **Aurora Studio Hub** featuring **Studio
 ### Ubuntu / Debian / Linux
 - **Option A — Native `.deb` Package (Ubuntu / Debian):**
   ```bash
-  sudo apt install ./HyperSetTools_6.0.0_linux_amd64.deb
+  sudo apt install ./HyperSetTools_7.0.0_linux_amd64.deb
   hypersettools
   ```
 - **Option B — One-Command Universal Linux Installer** *(Ubuntu, Debian, Mint, Pop!\_OS, Fedora, Arch, openSUSE)*:
@@ -129,7 +129,7 @@ All eleven applications launch from the **Aurora Studio Hub** featuring **Studio
 
 ### macOS (Apple Silicon & Intel)
 - **Option A — `.dmg` Installer:**
-  Open `HyperSetTools_6.0.0_macOS_x86_64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
+  Open `HyperSetTools_7.0.0_macOS_x86_64.dmg` from [Releases](https://github.com/tom123451989/Hyper-Video-Win/releases) and drag **Hyper Set Tools.app** into **Applications**.
   *(If macOS Gatekeeper prompts on first launch of an unsigned open-source app: Right-click **Hyper Set Tools.app** → **Open**.)*
 - **Option B — Double-Click / Terminal Installer (auto-installs Homebrew, Python 3 & FFmpeg):**
   Double-click `install_macos.command` in Finder, or run:
@@ -168,8 +168,8 @@ Use **🗄️ Global DB ▾** on the Welcome Screen (or the **Global Database** 
 # Hardware & FFmpeg probe check
 python main.py --test-hardware
 
-# Run automated test suite (105 tests)
-python -m pytest tests/ -v
+# Run automated test suite (headless offscreen)
+QT_QPA_PLATFORM=offscreen python -m pytest tests/ -v
 ```
 
 ### Build Native Packages Locally
@@ -210,14 +210,17 @@ Hyper-Video-Win/
 │   ├── pdf_thumbs_engine.py     # Offline QtPdf eager-5/lazy viewport planner & LRU cache
 │   ├── image_grid_engine.py     # 500i geometry & cover-crop helpers
 │   ├── loop100_engine.py        # 100x audio looper & 10-batch range HTML/state engine
+│   ├── workflow_pipeline.py     # Visual Workflow Builder v2 engine ({last_output} context chaining)
 │   └── cloud_backup.py          # Google Drive, Dropbox, OneDrive & WebDAV backup providers
 ├── gui/
-│   ├── main_window.py           # Aurora Studio lazy-loading shell, Split View, Focus Mode & Global DB
-│   ├── studio_chrome.py         # StudioTopBar (44px), StudioAppDock (52px SVG), WorkspaceTabHost, ToastOverlay, ActivityDrawer
+│   ├── main_window.py           # Prism Workspace OS lazy-loading shell, Spatial Layouts, Workflows & Global DB
+│   ├── studio_chrome.py         # StudioTopBar (44px), StudioAppDock (52px SVG), Spatial WorkspaceTabHost, ToastOverlay, ActivityDrawer & Asset Shelf
 │   ├── workspace_registry.py    # Static metadata & lazy workspace factory + universal file routing
 │   ├── icons.py                 # Theme-tinted SVG vector icon engine (QtSvg + QPainter fallback)
-│   ├── theme.py                 # Compiled ThemeTokens QSS engine (4 themes, zero drop-shadow overhead)
-│   ├── welcome_screen.py        # Aurora Studio Hub: search, category pills, Continue Recent & Universal Drop Zone
+│   ├── theme.py                 # Compiled ThemeTokens QSS engine (5 themes <18KB, DWM Mica/Acrylic & Reduce Motion)
+│   ├── welcome_screen.py        # Prism Workspace Hub: Bento cards, Scenes strip, category pills, Continue Recent & Universal Drop Zone
+│   ├── workflow_dialog.py       # Visual Workflow Builder v2 dialog (token chips, Dry-Run & step log)
+│   ├── system_tray.py           # System Tray controller & Floating Telemetry/Jaap HUD
 │   ├── web_host.py              # Guarded QtWebEngine viewport & shared compat chrome helpers
 │   ├── tab_spreadsheet.py       # Virtualized HyperSheets QTableView + 4-quadrant Freeze Panes
 │   ├── tab_hyper_mantra.py      # MC6 Hyper Mantra Counter & Daily Analytics UI
@@ -232,7 +235,7 @@ Hyper-Video-Win/
 ├── macos/                       # .app/.dmg packager & macOS dev setup
 ├── docs/USER_GUIDE.html         # Complete offline HTML documentation
 ├── resources/                   # App icons (icon.ico, icon.png)
-├── tests/                       # 105 automated unit, E2E, GUI, v4 architecture & cross-platform tests
+├── tests/                       # Automated unit, E2E, GUI, cross-platform & v4–v7 architecture tests
 └── .github/workflows/           # CI builds for Ubuntu, macOS, Windows & GitHub Releases
 ```
 

@@ -1,7 +1,7 @@
-# Hyper Set Tools v6.0.0 — HyperNova Studio Design System (`DESIGN.md`)
+# Hyper Set Tools v7.0.0 — Prism Workspace OS Design System (`DESIGN.md`)
 
 **Stack:** Pure Python + **PySide6** (`>= 6.6.0`, Compiled `ThemeTokens` QSS + `QSvgRenderer` Vector Icons + `QPropertyAnimation` + `QThreadPool` Signal Bridges)  
-**Design Principles:** Painted Mica/Fluent elevation (zero per-card `QGraphicsDropShadowEffect` CPU raster overhead), crisp 1px hairline borders, clear typographic hierarchy, strict **8px spacing grid**, sub-300ms lazy workspace boot, zero UI-thread blocking.
+**Design Principles:** Painted Mica/Fluent elevation + native Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE` (zero per-card `QGraphicsDropShadowEffect` CPU raster overhead), crisp 1px hairline borders, clear typographic hierarchy, strict **8px spacing grid**, `< 18,000`-byte compiled QSS budget, sub-300ms lazy workspace boot, and zero UI-thread blocking.
 
 ---
 
@@ -45,7 +45,11 @@
 | Warning / Paused | `#634C00` / `#FFD700` | `#FFF4CE` / `#8A6100` | Crash recovery notice, pause, validation alert |
 | Error / Destructive | `#6E121B` / `#FF99A4` | `#FDE7E9` / `#A80000` | Failed job, dangerous action (`#DangerBtn`), collision |
 
-*(The suite compiles **Obsidian Dark**, **Alabaster Light**, **Liquid Glass**, and **Neumorphism** cleanly from `ThemeTokens` (`gui/theme.py`) into compact `<18KB` QSS with painted bevels and zero `QGraphicsDropShadowEffect` overhead.)*
+*(The suite compiles **Dark Fluent**, **Midnight OLED** (with `hypernova` alias compatibility), **Light Fluent**, **Liquid Glass**, and **Neumorphism** cleanly from `ThemeTokens` (`gui/theme.py`) into compact `< 18,000`-byte QSS with dynamic accent presets, disk QSS caching, painted bevels, and zero `QGraphicsDropShadowEffect` overhead.)*
+
+### Windows 11 DWM Mica / Acrylic Backdrop & Reduce Motion (`gui/theme.py`)
+- **Mica / Acrylic DWM Backdrop (`apply_dwm_window_frame`):** On Windows 11 22H2+ (`is_windows_11_22h2()`, guarded against `QT_QPA_PLATFORM=offscreen` and non-Win32 hosts), sets `DWMWA_USE_IMMERSIVE_DARK_MODE` (`20`), `DWMWA_WINDOW_CORNER_PREFERENCE` (`33`, rounded), caption/border colors (`35`/`34`), and `DWMWA_SYSTEMBACKDROP_TYPE` (`38`): `2` (Mica) for standard themes when enabled, `3` (Acrylic) for `liquid_glass`, and `0` (Auto) when Mica is disabled (`set_mica_enabled`).
+- **Reduce Motion Accessibility (`set_reduced_motion`, `effective_anim_ms`):** Persists `reduce_motion` in SQLite `app_settings` and collapses UI transition durations (`QPropertyAnimation` on `StudioAppDock`, drawers, and transitions) to `0 ms` when enabled.
 
 ---
 
@@ -74,24 +78,24 @@ Every structural dimension adheres to **multiples of 8px** (`4px` micro, `8px` t
 +------------------------------------------------------------------------------------+
 | [Hub] [Tab 1 ×] [Tab 2 ×]  |  [CPU/RAM] [N Tasks] [Ctrl+K] [Split] [F11] [Theme]   |  44px StudioTopBar
 +------+------------------------------------------------------------------+----------+
-| Dock |  WorkspaceTabHost (Single Active Tab or QSplitter Dual Split)    | Activity |
+| Dock |  WorkspaceTabHost (1x1, Split L|R, Split T|B, 1+2 Cockpit, 2x2 Quad)     | Activity |
 | 52px |  +-----------------------------+  +-----------------------------+ |  Drawer  |
-| SVG  |  | Modular FluentCard          |  | Modular FluentCard          | |  (320px  |
-| (or  |  | 1px border · 12px radius    |  | 1px border · 12px radius    | | slide-   |
-| 220px|  | 16px internal padding       |  | 16px internal padding       | |  over)   |
-| pin) |  +-----------------------------+  +-----------------------------+ |          |
+| SVG  |  | Modular FluentCard          |  | Modular FluentCard          | |  + Asset |
+| (or  |  | 1px border · 12px radius    |  | 1px border · 12px radius    | |   Shelf  |
+| 220px|  | 16px internal padding       |  | 16px internal padding       | |  (320px  |
+| pin) |  +-----------------------------+  +-----------------------------+ | slide)   |
 +------+------------------------------------------------------------------+----------+
-| Aurora Studio Hub • Context Status             Ctrl+K Palette • F11 Focus • Ctrl+B |  28px StudioStatusBar
+| Prism Workspace Hub • Context Status           Ctrl+K Palette • F11 Focus • Ctrl+B |  28px StudioStatusBar
 +------------------------------------------------------------------------------------+
 ```
 
 ### Key Geometric Tokens
-- **Studio Top Bar (`StudioTopBar` / `#StudioTopBar`):** `44px` fixed height (`studio_topbar_height`), pinned Hub button, scrollable closable workspace tabs, live telemetry pill, active task badge, `Ctrl+K` Command Palette, Split View toggle, `F11` Focus Mode toggle, 4-theme switcher, About, and Activity Bell.
+- **Studio Top Bar (`StudioTopBar` / `#StudioTopBar`):** `44px` fixed height (`studio_topbar_height`), pinned Hub button, scrollable closable workspace tabs, live telemetry pill, active task badge, `Ctrl+K` Command Palette, **Spatial Layout Switcher** (`1x1`, `Split L|R`, `Split T|B`, `1+2 Cockpit`, `2x2 Quad`, `Save Current Scene...`), `F11` Focus Mode toggle, 5-theme switcher + accent presets, About, and Activity Bell.
 - **Studio App Dock (`StudioAppDock` / `#StudioAppDock`):**
   - Collapsed width: `52px` (`studio_dock_collapsed`) SVG icon-only rail with hover tooltips (`gui/icons.py`).
-  - Expanded width: `220px` (`studio_dock_expanded`) with app labels and pinned favorite reordering (`160ms` `OutCubic` `QPropertyAnimation`, `Ctrl+B`).
+  - Expanded width: `220px` (`studio_dock_expanded`) with app labels and pinned favorite reordering (`160ms` `OutCubic` `QPropertyAnimation` via `effective_anim_ms()`, `Ctrl+B`).
 - **Studio Status Bar (`#StudioStatusBar`):** `28px` compact context & shortcut footer (`studio_statusbar_height`).
-- **Workspace Tab Host (`WorkspaceTabHost`) & Overlays:** Singleton lazy workspace mounting (`gui/workspace_registry.py`), side-by-side `QSplitter` Split View, non-blocking bottom-right `ToastOverlay`, and slide-over `ActivityDrawer`.
+- **Spatial Layout Engine (`WorkspaceTabHost`) & Overlays:** Singleton lazy workspace mounting (`gui/workspace_registry.py`), nested `QSplitter` spatial grids (`single` 1-pane, `split_h` 2-pane L|R, `split_v` 2-pane T|B, `cockpit_1_2` 3-pane 1+2, `quad_2_2` 4-pane 2x2) that reparent live widgets cleanly without destruction, SQLite-persisted **Workspace Scenes** (`workspace_scenes_json`), non-blocking bottom-right `ToastOverlay`, and slide-over `ActivityDrawer` housing the pinned **Shared Asset Shelf** (`asset_shelf_json`, capped at 20 items with drag-to-pin and one-click routing).
 - **Modular Content Cards (`FluentCard`):**
   - `border: 1px solid` hairline (`--border-hairline`)
   - `border-radius: 12px` (`13px` on `#WelcomeCard`)
@@ -106,4 +110,4 @@ Heavy workloads **never** run on the Qt GUI event loop (`MainWindow` thread):
 2. **Typed Qt `Signal` Bridges (`SchedulerBridge`, `MP4AutoBridge`, `WorkerTaskRunner`):** All FFmpeg encodes, FFprobe inspections, folder scans, GitHub Release HTTP checks, hardware telemetry sampling, and headless post-job Auto-Chains execute on dedicated background threads / `QThreadPool` workers (`setAutoDelete(True)`) and marshal state updates strictly back to the main thread via Qt Signals.
 3. **Cached Async Hardware & `ffprobe` Media Cache:** `HardwareManager(defer_probe=True)` loads persisted GPU profiles immediately and refreshes off-thread; `VideoEngine` caches `ffprobe` metadata in SQLite `media_probe_cache` keyed by `(path, size, mtime_ns)`.
 4. **Debounced SQLite Writer & Virtualized Views:** High-frequency settings writes coalesce via `db.set_setting_debounced(...)` (auto-flushed on export and shutdown), and `HyperSheets` uses a sparse `QTableView` + `QAbstractTableModel` with shared 4-quadrant Freeze Panes for 60 FPS scrolling.
-5. **Prism Core 3D v6.0 Iconography, Midnight OLED, Bento Hub & FTS5 Search:** `create_icon.py` generates the sculpted **Prism Core 3D** emblem (`512px` PNG + `16..256px` ICO) and 11 per-workspace `.ico`/`.png` badges cleanly; `gui/theme.py` compiles 5 themes (adding true-black `#000000` **Midnight OLED**) + 6 dynamic accent presets with instant QSS disk caching; `gui/studio_chrome.py` supports detachable pop-out windows + frameless window chrome; `gui/welcome_screen.py` hosts dual Bento Hero cards; and `JobDatabase.search_global` provides sub-millisecond SQLite `FTS5` search (vault-safe), while `StudioTrayController`, `FloatingTelemetryHUD`, `WorkflowRunner`, `CloudBackupScheduler`, and `core.app_updater` run cleanly in the background.
+5. **Prism Halo v7.0 Emblem, Spatial Scenes, Thermal Guard & Workflows v2:** `create_icon.py` generates the chamfered **Prism Halo** emblem (`512px` PNG + `16..256px` multi-res ICO) and 11 per-workspace `.ico`/`.png` badges cleanly; `gui/icons.py` adds spatial layout/scene/shelf SVGs (`layout_split_v`, `layout_cockpit`, `layout_quad`, `shelf`, `scene`); `gui/theme.py` compiles 5 themes (including true-black `#000000` **Midnight OLED** with `hypernova` compatibility) + 6 dynamic accent presets under `18,000` bytes with DWM Mica/Acrylic & Reduce Motion; `gui/studio_chrome.py` hosts detachable `PopoutWorkspaceWindow` + Spatial Layout Engine + Shared Asset Shelf; `gui/welcome_screen.py` hosts dual Bento Hero cards + Workspace Scenes strip; and `JobDatabase.search_global` provides sub-millisecond SQLite `FTS5` search (including PDF bookmarks/notes, strictly vault-safe), while `StudioTrayController`, `FloatingTelemetryHUD`, hysteresis Thermal Guard + multi-GPU `JobScheduler`, `WorkflowRunner` v2, `CloudBackupScheduler`, and `core.app_updater` run cleanly off the UI thread.

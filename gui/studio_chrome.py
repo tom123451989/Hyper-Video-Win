@@ -328,7 +328,7 @@ class StudioTopBar(QFrame):
         self.update_theme_ui(self._current_theme)
 
     def _pick_custom_accent(self) -> None:
-        chosen = QColorDialog.getColor(parent=self.window(), title="Choose HyperNova Accent Color")
+        chosen = QColorDialog.getColor(parent=self.window(), title="Choose Prism Accent Color")
         if chosen.isValid():
             self.accent_selected.emit(chosen.name())
 
@@ -1829,7 +1829,7 @@ class PopoutWorkspaceWindow(QMainWindow):
         self.app_key = app_key
         self._workspace_widget = workspace_widget
         self._redocked = False
-        self.setWindowTitle(f"{title} — Detached Window (HyperNova Studio)")
+        self.setWindowTitle(f"{title} — Detached Window (Prism Workspace OS)")
         self.resize(1120, 740)
         if stylesheet:
             self.setStyleSheet(stylesheet)

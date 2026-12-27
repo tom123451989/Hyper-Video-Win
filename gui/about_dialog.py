@@ -88,7 +88,7 @@ class AboutDialog(QDialog):
         info_col = QVBoxLayout()
         info_col.setSpacing(3)
 
-        lbl_title = QLabel(f"Hyper Set Tools — Aurora Studio (v{APP_VERSION})")
+        lbl_title = QLabel(f"Hyper Set Tools — Prism Workspace OS (v{APP_VERSION})")
         lbl_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         info_col.addWidget(lbl_title)
 
@@ -267,13 +267,12 @@ class AboutDialog(QDialog):
     def _build_brief_guide_html(self) -> str:
         return """
         <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; padding: 6px;">
-          <h3 style="color: #38bdf8; margin-top: 4px;">✨ HyperNova Studio v6.0.0 Flagship Architecture &amp; Upgrades</h3>
+          <h3 style="color: #38bdf8; margin-top: 4px;">✨ Prism Workspace OS v7.0.0 Flagship Architecture &amp; Upgrades</h3>
           <ul>
-            <li><b>Prism Core 3D Identity &amp; Obsidian Prism Frameless Shell:</b> Custom <b>Prism Core 3D v6.0</b> icon + duotone chrome SVG icons, frameless Windows 11 window chrome (drag, maximize/restore, pop-out detachable workspace windows), 5 themes (including <b>Midnight OLED</b>), and 6 dynamic accent presets with instant QSS disk caching.</li>
-            <li><b>Bento Hero Hub &amp; FTS5 Global Search (<code>Ctrl+Shift+F</code>):</b> Dual hero Bento cards with live hardware pulse meters, category filters, and sub-millisecond SQLite FTS5 full-text search across HyperVideo jobs, HyperSheets workbooks, Mantra Jaap, and unlocked Text Writer tabs.</li>
-            <li><b>System Tray, Floating HUD &amp; Thermal Guard:</b> Optional minimize-to-tray background runner, compact always-on-top CPU/RAM/GPU/HDD + Quick Jaap HUD, 5-minute <code>TabHardware</code> sparklines, and automatic hysteresis Thermal Guard queue throttling.</li>
-            <li><b>Native ARM64 Multimedia &amp; Visual Workflows:</b> Hardware-accelerated <code>QtMultimedia</code> grids for VL1/Loop100, cross-app SQLite Visual Workflow Pipelines, Scheduled Auto Cloud Backup with retention pruning, and SHA-256 Verified In-App Updater.</li>
-            <li><b>Studio v6.0 App Upgrades:</b> HyperVideo Win interactive timeline trim bar + crop reticle overlay + <b>Lossless Smart Cut (<code>-c copy</code>)</b> &amp; GPU <code>-hwaccel</code>; MP4Auto Multi-Watch Profiles; HyperBatch Renamer <code>{width}/{height}/{duration}</code> tokens &amp; live regex matcher; Text Writer Zen Typewriter Mode, Daily Word Goal &amp; Tab Diff Compare; Mantra Jaap Sankalp lotus celebration &amp; optional offline acoustic beat trigger; HyperSheets color-scale rules, double-click column Auto-Fit &amp; inline floating chart overlay; VL1 &amp; Loop100 A-B Loop markers &amp; playlists; PDFViewer4 Dual-Page reader; and 500i 4K Collage PNG/JPG/WebP exporter.</li>
+            <li><b>Prism Halo 3D Identity, DWM Mica/Acrylic &amp; Reduce Motion:</b> Custom <b>Prism Halo v7.0</b> icon + duotone chrome SVG icons, Windows 11 <code>DWMWA_SYSTEMBACKDROP_TYPE</code> Mica/Acrylic window backdrop, <b>Reduce Motion</b> accessibility toggle, 5 themes (including <b>Midnight OLED</b> with <code>hypernova</code> config compatibility), and 6 dynamic accent presets with instant QSS disk caching.</li>
+            <li><b>Spatial Multi-Pane Layouts, Saved Scenes &amp; Asset Shelf:</b> Switch seamlessly between <b>1x1 Single</b>, <b>Split L|R</b>, <b>Split T|B</b>, <b>1+2 Cockpit</b>, and <b>2x2 Quad</b> grids; save/restore <b>Workspace Scenes</b> from the Hub or <code>Ctrl+K</code>; and pin cross-app files in the shared <b>Asset Shelf</b> inside the Activity Drawer.</li>
+            <li><b>Thermal Guard Hysteresis, Multi-GPU Balancing &amp; Workflows v2:</b> Automatic temperature hysteresis throttling (pause at threshold, cool <code>5°C</code> before resume), multi-GPU encoder balancing, and Visual Workflow Builder v2 with <code>{last_output}</code> / <code>{last_folder}</code> / <code>{date}</code> token chaining, Dry-Run validation, and <code>textwriter_append</code>, <code>spreadsheet_append_row</code>, and <code>loop100_scene</code> steps.</li>
+            <li><b>Prism Workspace OS 11-App v7 Upgrades:</b> HyperVideo Win <b>Storyboard Keyframe Strip</b>, Batch Profile Matrix &amp; post-job workflow trigger; MP4Auto <b>Live Diff Preview</b> &amp; Hub-synced Watch badge; HyperBatch Renamer <b>Multi-Batch Rollback Timeline</b> &amp; Preset Chaining; Text Writer <code>Ctrl+Shift+O</code> <b>Heading Outline</b>, auto-expanding <code>;snippet</code> triggers &amp; Linked Practice pill; Mantra Jaap <b>365-Day Sankalp Heatmap</b> &amp; synthesized <b>Ambient Drone Resonance</b>; MC6 <b>Milestone Achievement Vault</b> &amp; live ops/sec ETA; HyperSheets <b><code>XLOOKUP</code> / <code>VLOOKUP</code> / <code>IFS</code> / <code>TEXTJOIN</code></b>, <b>Quick Pivot Summary</b> &amp; multi-step Undo/Redo; VL1 <b>Synced Scene Presets</b>, Global Speed (<code>0.25x–4x</code>) &amp; Synced Scrub; PDFViewer4 <b>FTS5 Bookmarks/Margin Notes</b>, Copy Page Text &amp; Jump Strip; 500i cached tile filters &amp; 4-image Comparison Strip; and Loop100 <b>Soundscape Scene Mixer</b>, Master Fade &amp; Auto-Duck.</li>
           </ul>
 
           <h3 style="color: #3aa0ff;">⚡ 1. HyperVideo Win (Multi-Round Speed &amp; Concat + Auto-Chain)</h3>
@@ -372,11 +371,11 @@ class AboutDialog(QDialog):
         <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; padding: 6px;">
           <h3 style="color: #3aa0ff; margin-top: 4px;">📦 Application Details</h3>
           <ul>
-            <li><b>Suite Name:</b> Hyper Set Tools — HyperNova Studio</li>
-            <li><b>Version:</b> 6.0.0 HyperNova Studio Edition</li>
+            <li><b>Suite Name:</b> Hyper Set Tools — Prism Workspace OS</li>
+            <li><b>Version:</b> 7.0.0 Prism Workspace OS Edition</li>
             <li><b>Developer:</b> Chotu TPP</li>
             <li><b>Included Modules (11 Apps):</b> HyperVideo Win, MP4Auto Processor, HyperBatch Renamer, Text Writer, Mantra Jaap, HyperSheets Grid, Hyper Mantra Counter (MC6), MP4 Grid Player (VL1), PDF Thumbnail Viewer, 500x Image Grid &amp; 100x Audio Looper</li>
-            <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 HyperNova Studio UI)</li>
+            <li><b>Python / Qt Runtime:</b> Python {sys.version.split()[0]} (PySide6 Prism Workspace OS UI)</li>
           </ul>
 
           <h3 style="color: #3aa0ff;">🔧 Media Binaries</h3>
