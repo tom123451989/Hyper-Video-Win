@@ -368,25 +368,68 @@ def test_spatial_layouts_scenes_and_close_safety(qapp, tmp_path, monkeypatch):
         assert db.get_setting(ASSET_SHELF_SETTING_KEY)
         assert any(os.path.normcase(it["path"]) == os.path.normcase(os.path.abspath(pinned_path)) for it in shelf)
 
-        # ActivityDrawer Asset Shelf offscreen rendering + signals
+        # ActivityDrawer Asset Shelf offscreen rendering, button signals, and drag-to-pin (files + folders)
+        from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+        from PySide6.QtGui import QDragEnterEvent, QDropEvent
+        from PySide6.QtWidgets import QPushButton
+
         drawer = ActivityDrawer()
         opened_paths, pinned_events = [], []
         drawer.open_asset_requested.connect(opened_paths.append)
-        drawer.pin_asset_requested.connect(pinned_events.append)
+        drawer.pin_asset_requested.connect(lambda p, k: pinned_events.append((p, k)))
         drawer.set_asset_shelf(shelf[:4])
         assert drawer.asset_shelf_count() == 4
+        # Exercise card open/pin buttons and header file/folder pickers
+        card_btns = drawer._shelf_cards[0].findChildren(QPushButton)
+        assert len(card_btns) == 2
+        card_btns[0].click()
+        card_btns[1].click()
+        assert opened_paths == [shelf[0]["path"]]
+        assert pinned_events[0] == (shelf[0]["path"], shelf[0]["app_key"])
+        drawer.btn_pin_asset.click()
+        drawer.btn_pin_folder.click()
+        assert pinned_events[1] == ("", "")
+        assert pinned_events[2] == ("", "__folder__")
+        # Exercise drag-and-drop of both a file and a folder onto ActivityDrawer
+        drop_file = tmp_path / "dropped_video.mp4"
+        drop_file.write_bytes(b"mp4")
+        drop_dir = tmp_path / "dropped_folder"
+        drop_dir.mkdir()
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(drop_file)), QUrl.fromLocalFile(str(drop_dir))])
+        drag_ev = QDragEnterEvent(QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        drawer.dragEnterEvent(drag_ev)
+        assert drag_ev.isAccepted()
+        drop_ev = QDropEvent(QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        drawer.dropEvent(drop_ev)
+        assert drop_ev.isAccepted()
+        dropped_paths = {os.path.normcase(p) for p, _k in pinned_events[3:]}
+        assert os.path.normcase(os.path.normpath(str(drop_file))) in dropped_paths
+        assert os.path.normcase(os.path.normpath(str(drop_dir))) in dropped_paths
         drawer.update_theme_ui("dark")
         drawer.close()
 
-        # StudioTopBar layout menu button & signals
+        # StudioTopBar layout menu button, active check-state refresh & signals
         bar = StudioTopBar()
         requested_modes = []
         save_hits = []
         bar.layout_mode_requested.connect(requested_modes.append)
         bar.save_scene_requested.connect(lambda: save_hits.append(True))
         assert hasattr(bar, "btn_layout")
+        bar._layout_actions["quad_2_2"].trigger()
+        bar._save_scene_action.trigger()
+        assert requested_modes == ["quad_2_2"]
+        assert save_hits == [True]
         bar.set_layout_mode("quad_2_2")
+        assert bar._layout_actions["quad_2_2"].isChecked() is True
+        assert bar._layout_actions["single"].isChecked() is False
+        # Switching layout without calling update_theme_ui must update menu check-state & icon
+        bar.set_layout_mode("cockpit_1_2")
+        assert bar._layout_actions["cockpit_1_2"].isChecked() is True
+        assert bar._layout_actions["quad_2_2"].isChecked() is False
+        assert not bar._layout_actions["cockpit_1_2"].icon().isNull()
         bar.update_theme_ui("liquid_glass")
+        assert bar._layout_actions["cockpit_1_2"].isChecked() is True
         bar.close()
 
         # StudioAppDock respects Reduce Motion
@@ -406,7 +449,7 @@ def test_spatial_layouts_scenes_and_close_safety(qapp, tmp_path, monkeypatch):
     finally:
         db.close()
 
-    # 4. MainWindow integration: scenes strip, Ctrl+K actions, auto-record shelf, popout DWM frame
+    # 4. MainWindow integration: scenes strip, active_key guard, recent pin, Ctrl+K, shelf, popout DWM
     dwm_calls = []
     monkeypatch.setattr(
         mw_mod,
@@ -418,11 +461,14 @@ def test_spatial_layouts_scenes_and_close_safety(qapp, tmp_path, monkeypatch):
         win.show()
         qapp.processEvents()
 
+        # Explicit keys saved while currently on Hub ('welcome') must NOT store mismatched active_key='welcome'
+        assert win.tab_host.active_key() == "welcome"
         saved_scene = win.save_workspace_scene(
             "Writing Trio",
             layout_mode="cockpit_1_2",
             keys=["textwriter", "spreadsheet", "mantrajaap"],
         )
+        assert saved_scene["active_key"] == "textwriter"
         assert win.welcome_screen.scene_count() >= 1
         assert win.apply_workspace_scene(saved_scene) is True
         assert win.tab_host.layout_mode() == "cockpit_1_2"
@@ -436,6 +482,18 @@ def test_spatial_layouts_scenes_and_close_safety(qapp, tmp_path, monkeypatch):
             for it in win.db.list_asset_shelf()
         )
         assert win.activity_drawer.asset_shelf_count() >= 1
+
+        # Recent job with existing local input_file gets a pin-to-shelf button on WelcomeScreen
+        recent_vid = tmp_path / "recent_job.mp4"
+        recent_vid.write_bytes(b"vid")
+        win.db.create_job({"name": "PinRecentJob", "input_file": str(recent_vid)})
+        win.welcome_screen.refresh_recent_strip(win.db)
+        assert len(win.welcome_screen._recent_pin_buttons) >= 1
+        win.welcome_screen._recent_pin_buttons[0].click()
+        assert any(
+            os.path.normcase(it["path"]) == os.path.normcase(os.path.abspath(str(recent_vid))) and it["pinned"]
+            for it in win.db.list_asset_shelf()
+        )
 
         dlg = win.build_command_palette()
         labels = [dlg.list_actions.item(i).text() for i in range(dlg.list_actions.count())]
@@ -451,3 +509,4 @@ def test_spatial_layouts_scenes_and_close_safety(qapp, tmp_path, monkeypatch):
         qapp.processEvents()
     finally:
         win.close()
+        qapp.processEvents()

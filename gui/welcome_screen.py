@@ -287,13 +287,21 @@ class UniversalDropZone(QFrame):
         self.btn_browse.clicked.connect(self._browse_file)
         row.addWidget(self.btn_browse)
 
-        self.btn_pin_shelf = QPushButton("Pin to Shelf")
+        self.btn_pin_shelf = QPushButton("Pin File...")
         self.btn_pin_shelf.setObjectName("HeaderPillBtn")
         self.btn_pin_shelf.setCursor(Qt.PointingHandCursor)
         self.btn_pin_shelf.setFixedHeight(30)
         self.btn_pin_shelf.setToolTip("Pin a local file directly to the shared Asset Shelf")
         self.btn_pin_shelf.clicked.connect(self._browse_pin_to_shelf)
         row.addWidget(self.btn_pin_shelf)
+
+        self.btn_pin_folder = QPushButton("Pin Folder...")
+        self.btn_pin_folder.setObjectName("HeaderPillBtn")
+        self.btn_pin_folder.setCursor(Qt.PointingHandCursor)
+        self.btn_pin_folder.setFixedHeight(30)
+        self.btn_pin_folder.setToolTip("Pin a local folder directly to the shared Asset Shelf")
+        self.btn_pin_folder.clicked.connect(self._browse_pin_folder_to_shelf)
+        row.addWidget(self.btn_pin_folder)
 
         root.addLayout(row)
 
@@ -377,6 +385,15 @@ class UniversalDropZone(QFrame):
         if path:
             self.pin_to_shelf_requested.emit(os.path.normpath(path))
 
+    def _browse_pin_folder_to_shelf(self) -> None:
+        path = QFileDialog.getExistingDirectory(
+            self,
+            "Pin Folder to Shared Asset Shelf",
+            "",
+        )
+        if path:
+            self.pin_to_shelf_requested.emit(os.path.normpath(path))
+
     @staticmethod
     def _extract_local_paths(mime_data) -> List[str]:
         if mime_data is None or not mime_data.hasUrls():
@@ -424,6 +441,8 @@ class UniversalDropZone(QFrame):
         self.btn_browse.setIconSize(QSize(14, 14))
         self.btn_pin_shelf.setIcon(get_svg_icon("shelf", tokens.accent, 14))
         self.btn_pin_shelf.setIconSize(QSize(14, 14))
+        self.btn_pin_folder.setIcon(get_svg_icon("folder", tokens.accent, 14))
+        self.btn_pin_folder.setIconSize(QSize(14, 14))
 
 
 class WelcomeScreen(QWidget):
@@ -467,6 +486,8 @@ class WelcomeScreen(QWidget):
         self._category_buttons: Dict[str, QPushButton] = {}
         self._accent_buttons: Dict[str, QPushButton] = {}
         self._recent_buttons: List[QPushButton] = []
+        self._recent_row_widgets: List[QWidget] = []
+        self._recent_pin_buttons: List[QPushButton] = []
         self._scene_buttons: List[QPushButton] = []
 
         self._build_ui()
@@ -971,11 +992,13 @@ class WelcomeScreen(QWidget):
     def refresh_recent_strip(self, db=None) -> None:
         """Populate the Continue Recent strip from recent workbooks, video presets, and jobs."""
         target_db = db or self._db
-        for btn in self._recent_buttons:
-            self._recent_items_layout.removeWidget(btn)
-            btn.setParent(None)
-            btn.deleteLater()
+        for w in self._recent_row_widgets:
+            self._recent_items_layout.removeWidget(w)
+            w.setParent(None)
+            w.deleteLater()
+        self._recent_row_widgets.clear()
         self._recent_buttons.clear()
+        self._recent_pin_buttons.clear()
 
         if target_db is None:
             self.recent_strip.hide()
@@ -998,7 +1021,8 @@ class WelcomeScreen(QWidget):
 
         try:
             for job in target_db.get_all_jobs()[:3]:
-                entries.append(("hypervideo", f"Job: {job.get('name', 'Video Job')}", ""))
+                job_path = str(job.get("final_file") or job.get("input_file") or "").strip()
+                entries.append(("hypervideo", f"Job: {job.get('name', 'Video Job')}", job_path))
         except Exception:
             pass
 
@@ -1029,7 +1053,29 @@ class WelcomeScreen(QWidget):
             btn.setIcon(get_svg_icon(icon_name, tokens.accent, 14))
             btn.setIconSize(QSize(14, 14))
             btn.clicked.connect(lambda _=False, k=app_key, p=payload: self.file_routed.emit(k, p) if p else self.app_selected.emit(k))
-            self._recent_items_layout.addWidget(btn)
+            if payload and os.path.exists(payload):
+                chip = QWidget(self.recent_strip)
+                chip.setStyleSheet("background: transparent;")
+                chip_lay = QHBoxLayout(chip)
+                chip_lay.setContentsMargins(0, 0, 0, 0)
+                chip_lay.setSpacing(2)
+                chip_lay.addWidget(btn)
+                pin_btn = QPushButton(chip)
+                pin_btn.setObjectName("HeaderPillBtn")
+                pin_btn.setFixedSize(22, 22)
+                pin_btn.setCursor(Qt.PointingHandCursor)
+                pin_btn.setToolTip(f"Pin to Asset Shelf: {payload}")
+                pin_btn.setIcon(get_svg_icon("pin", tokens.text_secondary, 11))
+                pin_btn.setIconSize(QSize(11, 11))
+                pin_btn.setStyleSheet("padding: 0px;")
+                pin_btn.clicked.connect(lambda _=False, p=os.path.normpath(payload): self.asset_pinned.emit(p))
+                chip_lay.addWidget(pin_btn)
+                self._recent_items_layout.addWidget(chip)
+                self._recent_row_widgets.append(chip)
+                self._recent_pin_buttons.append(pin_btn)
+            else:
+                self._recent_items_layout.addWidget(btn)
+                self._recent_row_widgets.append(btn)
             self._recent_buttons.append(btn)
 
         self.recent_strip.show()
@@ -1080,6 +1126,8 @@ class WelcomeScreen(QWidget):
                 app_key = "spreadsheet" if txt.startswith("Sheet:") else ("hypervideo" if txt.startswith(("Preset:", "Job:")) else "welcome")
             spec = get_workspace_spec(app_key)
             btn.setIcon(get_svg_icon(spec.icon_name if spec else app_key, tokens.accent, 14))
+        for pin_btn in self._recent_pin_buttons:
+            pin_btn.setIcon(get_svg_icon("pin", tokens.text_secondary, 11))
 
     def _open_source_dialog(self) -> None:
         dlg = SourceCodeDialog(parent=self)

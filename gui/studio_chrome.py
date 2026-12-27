@@ -11,6 +11,7 @@ Provides:
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -53,6 +54,7 @@ from gui.workspace_registry import (
     WorkspaceSpec,
     get_workspace_spec,
     resolve_workspace_key,
+    route_path_to_workspaces,
 )
 
 LAYOUT_PANE_COUNTS: Dict[str, int] = {
@@ -220,6 +222,8 @@ class StudioTopBar(QFrame):
                 mode_label,
                 lambda _=False, m=mode_key: self.layout_mode_requested.emit(m),
             )
+            act.setCheckable(True)
+            act.setChecked(mode_key == self._layout_mode)
             self._layout_actions[mode_key] = act
         layout_menu.addSeparator()
         self._save_scene_action = layout_menu.addAction(
@@ -482,18 +486,30 @@ class StudioTopBar(QFrame):
     def set_split_active(self, active: bool) -> None:
         self.btn_split.setChecked(bool(active))
 
+    def _sync_layout_menu_state(self, tokens=None) -> None:
+        if tokens is None:
+            tokens = get_theme_tokens(self._current_theme)
+        layout_icon = _LAYOUT_ICONS.get(self._layout_mode, "layout_quad")
+        layout_col = tokens.accent if self._layout_mode != "single" else tokens.text_secondary
+        self.btn_layout.setIcon(get_svg_icon(layout_icon, layout_col, 14))
+        self.btn_layout.setIconSize(QSize(14, 14))
+        self.btn_layout.setToolTip(
+            f"Spatial Layout: {LAYOUT_LABELS.get(self._layout_mode, '1x1 Single')} (Click to switch or save scene)"
+        )
+        for mode_key, _mode_label, icon_name in _LAYOUT_MENU_ITEMS:
+            act = self._layout_actions.get(mode_key)
+            if act is not None:
+                is_active = mode_key == self._layout_mode
+                act.setChecked(is_active)
+                act.setIcon(get_svg_icon(icon_name, tokens.accent if is_active else tokens.text_secondary, 14))
+
     def set_layout_mode(self, mode: str) -> None:
         norm = (mode or "single").strip().lower()
         if norm not in LAYOUT_PANE_COUNTS:
             norm = "single"
         self._layout_mode = norm
         self.btn_split.setChecked(norm != "single")
-        tokens = get_theme_tokens(self._current_theme)
-        icon_name = _LAYOUT_ICONS.get(norm, "layout_quad")
-        icon_col = tokens.accent if norm != "single" else tokens.text_secondary
-        self.btn_layout.setIcon(get_svg_icon(icon_name, icon_col, 14))
-        self.btn_layout.setIconSize(QSize(14, 14))
-        self.btn_layout.setToolTip(f"Spatial Layout: {LAYOUT_LABELS.get(norm, '1x1 Single')} (Click to switch or save scene)")
+        self._sync_layout_menu_state()
 
     def set_focus_active(self, active: bool) -> None:
         self.btn_focus.setChecked(bool(active))
@@ -512,13 +528,7 @@ class StudioTopBar(QFrame):
         )
         self.btn_palette.setIcon(get_svg_icon("search", tokens.text_secondary, 14))
         self.btn_split.setIcon(get_svg_icon("split", tokens.text_secondary, 14))
-        layout_icon = _LAYOUT_ICONS.get(self._layout_mode, "layout_quad")
-        layout_col = tokens.accent if self._layout_mode != "single" else tokens.text_secondary
-        self.btn_layout.setIcon(get_svg_icon(layout_icon, layout_col, 14))
-        for mode_key, _mode_label, icon_name in _LAYOUT_MENU_ITEMS:
-            act = self._layout_actions.get(mode_key)
-            if act is not None:
-                act.setIcon(get_svg_icon(icon_name, tokens.accent if mode_key == self._layout_mode else tokens.text_secondary, 14))
+        self._sync_layout_menu_state(tokens)
         if self._save_scene_action is not None:
             self._save_scene_action.setIcon(get_svg_icon("scene", tokens.accent, 14))
         self.btn_popout.setIcon(get_svg_icon("popout", tokens.text_secondary, 14))
@@ -1457,12 +1467,13 @@ class ActivityDrawer(QFrame):
     close_requested = Signal()
     cloud_backup_requested = Signal()
     job_selected = Signal(str)
-    pin_asset_requested = Signal(str)
+    pin_asset_requested = Signal(str, str)
     open_asset_requested = Signal(str)
 
     def __init__(self, width: int = 320, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("ActivityDrawer")
+        self.setAcceptDrops(True)
         self._drawer_width = int(width)
         self._is_open = False
         self._notifications: List[QFrame] = []
@@ -1528,30 +1539,38 @@ class ActivityDrawer(QFrame):
         shelf_hdr.addWidget(self._lbl_shelf_icon)
         lbl_shelf = _transparent_label("ASSET SHELF", "ChipTitle")
         shelf_hdr.addWidget(lbl_shelf, 1)
-        self.btn_pin_asset = QPushButton("Pin...")
+        self.btn_pin_asset = QPushButton("Pin File...")
         self.btn_pin_asset.setObjectName("TableActionBtn")
         self.btn_pin_asset.setCursor(Qt.PointingHandCursor)
         self.btn_pin_asset.setToolTip("Pin a file to the shared Asset Shelf")
-        self.btn_pin_asset.clicked.connect(lambda: self.pin_asset_requested.emit(""))
+        self.btn_pin_asset.clicked.connect(lambda: self.pin_asset_requested.emit("", ""))
         shelf_hdr.addWidget(self.btn_pin_asset)
+
+        self.btn_pin_folder = QPushButton("Folder...")
+        self.btn_pin_folder.setObjectName("TableActionBtn")
+        self.btn_pin_folder.setCursor(Qt.PointingHandCursor)
+        self.btn_pin_folder.setToolTip("Pin a folder to the shared Asset Shelf")
+        self.btn_pin_folder.clicked.connect(lambda: self.pin_asset_requested.emit("", "__folder__"))
+        shelf_hdr.addWidget(self.btn_pin_folder)
         root.addLayout(shelf_hdr)
 
-        shelf_scroll = QScrollArea()
-        shelf_scroll.setWidgetResizable(True)
-        shelf_scroll.setFrameShape(QFrame.NoFrame)
-        shelf_scroll.setMaximumHeight(170)
-        shelf_scroll.setStyleSheet("background: transparent; border: none;")
+        self._shelf_scroll = QScrollArea()
+        self._shelf_scroll.setWidgetResizable(True)
+        self._shelf_scroll.setFrameShape(QFrame.NoFrame)
+        self._shelf_scroll.setMaximumHeight(170)
+        self._shelf_scroll.setProperty("dragOver", False)
+        self._shelf_scroll.setStyleSheet("background: transparent; border: none;")
 
         self._shelf_host = QWidget()
         self._shelf_host.setStyleSheet("background: transparent;")
         self._shelf_layout = QVBoxLayout(self._shelf_host)
         self._shelf_layout.setContentsMargins(0, 0, 0, 0)
         self._shelf_layout.setSpacing(4)
-        self.lbl_empty_shelf = _transparent_label("No pinned or recent assets yet.", "CardSub")
+        self.lbl_empty_shelf = _transparent_label("Drop files/folders here or click Pin...", "CardSub")
         self._shelf_layout.addWidget(self.lbl_empty_shelf)
         self._shelf_layout.addStretch(1)
-        shelf_scroll.setWidget(self._shelf_host)
-        root.addWidget(shelf_scroll)
+        self._shelf_scroll.setWidget(self._shelf_host)
+        root.addWidget(self._shelf_scroll)
 
         # Notifications Section
         lbl_n = _transparent_label("RECENT NOTIFICATIONS", "ChipTitle")
@@ -1739,12 +1758,49 @@ class ActivityDrawer(QFrame):
             pin_btn.setIcon(get_svg_icon("pin", tokens.accent if is_pinned else tokens.text_muted, 12))
             pin_btn.setIconSize(QSize(12, 12))
             pin_btn.setStyleSheet("border: none; background: transparent; padding: 0px;")
-            pin_btn.clicked.connect(lambda _=False, p=path: self.pin_asset_requested.emit(p))
+            pin_btn.clicked.connect(lambda _=False, p=path, k=app_key: self.pin_asset_requested.emit(p, k))
             row.addWidget(pin_btn)
 
             insert_idx = max(0, self._shelf_layout.count() - 1)
             self._shelf_layout.insertWidget(insert_idx, card)
             self._shelf_cards.append(card)
+
+    @staticmethod
+    def _extract_local_paths(mime_data) -> List[str]:
+        if mime_data is None or not mime_data.hasUrls():
+            return []
+        paths: List[str] = []
+        for url in mime_data.urls():
+            local = url.toLocalFile() if hasattr(url, "toLocalFile") else ""
+            if local:
+                paths.append(os.path.normpath(local))
+        return paths
+
+    def dragEnterEvent(self, event) -> None:
+        if self._extract_local_paths(event.mimeData()):
+            self._shelf_scroll.setProperty("dragOver", True)
+            _repolish(self._shelf_scroll)
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._shelf_scroll.setProperty("dragOver", False)
+        _repolish(self._shelf_scroll)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:
+        self._shelf_scroll.setProperty("dragOver", False)
+        _repolish(self._shelf_scroll)
+        paths = self._extract_local_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        for path in paths:
+            matches = route_path_to_workspaces(path)
+            app_key = matches[0].key if matches else ""
+            self.pin_asset_requested.emit(path, app_key)
+        event.acceptProposedAction()
 
     def update_theme_ui(self, theme_name: str) -> None:
         self._current_theme = theme_name or "dark"

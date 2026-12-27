@@ -755,15 +755,22 @@ class MainWindow(QMainWindow):
         items = self.db.add_asset_shelf_item(raw, app_key=resolved_key, pinned=pinned)
         self.activity_drawer.set_asset_shelf(items)
 
-    def _on_pin_asset_requested(self, path: str) -> None:
+    def _on_pin_asset_requested(self, path: str, app_key: str = "") -> None:
         raw = str(path or "").strip()
         if not raw:
-            picked, _ = QFileDialog.getOpenFileName(
-                self,
-                "Pin File to Shared Asset Shelf",
-                "",
-                "All Files (*.*)",
-            )
+            if app_key == "__folder__":
+                picked = QFileDialog.getExistingDirectory(
+                    self,
+                    "Pin Folder to Shared Asset Shelf",
+                    "",
+                )
+            else:
+                picked, _ = QFileDialog.getOpenFileName(
+                    self,
+                    "Pin File to Shared Asset Shelf",
+                    "",
+                    "All Files (*.*)",
+                )
             if picked:
                 self._record_asset_shelf(picked, pinned=True)
             return
@@ -775,8 +782,11 @@ class MainWindow(QMainWindow):
         if existing is not None and existing.get("pinned"):
             items = self.db.pin_asset_shelf_item(raw, pinned=False)
         else:
-            matches = route_path_to_workspaces(raw)
-            items = self.db.add_asset_shelf_item(raw, app_key=matches[0].key if matches else "", pinned=True)
+            resolved_key = resolve_workspace_key(app_key) if app_key else ""
+            if not resolved_key:
+                matches = route_path_to_workspaces(raw)
+                resolved_key = matches[0].key if matches else ""
+            items = self.db.add_asset_shelf_item(raw, app_key=resolved_key, pinned=True)
         self.activity_drawer.set_asset_shelf(items)
 
     def _on_open_asset_requested(self, path: str) -> None:
@@ -994,12 +1004,13 @@ class MainWindow(QMainWindow):
         snap = self.tab_host.export_scene(name=name, scene_id=scene_id)
         mode = layout_mode if layout_mode is not None else snap["layout_mode"]
         scene_keys = list(keys) if keys is not None else snap["keys"]
+        active_key = snap["active_key"] if snap["active_key"] in scene_keys else (scene_keys[0] if scene_keys else "welcome")
         saved = self.db.save_workspace_scene(
             name=name,
             layout_mode=mode,
             keys=scene_keys,
             scene_id=scene_id,
-            active_key=snap["active_key"],
+            active_key=active_key,
         )
         self.welcome_screen.refresh_scenes_strip(self.db)
         return saved
