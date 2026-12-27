@@ -567,6 +567,8 @@ class MainWindow(QMainWindow):
         self._hv_tab_settings.global_db_export_requested.connect(lambda: self.prompt_export_global_database("db"))
 
         self._hv_tab_hardware.set_worker_runner(self.worker_runner)
+        self._hv_tab_hardware.thermal_guard_changed.connect(self._on_thermal_guard_changed)
+        self._hv_tab_hardware.update_thermal_policy_status(self.scheduler.thermal_guard_status())
 
         def _open_hv_file(path: str) -> None:
             if not path or not os.path.isfile(path):
@@ -1256,10 +1258,9 @@ class MainWindow(QMainWindow):
         ):
             self._hv_tab_queue.output_edit.setText(def_out)
 
-        if self._thermal_guard_paused and not self._get_bool_setting("thermal_guard_enabled", False):
-            self._thermal_guard_paused = False
-            self.scheduler.resume_thermal_paused()
-            self._update_active_jobs_ui()
+        self._sync_thermal_guard_from_db()
+        if self._hypervideo_mounted and self._hv_tab_hardware is not None:
+            self._hv_tab_hardware.reload_thermal_guard_from_db()
 
         mica_on = self._get_bool_setting("app_mica_backdrop", False)
         set_reduced_motion(self._get_bool_setting("app_reduce_motion", False))
@@ -1661,6 +1662,17 @@ class MainWindow(QMainWindow):
     def _build_workflow_handlers(self) -> Dict[str, Any]:
         import tempfile
         from core.cloud_backup import CloudBackupManager, load_cloud_config, resolve_target_from_config
+        from core.workflow_pipeline import build_default_db_handlers
+
+        def _schedule_workspace_reload(app_key: str) -> None:
+            def _reload() -> None:
+                if getattr(self, "_closing", False):
+                    return
+                ws = self.tab_host.get_mounted(app_key)
+                if ws is not None and hasattr(ws, "reload_from_db"):
+                    ws.reload_from_db()
+
+            QTimer.singleShot(0, _reload)
 
         def _handle_cloud_backup(step, emit_log):
             cfg = load_cloud_config(self.db)
@@ -1700,7 +1712,17 @@ class MainWindow(QMainWindow):
                 preset=str(step.params.get("preset", "fast")),
                 on_log=emit_log,
             )
-            return {"cycles": len(results)}
+            out_path = ""
+            if results:
+                last_res = results[-1]
+                if isinstance(last_res, str):
+                    out_path = last_res
+                elif isinstance(last_res, dict):
+                    out_path = str(last_res.get("output_file") or last_res.get("output") or "").strip()
+            payload: Dict[str, Any] = {"cycles": len(results), "folder": folder}
+            if out_path:
+                payload["output"] = out_path
+            return payload
 
         def _handle_renamer_preset(step, emit_log):
             from core.renamer_engine import RenamerEngine
@@ -1715,7 +1737,7 @@ class MainWindow(QMainWindow):
             files = eng.collect_files_from_folder(folder)
             if not files:
                 emit_log("Renamer skipped: folder has no files.")
-                return {"renamed": 0}
+                return {"renamed": 0, "folder": folder}
             rows = eng.build_preview(
                 files=files,
                 mode=cfg.get("mode", "Sequential"),
@@ -1727,17 +1749,23 @@ class MainWindow(QMainWindow):
             if errs:
                 raise RuntimeError(f"Renamer completed with {err_cnt} errors: {errs[0]}")
             emit_log(f"Renamer renamed {ok_cnt} file(s) in {folder}")
-            return {"renamed": ok_cnt}
+            payload: Dict[str, Any] = {"renamed": ok_cnt, "folder": folder}
+            if rows:
+                last_new = getattr(rows[-1], "new_path", "")
+                if last_new:
+                    payload["renamed_to"] = last_new
+            return payload
 
         def _handle_hypervideo_queue(step, emit_log):
             inp = str(step.params.get("input_file") or "").strip()
             if not inp or not os.path.isfile(inp):
                 emit_log("HyperVideo step skipped: no 'input_file' provided.")
                 return {"queued": 0}
+            out_dir = str(step.params.get("output_dir") or os.path.dirname(inp))
             jid = self.db.create_job(
                 {
                     "input_file": inp,
-                    "output_dir": str(step.params.get("output_dir") or os.path.dirname(inp)),
+                    "output_dir": out_dir,
                     "speed_factor": float(step.params.get("speed_factor", 2.0) or 2.0),
                     "join_times": int(step.params.get("join_times", 1) or 1),
                     "full_repeats": int(step.params.get("full_repeats", 1) or 1),
@@ -1745,7 +1773,13 @@ class MainWindow(QMainWindow):
             )
             self.scheduler.queue_job(jid)
             emit_log(f"Queued HyperVideo job {jid}")
-            return {"queued": 1, "job_id": jid}
+            return {
+                "queued": 1,
+                "job_id": jid,
+                "output": inp,
+                "folder": out_dir,
+                "job_count": len(self.db.get_all_jobs()),
+            }
 
         def _handle_toast(step, emit_log):
             title = str(step.params.get("title") or "Workflow Step")
@@ -1759,12 +1793,25 @@ class MainWindow(QMainWindow):
             )
             return {"notified": True}
 
+        db_handlers = build_default_db_handlers(self.db)
+
+        def _wrap_reload(app_key: str, fn):
+            def _wrapped(step, emit_log):
+                res = fn(step, emit_log)
+                _schedule_workspace_reload(app_key)
+                return res
+
+            return _wrapped
+
         return {
             "cloud_backup": _handle_cloud_backup,
             "mp4auto_run": _handle_mp4auto,
             "renamer_preset": _handle_renamer_preset,
             "hypervideo_queue": _handle_hypervideo_queue,
             "toast_notify": _handle_toast,
+            "textwriter_append": _wrap_reload("textwriter", db_handlers["textwriter_append"]),
+            "spreadsheet_append_row": _wrap_reload("spreadsheet", db_handlers["spreadsheet_append_row"]),
+            "loop100_scene": _wrap_reload("loop100", db_handlers["loop100_scene"]),
         }
 
     def build_workflow_pipelines_dialog(self) -> "WorkflowPipelinesDialog":
@@ -1781,6 +1828,7 @@ class MainWindow(QMainWindow):
                 if not getattr(self, "_closing", False)
                 else None,
             ),
+            context_provider=lambda: {"job_count": len(self.db.get_all_jobs())},
             parent=self,
         )
         dlg.setStyleSheet(self.styleSheet())
@@ -2270,29 +2318,51 @@ class MainWindow(QMainWindow):
             return default
         return str(raw).strip().lower() in ("1", "true", "yes", "on")
 
+    def _read_thermal_pause_temp_c(self) -> float:
+        raw_temp = (
+            self.db.get_setting("thermal_pause_temp_c", None)
+            or self.db.get_setting("thermal_guard_temp_c", None)
+            or "85"
+        )
+        try:
+            return float(max(65, min(105, int(float(raw_temp)))))
+        except (TypeError, ValueError):
+            return 85.0
+
+    def _sync_thermal_guard_from_db(self) -> None:
+        enabled = self._get_bool_setting("thermal_guard_enabled", False)
+        threshold_c = self._read_thermal_pause_temp_c()
+        status = self.scheduler.set_thermal_guard(enabled, pause_temp_c=threshold_c)
+        self._thermal_guard_paused = bool(status["throttled"])
+        if self._hypervideo_mounted and self._hv_tab_hardware is not None:
+            self._hv_tab_hardware.update_thermal_policy_status(status)
+        if not enabled:
+            self._update_active_jobs_ui()
+
+    def _on_thermal_guard_changed(self, enabled: bool, pause_temp_c: int) -> None:
+        status = self.scheduler.set_thermal_guard(enabled, pause_temp_c=float(pause_temp_c))
+        self._thermal_guard_paused = bool(status["throttled"])
+        if self._hypervideo_mounted and self._hv_tab_hardware is not None:
+            self._hv_tab_hardware.update_thermal_policy_status(status)
+        if self._hypervideo_mounted and self._hv_tab_settings is not None:
+            self._hv_tab_settings.reload_from_db()
+        if not enabled:
+            self._update_active_jobs_ui()
+
     def _evaluate_thermal_guard(self, telem) -> None:
         enabled = self._get_bool_setting("thermal_guard_enabled", False)
-        if not enabled:
-            if self._thermal_guard_paused:
-                self._thermal_guard_paused = False
-                self.scheduler.resume_thermal_paused()
-                self._update_active_jobs_ui()
-            return
+        threshold_c = self._read_thermal_pause_temp_c()
+        self.scheduler.set_thermal_guard(enabled, pause_temp_c=threshold_c)
+        policy = self.scheduler.check_thermal_policy(telem)
+        self._thermal_guard_paused = bool(policy["throttled"])
 
-        try:
-            threshold_c = float(max(65, min(105, int(self.db.get_setting("thermal_guard_temp_c", "85") or "85"))))
-        except (TypeError, ValueError):
-            threshold_c = 85.0
+        if self._hypervideo_mounted and self._hv_tab_hardware is not None:
+            self._hv_tab_hardware.update_thermal_policy_status(policy)
 
-        should_pause, reason = HardwareManager.evaluate_thermal_guard(
-            telem,
-            threshold_c=threshold_c,
-            hysteresis_c=5.0,
-            currently_paused=self._thermal_guard_paused,
-        )
-        if should_pause and not self._thermal_guard_paused:
-            self._thermal_guard_paused = True
-            paused_ids = self.scheduler.pause_all_active()
+        action = policy["action"]
+        reason = policy["reason"]
+        if action == "paused":
+            paused_ids = policy["paused_ids"]
             detail = f"{reason}. Paused {len(paused_ids)} active job(s)." if paused_ids else f"{reason}."
             self.activity_drawer.add_notification("Thermal Guard Active", detail, level="warning")
             self.toast_overlay.show_toast("Thermal Guard Active", detail, level="warning", duration_ms=6000)
@@ -2301,9 +2371,8 @@ class MainWindow(QMainWindow):
             self._update_active_jobs_ui()
             if self._hypervideo_mounted and self._hv_tab_queue is not None:
                 self._hv_tab_queue.refresh_queue()
-        elif not should_pause and self._thermal_guard_paused:
-            self._thermal_guard_paused = False
-            resumed_ids = self.scheduler.resume_thermal_paused()
+        elif action == "resumed":
+            resumed_ids = policy["resumed_ids"]
             detail = f"{reason}. Resumed {len(resumed_ids)} job(s)." if resumed_ids else f"{reason}."
             self.activity_drawer.add_notification("Thermal Guard Resumed", detail, level="info")
             self.toast_overlay.show_toast("Thermal Guard Cooled", detail, level="success", duration_ms=5000)

@@ -510,3 +510,324 @@ def test_spatial_layouts_scenes_and_close_safety(qapp, tmp_path, monkeypatch):
     finally:
         win.close()
         qapp.processEvents()
+
+
+def test_thermal_guard_hysteresis_and_workflow_tokens(qapp, tmp_path):
+    import datetime
+    import json
+    import threading
+    from core.database import JobDatabase
+    from core.hardware import GPUDevice, HardwareManager
+    from core.scheduler import ActiveJobHandle, JobScheduler
+    from core.spreadsheet_engine import load_workbook_from_db
+    from core.workflow_pipeline import (
+        STEP_KINDS,
+        WorkflowPipeline,
+        WorkflowRunner,
+        WorkflowStep,
+        WorkflowStore,
+        WorkflowWatchPoller,
+        build_default_db_handlers,
+        evaluate_watch_triggers,
+        validate_pipeline,
+    )
+    from gui.tab_hardware import TabHardware
+    from gui.workflow_dialog import WorkflowPipelinesDialog
+
+    db = JobDatabase(str(tmp_path / "v7_task3.db"))
+    hw = HardwareManager(db=db, defer_probe=True)
+    # Inject heterogeneous mock GPUs + CPU fallback
+    hw.devices = [
+        GPUDevice(
+            index=0,
+            name="NVIDIA RTX Mock",
+            vendor="NVIDIA",
+            vram_total_mb=12288.0,
+            supported_codecs=["h264_nvenc"],
+            preferred_codec="h264_nvenc",
+            is_available=True,
+        ),
+        GPUDevice(
+            index=0,
+            name="AMD Radeon Mock",
+            vendor="AMD",
+            vram_total_mb=8192.0,
+            supported_codecs=["h264_amf"],
+            preferred_codec="h264_amf",
+            is_available=True,
+        ),
+        GPUDevice(
+            index=0,
+            name="Host CPU Processor",
+            vendor="CPU",
+            vram_total_mb=0.0,
+            supported_codecs=["libx264"],
+            preferred_codec="libx264",
+            is_available=True,
+        ),
+    ]
+    hw.query_nvidia_telemetry = lambda: []  # keep deterministic headless
+
+    sched = JobScheduler(db, hw, max_concurrent_jobs=1)
+    try:
+        # 1. Thermal Guard hysteresis + manual-vs-thermal pause isolation
+        j_hot = db.create_job({"name": "active_render", "input_file": str(tmp_path / "a.mp4")})
+        db.update_job(j_hot, status="running")
+        j_manual = db.create_job({"name": "manual_paused", "input_file": str(tmp_path / "b.mp4")})
+        db.update_job(j_manual, status="running")
+
+        h_hot = ActiveJobHandle(
+            job_id=j_hot,
+            thread=threading.current_thread(),
+            process_holder=[None],
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+        h_manual = ActiveJobHandle(
+            job_id=j_manual,
+            thread=threading.current_thread(),
+            process_holder=[None],
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+        with sched._lock:
+            sched._active_jobs[j_hot] = h_hot
+            sched._active_jobs[j_manual] = h_manual
+
+        # Pause j_manual explicitly via pause_job() -> must stay in _manual_paused_job_ids
+        assert sched.pause_job(j_manual) is True
+        assert j_manual in sched._manual_paused_job_ids
+        assert h_manual.pause_event.is_set() is True
+
+        # Inverted / equal resume_temp_c must enforce safe hysteresis (resume <= pause - 5.0 by default)
+        cfg = sched.set_thermal_guard(True, pause_temp_c=85.0, resume_temp_c=86.0)
+        assert cfg["pause_temp_c"] == 85.0
+        assert cfg["resume_temp_c"] == 80.0
+
+        # Feed 86.0C -> pauses active non-manual job only
+        r_pause = sched.check_thermal_policy({"cpu_temp_c": 86.0})
+        assert r_pause["action"] == "paused"
+        assert r_pause["throttled"] is True
+        assert sched._thermal_paused_job_ids == {j_hot}
+        assert j_manual not in sched._thermal_paused_job_ids
+        assert h_hot.pause_event.is_set() is True
+        assert db.get_job(j_hot)["status"] == "paused"
+
+        # Feed 83.0C (inside 80..85 hysteresis band) -> stays paused
+        r_hold = sched.check_thermal_policy({"gpu_devices": [{"device_name": "NVIDIA RTX Mock", "temp_c": 83.0}]})
+        assert r_hold["action"] == "hold_paused"
+        assert r_hold["throttled"] is True
+        assert h_hot.pause_event.is_set() is True
+        assert j_hot in sched._thermal_paused_job_ids
+
+        # Feed 79.0C (<= 80.0C) -> resumes thermal-paused job, keeps manual-paused job paused!
+        r_resume = sched.check_thermal_policy({"cpu_temp_c": 79.0})
+        assert r_resume["action"] == "resumed"
+        assert r_resume["throttled"] is False
+        assert r_resume["resumed_ids"] == [j_hot]
+        assert h_hot.pause_event.is_set() is False
+        assert db.get_job(j_hot)["status"] == "running"
+        assert h_manual.pause_event.is_set() is True
+        assert db.get_job(j_manual)["status"] == "paused"
+        assert j_manual in sched._manual_paused_job_ids
+
+        # User manually pauses a thermally paused job -> thermal resume must NOT overwrite it
+        assert sched.check_thermal_policy({"cpu_temp_c": 88.0})["action"] == "paused"
+        assert j_hot in sched._thermal_paused_job_ids
+        assert sched.pause_job(j_hot) is True
+        assert j_hot in sched._manual_paused_job_ids
+        assert j_hot not in sched._thermal_paused_job_ids
+        r_cool = sched.check_thermal_policy({"cpu_temp_c": 70.0})
+        assert r_cool["action"] == "resumed"
+        assert r_cool["resumed_ids"] == []
+        assert h_hot.pause_event.is_set() is True
+        assert db.get_job(j_hot)["status"] == "paused"
+
+        status = sched.thermal_guard_status()
+        assert status["enabled"] is True
+        assert status["throttled"] is False
+        assert status["last_temp_c"] == 70.0
+
+        # 2. Heterogeneous Multi-GPU encoder load balancing + explicit override + CPU fallback
+        pick1 = sched.select_balanced_encoder("Auto")
+        pick2 = sched.select_balanced_encoder("Auto")
+        pick3 = sched.select_balanced_encoder("Auto")
+        assert {pick1["vendor"], pick2["vendor"]} == {"NVIDIA", "AMD"}
+        assert pick3["vendor"] == pick1["vendor"]
+
+        # Active load forces selection onto idle GPU
+        hw.devices[0].active_jobs = 3
+        hw.devices[1].active_jobs = 0
+        assert sched.select_balanced_encoder("Auto")["vendor"] == "AMD"
+
+        # Explicit device choice overrides load balancing
+        forced_nv = sched.select_balanced_encoder("NVIDIA")
+        assert forced_nv["vendor"] == "NVIDIA"
+        assert forced_nv["codec"] == "h264_nvenc"
+        forced_cpu = sched.select_balanced_encoder("CPU")
+        assert forced_cpu["vendor"] == "CPU"
+        assert forced_cpu["codec"] == "libx264"
+
+        # 3. Workflow v2: new STEP_KINDS, context token substitution & persistence
+        for k in ("textwriter_append", "spreadsheet_append_row", "loop100_scene"):
+            assert k in STEP_KINDS
+
+        sample_out = tmp_path / "renders" / "clip_final.mp4"
+        sample_out.parent.mkdir(parents=True, exist_ok=True)
+        sample_out.write_bytes(b"mp4")
+        today_iso = datetime.date.today().isoformat()
+
+        handlers = build_default_db_handlers(db)
+        handlers["mp4auto_run"] = lambda st, log: {"output": str(sample_out), "job_count": 2}
+        down_calls = []
+
+        wf = WorkflowPipeline(
+            id="wf_v7_chain",
+            name="Render -> Notes -> Sheet -> Loop100",
+            steps=[
+                WorkflowStep(kind="mp4auto_run", label="Produce Clip", params={"cycles": 1}),
+                WorkflowStep(
+                    kind="textwriter_append",
+                    label="Log to Notes",
+                    params={
+                        "tab_title": "Render Log",
+                        "text": "{date} | {last_output} | {last_folder} | jobs={job_count}",
+                    },
+                ),
+                WorkflowStep(
+                    kind="spreadsheet_append_row",
+                    label="Log to Sheet",
+                    params={
+                        "workbook_name": "Render Metrics",
+                        "sheet_name": "Runs",
+                        "values": ["{date}", "{last_output}", "{last_folder}", "{job_count}"],
+                    },
+                ),
+                WorkflowStep(
+                    kind="loop100_scene",
+                    label="Stage Audio",
+                    params={"audio_path": "{last_output}", "player_count": 40, "volume_pct": 65, "loop_enabled": False},
+                ),
+            ],
+            watch_enabled=True,
+            watch_folder=str(tmp_path / "watch"),
+            watch_extensions=["mp4", ".wav"],
+        )
+        store = WorkflowStore(db)
+        store.upsert_pipeline(wf)
+        reloaded_wf = store.get_pipeline("wf_v7_chain")
+        assert reloaded_wf is not None
+        assert reloaded_wf.watch_enabled is True
+        assert reloaded_wf.watch_folder == str(tmp_path / "watch")
+        assert reloaded_wf.watch_config().normalized_extensions() == [".mp4", ".wav"]
+
+        report = WorkflowRunner.run_pipeline(reloaded_wf, handlers=handlers)
+        assert report.success is True
+        assert report.steps_completed == 4
+        # Saved template params must NOT have been mutated in place
+        assert "{last_output}" in reloaded_wf.steps[1].params["text"]
+
+        notes = json.loads(db.get_setting("textwriter_notes_json", "[]"))
+        log_tab = next(t for t in notes if t["title"] == "Render Log")
+        assert f"{today_iso} | {sample_out} | {sample_out.parent} | jobs=2" in log_tab["content"]
+
+        wb = load_workbook_from_db(db)
+        assert wb["name"] == "Render Metrics"
+        runs_sh = next(s for s in wb["sheets"] if s["name"] == "Runs")
+        assert runs_sh["cells"]["A1"]["raw"] == today_iso
+        assert runs_sh["cells"]["B1"]["raw"] == str(sample_out)
+        assert runs_sh["cells"]["C1"]["raw"] == str(sample_out.parent)
+        assert runs_sh["cells"]["D1"]["raw"] == "2"
+
+        loop_state = json.loads(db.get_setting("loop100_state", "{}"))
+        assert loop_state["last_audio_path"] == str(sample_out)
+        assert loop_state["player_count"] == 40
+        assert loop_state["volume_pct"] == 65
+        assert loop_state["loop_enabled"] is False
+
+        # 4. Step failure MUST halt downstream {last_output} step & never leak prior run output
+        fail_wf = WorkflowPipeline(
+            id="wf_fail",
+            name="Fail Propagation Test",
+            steps=[
+                WorkflowStep(kind="mp4auto_run", label="Broken Step", params={}),
+                WorkflowStep(
+                    kind="textwriter_append",
+                    label="Should Not Run",
+                    params={"tab_title": "Fail Log", "text": "LEAKED={last_output}"},
+                ),
+            ],
+        )
+        fail_handlers = dict(handlers)
+        fail_handlers["mp4auto_run"] = lambda st, log: (_ for _ in ()).throw(RuntimeError("encode boom"))
+        fail_handlers["textwriter_append"] = lambda st, log: (down_calls.append(st.params["text"]), {"ok": True})[1]
+        fail_report = WorkflowRunner.run_pipeline(fail_wf, handlers=fail_handlers)
+        assert fail_report.success is False
+        assert fail_report.steps_completed == 0
+        assert down_calls == []
+
+        # Handler returning {"error": "..."} also halts downstream cleanly
+        dict_err_handlers = dict(handlers)
+        dict_err_handlers["mp4auto_run"] = lambda st, log: {"error": "soft failure", "output": "stale.mp4"}
+        dict_err_handlers["textwriter_append"] = lambda st, log: (down_calls.append(st.params["text"]), {"ok": True})[1]
+        dict_err_report = WorkflowRunner.run_pipeline(fail_wf, handlers=dict_err_handlers)
+        assert dict_err_report.success is False
+        assert down_calls == []
+
+        # 5. Watch-folder stability poller ignores changing/first-seen files, triggers once stable
+        watch_dir = tmp_path / "watch"
+        watch_dir.mkdir(parents=True, exist_ok=True)
+        drop_vid = watch_dir / "incoming.mp4"
+        drop_vid.write_bytes(b"partial")
+        poller = WorkflowWatchPoller(min_stable_polls=2)
+        assert evaluate_watch_triggers([reloaded_wf], poller=poller) == []
+        triggers = evaluate_watch_triggers([reloaded_wf], poller=poller)
+        assert len(triggers) == 1
+        assert triggers[0]["pipeline_id"] == "wf_v7_chain"
+        assert triggers[0]["file_path"] == str(drop_vid)
+        # Already triggered file must not fire again
+        assert evaluate_watch_triggers([reloaded_wf], poller=poller) == []
+
+        # 6. TabHardware Thermal Guard controls + persistence (offscreen)
+        hw_tab = TabHardware(hw, db)
+        try:
+            assert hasattr(hw_tab, "chk_thermal_guard")
+            assert hasattr(hw_tab, "spin_thermal_pause")
+            assert hasattr(hw_tab, "lbl_thermal_resume")
+            assert hasattr(hw_tab, "badge_thermal_policy")
+            hw_tab.chk_thermal_guard.setChecked(True)
+            hw_tab.spin_thermal_pause.setValue(87)
+            assert db.get_setting("thermal_guard_enabled") == "1"
+            assert db.get_setting("thermal_pause_temp_c") == "87"
+            assert db.get_setting("thermal_guard_temp_c") == "87"
+            assert "82" in hw_tab.lbl_thermal_resume.text()
+            hw_tab.update_thermal_policy_status({"enabled": True, "throttled": True, "temp_c": 88.5, "source": "CPU", "reason": "hot"})
+            assert "THROTTL" in hw_tab.badge_thermal_policy.text().upper()
+        finally:
+            hw_tab.close()
+
+        # 7. WorkflowPipelinesDialog new steps, token chips, watch controls & Dry-Run validation (offscreen)
+        dlg = WorkflowPipelinesDialog(db=db, handlers=handlers)
+        try:
+            combo_kinds = [dlg.combo_step_kind.itemData(i) for i in range(dlg.combo_step_kind.count())]
+            assert "textwriter_append" in combo_kinds
+            assert "spreadsheet_append_row" in combo_kinds
+            assert "loop100_scene" in combo_kinds
+            assert hasattr(dlg, "btn_validate_pipeline")
+            assert hasattr(dlg, "chk_watch_enabled")
+            assert hasattr(dlg, "edit_watch_folder")
+            assert hasattr(dlg, "edit_watch_exts")
+            assert set(dlg._token_buttons.keys()) == {"{last_output}", "{last_folder}", "{date}", "{job_count}"}
+
+            dry = validate_pipeline(reloaded_wf, known_handlers=handlers.keys())
+            assert dry["valid"] is True
+            assert "{last_output}" in dry["tokens_used"]
+            assert dlg.validate_current_pipeline()["valid"] is True
+        finally:
+            dlg.close()
+    finally:
+        with sched._lock:
+            sched._active_jobs.clear()
+        sched.shutdown()
+        hw.close()
+        db.close()

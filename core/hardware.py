@@ -1162,22 +1162,32 @@ class HardwareManager:
         return val if val >= 5.0 else None
 
     @staticmethod
-    def evaluate_thermal_guard(
-        telem: Optional[HardwareTelemetry],
-        threshold_c: float = 85.0,
-        hysteresis_c: float = 5.0,
-        currently_paused: bool = False,
-    ) -> Tuple[bool, str]:
-        """Evaluate CPU/GPU temperature guard with hysteresis; returns ``(should_pause, reason)``."""
+    def extract_max_temperature(telem: Any) -> Tuple[Optional[float], str]:
+        """Extract ``(max_temp_c, source_label)`` across HardwareTelemetry objects or telemetry dicts."""
         if telem is None:
-            return False, ""
+            return None, ""
 
         temps: List[Tuple[str, float]] = []
-        cpu_val = HardwareManager._valid_temp(getattr(telem, "cpu_temp_c", None))
-        if cpu_val is not None:
-            temps.append(("CPU", cpu_val))
+        if isinstance(telem, dict):
+            for key, default_lbl in (
+                ("cpu_temp_c", "CPU"),
+                ("cpu_temp", "CPU"),
+                ("gpu_temp_c", "GPU"),
+                ("gpu_temp", "GPU"),
+                ("temp_c", "GPU"),
+                ("max_temp_c", "Sensor"),
+            ):
+                val = HardwareManager._valid_temp(telem.get(key))
+                if val is not None:
+                    temps.append((default_lbl, val))
+            gpu_list = telem.get("gpu_devices") or ()
+        else:
+            cpu_val = HardwareManager._valid_temp(getattr(telem, "cpu_temp_c", None))
+            if cpu_val is not None:
+                temps.append(("CPU", cpu_val))
+            gpu_list = getattr(telem, "gpu_devices", None) or ()
 
-        for idx, gpu in enumerate(getattr(telem, "gpu_devices", None) or ()):
+        for idx, gpu in enumerate(gpu_list):
             if not isinstance(gpu, dict):
                 continue
             gpu_val = HardwareManager._valid_temp(gpu.get("temp_c"))
@@ -1186,11 +1196,44 @@ class HardwareManager:
                 temps.append((label, gpu_val))
 
         if not temps:
+            return None, ""
+        hottest_src, max_temp = max(temps, key=lambda item: item[1])
+        return max_temp, hottest_src
+
+    def encoder_inventory_summary(self) -> List[Dict[str, Any]]:
+        """Return a structured summary of detected multi-GPU and CPU encoders."""
+        summary: List[Dict[str, Any]] = []
+        for d in self.devices:
+            summary.append(
+                {
+                    "index": d.index,
+                    "name": d.name,
+                    "vendor": d.vendor,
+                    "preferred_codec": d.preferred_codec,
+                    "supported_codecs": list(d.supported_codecs),
+                    "active_jobs": int(d.active_jobs),
+                    "is_available": bool(d.is_available),
+                }
+            )
+        return summary
+
+    @staticmethod
+    def evaluate_thermal_guard(
+        telem: Any,
+        threshold_c: float = 85.0,
+        hysteresis_c: float = 5.0,
+        currently_paused: bool = False,
+    ) -> Tuple[bool, str]:
+        """Evaluate CPU/GPU temperature guard with hysteresis; returns ``(should_pause, reason)``."""
+        if telem is None:
+            return False, ""
+
+        max_temp, hottest_src = HardwareManager.extract_max_temperature(telem)
+        if max_temp is None:
             if currently_paused:
                 return False, "No active thermal sensors (> 0°C); resuming"
             return False, ""
 
-        hottest_src, max_temp = max(temps, key=lambda item: item[1])
         limit = float(threshold_c)
         resume_limit = limit - max(0.0, float(hysteresis_c))
 

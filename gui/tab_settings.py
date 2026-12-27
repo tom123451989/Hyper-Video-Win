@@ -325,8 +325,13 @@ class TabSettings(QWidget):
         self.chk_thermal_guard.setChecked(
             self._parse_bool_setting(self.db.get_setting("thermal_guard_enabled", "0"), False)
         )
+        raw_temp = (
+            self.db.get_setting("thermal_pause_temp_c", None)
+            or self.db.get_setting("thermal_guard_temp_c", None)
+            or "85"
+        )
         try:
-            temp_val = int(self.db.get_setting("thermal_guard_temp_c", "85") or "85")
+            temp_val = int(float(raw_temp))
         except (TypeError, ValueError):
             temp_val = 85
         self.spin_thermal_temp.setValue(max(65, min(105, temp_val)))
@@ -412,6 +417,7 @@ class TabSettings(QWidget):
         self.db.set_setting("minimize_to_tray", "1" if self.chk_minimize_to_tray.isChecked() else "0")
         self.db.set_setting("thermal_guard_enabled", "1" if self.chk_thermal_guard.isChecked() else "0")
         self.db.set_setting("thermal_guard_temp_c", str(self.spin_thermal_temp.value()))
+        self.db.set_setting("thermal_pause_temp_c", str(self.spin_thermal_temp.value()))
         self._on_mica_toggled(self.chk_mica_backdrop.isChecked())
         self._on_reduce_motion_toggled(self.chk_reduce_motion.isChecked())
         startup = (self.combo_startup.currentData() or "welcome").lower()

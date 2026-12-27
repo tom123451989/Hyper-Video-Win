@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 from collections import deque
-from typing import Deque, Optional, Sequence, Tuple
+from typing import Any, Deque, Dict, Optional, Sequence, Tuple
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
-    QTableWidget, QTableWidgetItem, QHeaderView, QFrame, QSizePolicy
+    QTableWidget, QTableWidgetItem, QHeaderView, QSizePolicy,
+    QCheckBox, QSlider, QSpinBox
 )
 from PySide6.QtCore import Qt, Signal, QPointF, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
@@ -281,6 +282,7 @@ class TelemetrySparklineWidget(QWidget):
 
 class TabHardware(QWidget):
     refresh_requested = Signal()
+    thermal_guard_changed = Signal(bool, int)
 
     def __init__(
         self,
@@ -334,6 +336,45 @@ class TabHardware(QWidget):
         card_sparklines.add_widget(self.sparkline_widget)
         layout.addWidget(card_sparklines)
 
+        # 1c. Thermal Guard Policy Card (hysteresis-protected auto-pause)
+        card_thermal = FluentCard(
+            "🛡️ Thermal Guard Policy",
+            "Auto-pause active encodes at threshold with 5°C cooldown hysteresis",
+        )
+        thermal_row = QHBoxLayout()
+        thermal_row.setSpacing(SPACING["sm"])
+
+        self.chk_thermal_guard = QCheckBox("Enable Thermal Guard")
+        self.chk_thermal_guard.toggled.connect(self._on_thermal_guard_toggled)
+        thermal_row.addWidget(self.chk_thermal_guard)
+
+        thermal_row.addSpacing(SPACING["sm"])
+        lbl_pause = QLabel("Pause at:")
+        thermal_row.addWidget(lbl_pause)
+
+        self.slider_thermal_pause = QSlider(Qt.Horizontal)
+        self.slider_thermal_pause.setRange(65, 105)
+        self.slider_thermal_pause.setMinimumWidth(120)
+        self.slider_thermal_pause.valueChanged.connect(self._on_thermal_slider_changed)
+        thermal_row.addWidget(self.slider_thermal_pause, 1)
+
+        self.spin_thermal_pause = QSpinBox()
+        self.spin_thermal_pause.setRange(65, 105)
+        self.spin_thermal_pause.setSuffix(" °C")
+        self.spin_thermal_pause.valueChanged.connect(self._on_thermal_spin_changed)
+        thermal_row.addWidget(self.spin_thermal_pause)
+
+        self.lbl_thermal_resume = QLabel("Resume at ≤ 80 °C (5°C hysteresis)")
+        self.lbl_thermal_resume.setObjectName("CardSub")
+        thermal_row.addWidget(self.lbl_thermal_resume)
+
+        self.badge_thermal_policy = StatusBadge("queued")
+        self.badge_thermal_policy.setMinimumWidth(92)
+        thermal_row.addWidget(self.badge_thermal_policy)
+
+        card_thermal.add_layout(thermal_row)
+        layout.addWidget(card_thermal)
+
         # 2. Detected Compute Devices Card
         card_devices = FluentCard("🖥️ Detected Acceleration Devices", "Hardware encoders and multi-GPU scheduling targets")
 
@@ -357,7 +398,97 @@ class TabHardware(QWidget):
 
         layout.addWidget(card_devices, 1)
 
+        self._load_thermal_guard_from_db()
         self.refresh_devices_table()
+
+    @staticmethod
+    def _parse_bool_setting(raw: Optional[str], default: bool = False) -> bool:
+        if raw is None:
+            return default
+        return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+    def _load_thermal_guard_from_db(self) -> None:
+        enabled = self._parse_bool_setting(self.db.get_setting("thermal_guard_enabled", "0"), False)
+        raw_temp = (
+            self.db.get_setting("thermal_pause_temp_c", None)
+            or self.db.get_setting("thermal_guard_temp_c", None)
+            or "85"
+        )
+        try:
+            temp_val = int(float(raw_temp))
+        except (TypeError, ValueError):
+            temp_val = 85
+        temp_val = max(65, min(105, temp_val))
+
+        self.chk_thermal_guard.blockSignals(True)
+        self.slider_thermal_pause.blockSignals(True)
+        self.spin_thermal_pause.blockSignals(True)
+        self.chk_thermal_guard.setChecked(enabled)
+        self.slider_thermal_pause.setValue(temp_val)
+        self.spin_thermal_pause.setValue(temp_val)
+        self.chk_thermal_guard.blockSignals(False)
+        self.slider_thermal_pause.blockSignals(False)
+        self.spin_thermal_pause.blockSignals(False)
+
+        self._update_resume_readout(temp_val)
+        self.update_thermal_policy_status({"enabled": enabled, "throttled": False})
+
+    def reload_thermal_guard_from_db(self) -> None:
+        """Reload Thermal Guard controls from SQLite without emitting redundant saves."""
+        self._load_thermal_guard_from_db()
+
+    def _update_resume_readout(self, pause_temp_c: int) -> None:
+        resume_c = pause_temp_c - 5
+        self.lbl_thermal_resume.setText(f"Resume at ≤ {resume_c} °C (5°C hysteresis)")
+
+    def _persist_thermal_guard(self, enabled: bool, pause_temp_c: int) -> None:
+        clamped = max(65, min(105, int(pause_temp_c)))
+        self.db.set_setting("thermal_guard_enabled", "1" if enabled else "0")
+        self.db.set_setting("thermal_pause_temp_c", str(clamped))
+        self.db.set_setting("thermal_guard_temp_c", str(clamped))
+        self._update_resume_readout(clamped)
+        self.update_thermal_policy_status({"enabled": enabled, "throttled": False})
+        self.thermal_guard_changed.emit(bool(enabled), clamped)
+
+    def _on_thermal_guard_toggled(self, checked: bool) -> None:
+        self._persist_thermal_guard(bool(checked), self.spin_thermal_pause.value())
+
+    def _on_thermal_slider_changed(self, value: int) -> None:
+        self.spin_thermal_pause.blockSignals(True)
+        self.spin_thermal_pause.setValue(value)
+        self.spin_thermal_pause.blockSignals(False)
+        self._persist_thermal_guard(self.chk_thermal_guard.isChecked(), value)
+
+    def _on_thermal_spin_changed(self, value: int) -> None:
+        self.slider_thermal_pause.blockSignals(True)
+        self.slider_thermal_pause.setValue(value)
+        self.slider_thermal_pause.blockSignals(False)
+        self._persist_thermal_guard(self.chk_thermal_guard.isChecked(), value)
+
+    def update_thermal_policy_status(self, policy: Dict[str, Any]) -> None:
+        """Update the live Thermal Guard badge and tooltip from scheduler policy output."""
+        enabled = bool(policy.get("enabled", self.chk_thermal_guard.isChecked()))
+        throttled = bool(policy.get("throttled", policy.get("paused", False)))
+        temp_c = policy.get("temp_c")
+        src = str(policy.get("source") or "").strip()
+        reason = str(policy.get("reason") or "").strip()
+
+        if not enabled:
+            self.badge_thermal_policy.set_status("queued")
+            self.badge_thermal_policy.setText("OFF")
+        elif throttled:
+            self.badge_thermal_policy.set_status("paused")
+            self.badge_thermal_policy.setText("THROTTLED")
+        else:
+            self.badge_thermal_policy.set_status("completed")
+            self.badge_thermal_policy.setText("NORMAL")
+
+        if reason:
+            self.badge_thermal_policy.setToolTip(reason)
+        elif temp_c is not None and src:
+            self.badge_thermal_policy.setToolTip(f"{src}: {float(temp_c):.1f}°C")
+        else:
+            self.badge_thermal_policy.setToolTip("Thermal Guard policy status")
 
     @staticmethod
     def _fmt_temp(temp_c) -> str:

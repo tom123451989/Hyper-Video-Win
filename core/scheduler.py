@@ -4,6 +4,7 @@ for Hyper Video Win.
 
 from __future__ import annotations
 import json
+import math
 import os
 import re
 import shutil
@@ -11,7 +12,7 @@ import tempfile
 import time
 import threading
 import queue
-from typing import Dict, Any, Optional, Callable, List, Set
+from typing import Dict, Any, Optional, Callable, List, Set, Tuple
 from dataclasses import dataclass
 
 from core.database import JobDatabase
@@ -48,6 +49,20 @@ class JobScheduler:
         self._queue: queue.Queue[str] = queue.Queue()
         self._workers: List[threading.Thread] = []
         self._stop_workers = threading.Event()
+
+        # Thermal Guard policy state (hysteresis prevents throttling oscillation)
+        self._thermal_guard_enabled: bool = False
+        self._thermal_pause_temp_c: float = 85.0
+        self._thermal_resume_temp_c: float = 80.0
+        self._thermal_paused_active: bool = False
+        self._thermal_last_temp_c: Optional[float] = None
+        self._thermal_last_source: str = ""
+        self._thermal_last_action: str = "idle"
+        self._thermal_last_reason: str = ""
+
+        # Heterogeneous multi-GPU encoder load-balancing sequence tracker
+        self._dispatch_seq: int = 0
+        self._last_dispatch_seq: Dict[Tuple[str, int, str], int] = {}
 
         # Callbacks for GUI event subscription
         self.on_job_started: Optional[Callable[[str], None]] = None
@@ -115,8 +130,8 @@ class JobScheduler:
             self.db.update_job(job_id, status="queued")
             self._enqueue_if_absent(job_id)
 
-    def pause_job(self, job_id: str) -> bool:
-        """Pause job actively in-flight or held in queue."""
+    def _pause_job_impl(self, job_id: str, mark_manual: bool = True) -> bool:
+        """Internal pause helper preserving manual-vs-thermal bucket isolation."""
         with self._lock:
             handle = self._active_jobs.get(job_id)
             if handle:
@@ -124,18 +139,29 @@ class JobScheduler:
                 if controller:
                     controller.pause()
                 handle.pause_event.set()
+                if mark_manual:
+                    self._thermal_paused_job_ids.discard(job_id)
+                    self._manual_paused_job_ids.add(job_id)
                 self.db.update_job(job_id, status="paused")
                 if self.on_job_paused:
                     self.on_job_paused(job_id)
                 return True
             else:
                 job = self.db.get_job(job_id)
-                if job and job["status"] in ("queued", "running"):
-                    self.db.update_job(job_id, status="paused")
-                    if self.on_job_paused:
-                        self.on_job_paused(job_id)
+                if job and job["status"] in ("queued", "running", "paused"):
+                    if mark_manual:
+                        self._thermal_paused_job_ids.discard(job_id)
+                        self._manual_paused_job_ids.add(job_id)
+                    if job["status"] != "paused":
+                        self.db.update_job(job_id, status="paused")
+                        if self.on_job_paused:
+                            self.on_job_paused(job_id)
                     return True
         return False
+
+    def pause_job(self, job_id: str) -> bool:
+        """Pause job actively in-flight or held in queue (recorded as manual pause)."""
+        return self._pause_job_impl(job_id, mark_manual=True)
 
     def resume_job(self, job_id: str) -> bool:
         """Resume a paused job."""
@@ -164,26 +190,32 @@ class JobScheduler:
 
     def _pause_active_into(self, bucket: Set[str]) -> List[str]:
         """Pause all currently running (non-paused) active jobs and track them in ``bucket``."""
+        is_thermal = bucket is self._thermal_paused_job_ids
         paused_ids: List[str] = []
         with self._lock:
             for job_id, handle in list(self._active_jobs.items()):
                 if handle.pause_event.is_set() or handle.cancel_event.is_set():
                     continue
+                if is_thermal and job_id in self._manual_paused_job_ids:
+                    continue
                 job = self.db.get_job(job_id)
                 if job and job.get("status") == "paused":
                     continue
-                if self.pause_job(job_id):
+                if self._pause_job_impl(job_id, mark_manual=not is_thermal):
                     bucket.add(job_id)
                     paused_ids.append(job_id)
         return paused_ids
 
     def _resume_tracked_from(self, bucket: Set[str]) -> List[str]:
         """Resume only paused jobs currently recorded in ``bucket``."""
+        is_thermal = bucket is self._thermal_paused_job_ids
         resumed_ids: List[str] = []
         with self._lock:
             targets = list(bucket)
             bucket.clear()
             for job_id in targets:
+                if is_thermal and job_id in self._manual_paused_job_ids:
+                    continue
                 handle = self._active_jobs.get(job_id)
                 if handle is not None:
                     if not handle.pause_event.is_set() or handle.cancel_event.is_set():
@@ -195,6 +227,194 @@ class JobScheduler:
                 if self.resume_job(job_id):
                     resumed_ids.append(job_id)
         return resumed_ids
+
+    def set_thermal_guard(
+        self,
+        enabled: bool,
+        pause_temp_c: float = 85.0,
+        resume_temp_c: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Configure Thermal Guard threshold and enforced cooldown hysteresis bounds."""
+        try:
+            pause = float(pause_temp_c)
+        except (TypeError, ValueError):
+            pause = 85.0
+        if not math.isfinite(pause):
+            pause = 85.0
+        pause = round(max(50.0, min(115.0, pause)), 1)
+        default_resume = round(pause - 5.0, 1)
+
+        if resume_temp_c is None:
+            resume = default_resume
+        else:
+            try:
+                cand = float(resume_temp_c)
+            except (TypeError, ValueError):
+                cand = default_resume
+            # Enforce positive hysteresis gap (fallback to 5.0C band on inverted/tight bounds)
+            if not math.isfinite(cand) or cand >= pause - 1.0:
+                resume = default_resume
+            else:
+                resume = round(max(20.0, cand), 1)
+
+        with self._lock:
+            self._thermal_guard_enabled = bool(enabled)
+            self._thermal_pause_temp_c = pause
+            self._thermal_resume_temp_c = resume
+            if not self._thermal_guard_enabled and (self._thermal_paused_active or self._thermal_paused_job_ids):
+                self._thermal_paused_active = False
+                resumed = self.resume_thermal_paused()
+                self._thermal_last_action = "disabled_resume"
+                self._thermal_last_reason = f"Thermal Guard disabled; resumed {len(resumed)} job(s)"
+            return self.thermal_guard_status()
+
+    def thermal_guard_status(self) -> Dict[str, Any]:
+        """Return a thread-safe snapshot of Thermal Guard policy and paused buckets."""
+        with self._lock:
+            return {
+                "enabled": self._thermal_guard_enabled,
+                "pause_temp_c": self._thermal_pause_temp_c,
+                "resume_temp_c": self._thermal_resume_temp_c,
+                "hysteresis_c": round(self._thermal_pause_temp_c - self._thermal_resume_temp_c, 1),
+                "throttled": self._thermal_paused_active,
+                "paused": self._thermal_paused_active,
+                "thermal_paused_job_ids": sorted(self._thermal_paused_job_ids),
+                "manual_paused_job_ids": sorted(self._manual_paused_job_ids),
+                "last_temp_c": self._thermal_last_temp_c,
+                "last_source": self._thermal_last_source,
+                "last_action": self._thermal_last_action,
+                "last_reason": self._thermal_last_reason,
+            }
+
+    def check_thermal_policy(self, telemetry: Optional[Any] = None) -> Dict[str, Any]:
+        """Evaluate thermal telemetry against hysteresis bounds and pause/resume thermal jobs only."""
+        sample = telemetry
+        if sample is None and self.hardware_mgr is not None:
+            sample = self.hardware_mgr.get_hardware_telemetry()
+
+        max_temp, src = HardwareManager.extract_max_temperature(sample)
+        with self._lock:
+            self._thermal_last_temp_c = max_temp
+            self._thermal_last_source = src
+            paused_ids: List[str] = []
+            resumed_ids: List[str] = []
+
+            if not self._thermal_guard_enabled:
+                if self._thermal_paused_active or self._thermal_paused_job_ids:
+                    self._thermal_paused_active = False
+                    resumed_ids = self.resume_thermal_paused()
+                    action = "resumed"
+                    reason = f"Thermal Guard disabled; resumed {len(resumed_ids)} job(s)"
+                else:
+                    action = "disabled"
+                    reason = ""
+            else:
+                hysteresis_c = max(0.0, self._thermal_pause_temp_c - self._thermal_resume_temp_c)
+                should_pause, reason = HardwareManager.evaluate_thermal_guard(
+                    sample,
+                    threshold_c=self._thermal_pause_temp_c,
+                    hysteresis_c=hysteresis_c,
+                    currently_paused=self._thermal_paused_active,
+                )
+                if should_pause and not self._thermal_paused_active:
+                    self._thermal_paused_active = True
+                    paused_ids = self.pause_all_active()
+                    action = "paused"
+                elif should_pause and self._thermal_paused_active:
+                    paused_ids = self.pause_all_active()
+                    action = "hold_paused"
+                elif not should_pause and self._thermal_paused_active:
+                    self._thermal_paused_active = False
+                    resumed_ids = self.resume_thermal_paused()
+                    action = "resumed"
+                else:
+                    action = "normal"
+
+            self._thermal_last_action = action
+            self._thermal_last_reason = reason
+            snap = self.thermal_guard_status()
+            snap.update(
+                {
+                    "action": action,
+                    "reason": reason,
+                    "temp_c": max_temp,
+                    "source": src,
+                    "paused_ids": paused_ids,
+                    "resumed_ids": resumed_ids,
+                }
+            )
+            return snap
+
+    def select_balanced_encoder(
+        self,
+        requested_device: Optional[str] = None,
+        requested_codec: str = "auto",
+    ) -> Dict[str, Any]:
+        """Select a GPU/CPU encoder balancing active load across heterogeneous distinct GPUs."""
+        pref = str(requested_device or "Auto").strip() or "Auto"
+        req_codec = str(requested_codec or "auto").strip() or "auto"
+
+        with self._lock:
+            devices = list(getattr(self.hardware_mgr, "devices", None) or ())
+            if not devices:
+                device = self.hardware_mgr.get_cpu_device()
+            else:
+                selected: Optional[GPUDevice] = None
+                if pref.lower() != "auto":
+                    pref_l = pref.lower()
+                    for d in devices:
+                        dev_tag = f"{d.vendor}:{d.index}".lower()
+                        gpu_tag = f"gpu {d.index}".lower()
+                        if (
+                            pref_l == dev_tag
+                            or pref_l == gpu_tag
+                            or pref_l in d.display_name.lower()
+                            or pref_l in d.name.lower()
+                            or pref_l in d.vendor.lower()
+                        ):
+                            selected = d
+                            break
+
+                if selected is not None:
+                    device = selected
+                else:
+                    hw_gpus = [d for d in devices if d.vendor != "CPU" and d.is_available]
+                    if hw_gpus:
+                        nv_util: Dict[str, float] = {}
+                        try:
+                            nv_metrics = self.hardware_mgr.query_nvidia_telemetry() or []
+                            nv_util = {
+                                str(m.get("device_id")): float(m.get("enc_util", 0.0) or 0.0)
+                                for m in nv_metrics
+                                if isinstance(m, dict)
+                            }
+                        except Exception:
+                            nv_util = {}
+
+                        def _sort_key(d: GPUDevice) -> Tuple[int, float, int]:
+                            dev_key = (d.vendor, d.index, d.name)
+                            enc_load = nv_util.get(str(d.index), 0.0) if d.vendor == "NVIDIA" else 0.0
+                            return (int(d.active_jobs), enc_load, self._last_dispatch_seq.get(dev_key, -1))
+
+                        hw_gpus.sort(key=_sort_key)
+                        device = hw_gpus[0]
+                        self._dispatch_seq += 1
+                        self._last_dispatch_seq[(device.vendor, device.index, device.name)] = self._dispatch_seq
+                    else:
+                        cpu_devs = [d for d in devices if d.vendor == "CPU"]
+                        device = cpu_devs[0] if cpu_devs else devices[-1]
+
+            codec = device.preferred_codec if req_codec == "auto" else req_codec
+            return {
+                "device": device,
+                "device_key": f"{device.vendor}:{device.index}",
+                "vendor": device.vendor,
+                "index": device.index,
+                "name": device.name,
+                "codec": codec,
+                "gpu_index": device.index if device.vendor == "NVIDIA" else None,
+                "display_name": device.display_name,
+            }
 
     def pause_all_active(self) -> List[str]:
         """Pause all active running jobs for Thermal Guard without touching manual pauses."""
@@ -272,18 +492,15 @@ class JobScheduler:
         if self.on_job_started:
             self.on_job_started(job_id)
 
-        # 1. Device assignment & Multi-GPU scheduling
+        # 1. Device assignment & heterogeneous Multi-GPU load-balanced scheduling
         assigned_pref = job.get("assigned_gpu", "Auto")
-        device = self.hardware_mgr.select_best_device(assigned_pref)
-        device.active_jobs += 1
-        gpu_idx = device.index if device.vendor == "NVIDIA" else None
-
-        # Determine codec to use
         req_codec = job.get("codec", "auto")
-        if req_codec == "auto":
-            codec = device.preferred_codec
-        else:
-            codec = req_codec
+        with self._lock:
+            selection = self.select_balanced_encoder(assigned_pref, requested_codec=req_codec)
+            device = selection["device"]
+            device.active_jobs += 1
+        gpu_idx = selection["gpu_index"]
+        codec = selection["codec"]
 
         # 2. Setup workspace / scratch directory
         temp_dir = job.get("temp_dir")
@@ -507,8 +724,8 @@ class JobScheduler:
         except Exception as e:
             self._handle_job_error(job_id, str(e))
         finally:
-            device.active_jobs = max(0, device.active_jobs - 1)
             with self._lock:
+                device.active_jobs = max(0, device.active_jobs - 1)
                 self._active_jobs.pop(job_id, None)
                 self._thermal_paused_job_ids.discard(job_id)
                 self._manual_paused_job_ids.discard(job_id)
