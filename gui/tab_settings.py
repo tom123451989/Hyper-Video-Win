@@ -17,7 +17,7 @@ from PySide6.QtGui import QDesktopServices
 from core.database import JobDatabase
 from core.process_utils import find_ffmpeg_binary, open_path
 from gui.components import FluentCard, sync_theme_selector
-from gui.theme import THEME_CHOICES
+from gui.theme import THEME_CHOICES, set_mica_enabled, set_reduced_motion
 
 STARTUP_CHOICES = [
     ("Welcome Screen (Default)", "welcome"),
@@ -38,6 +38,8 @@ STARTUP_CHOICES = [
 class TabSettings(QWidget):
     settings_saved = Signal()
     theme_changed = Signal(str)
+    mica_changed = Signal(bool)
+    reduce_motion_changed = Signal(bool)
     global_db_import_requested = Signal()
     global_db_export_requested = Signal()
     _update_checked = Signal(dict)
@@ -158,6 +160,17 @@ class TabSettings(QWidget):
         startup_row.addWidget(self.combo_startup)
         startup_row.addStretch()
         card_theme.add_layout(startup_row)
+
+        self.chk_mica_backdrop = QCheckBox("Enable Windows 11 Mica / Acrylic Backdrop")
+        self.chk_mica_backdrop.setToolTip(
+            "Applies native DWMWA_SYSTEMBACKDROP_TYPE (Mica / Acrylic) on Windows 11 22H2+ safely; no-op elsewhere."
+        )
+        self.chk_reduce_motion = QCheckBox("Reduce Motion (disable non-essential UI transition animations)")
+        self._load_visual_prefs_fields()
+        self.chk_mica_backdrop.toggled.connect(self._on_mica_toggled)
+        self.chk_reduce_motion.toggled.connect(self._on_reduce_motion_toggled)
+        card_theme.add_widget(self.chk_mica_backdrop)
+        card_theme.add_widget(self.chk_reduce_motion)
 
         scroll_layout.addWidget(card_theme)
 
@@ -318,6 +331,16 @@ class TabSettings(QWidget):
             temp_val = 85
         self.spin_thermal_temp.setValue(max(65, min(105, temp_val)))
 
+    def _load_visual_prefs_fields(self) -> None:
+        mica_on = self._parse_bool_setting(self.db.get_setting("app_mica_backdrop", "0"), False)
+        reduce_on = self._parse_bool_setting(self.db.get_setting("app_reduce_motion", "0"), False)
+        self.chk_mica_backdrop.blockSignals(True)
+        self.chk_reduce_motion.blockSignals(True)
+        self.chk_mica_backdrop.setChecked(mica_on)
+        self.chk_reduce_motion.setChecked(reduce_on)
+        self.chk_mica_backdrop.blockSignals(False)
+        self.chk_reduce_motion.blockSignals(False)
+
     def reload_from_db(self) -> None:
         """Refresh UI fields cleanly from database without overwriting settings."""
         self.spin_concurrency.setValue(int(self.db.get_setting("max_concurrent_jobs", "2") or "2"))
@@ -326,6 +349,7 @@ class TabSettings(QWidget):
         self.edit_ffmpeg.setText(self.db.get_setting("ffmpeg_path", "") or find_ffmpeg_binary("ffmpeg"))
         self.edit_probe.setText(self.db.get_setting("ffprobe_path", "") or find_ffmpeg_binary("ffprobe"))
         self._load_tray_thermal_fields()
+        self._load_visual_prefs_fields()
         saved_theme = (self.db.get_setting("theme", "dark") or "dark").lower()
         self.combo_theme.blockSignals(True)
         sync_theme_selector(self.combo_theme, saved_theme)
@@ -369,6 +393,16 @@ class TabSettings(QWidget):
         self.db.set_setting("theme", theme)
         self.theme_changed.emit(theme)
 
+    def _on_mica_toggled(self, checked: bool) -> None:
+        self.db.set_setting("app_mica_backdrop", "1" if checked else "0")
+        set_mica_enabled(checked)
+        self.mica_changed.emit(bool(checked))
+
+    def _on_reduce_motion_toggled(self, checked: bool) -> None:
+        self.db.set_setting("app_reduce_motion", "1" if checked else "0")
+        set_reduced_motion(checked)
+        self.reduce_motion_changed.emit(bool(checked))
+
     def _save_settings(self, _checked: bool = False, silent: bool = False) -> None:
         self.db.set_setting("max_concurrent_jobs", str(self.spin_concurrency.value()))
         self.db.set_setting("disk_safety_margin_gb", str(self.spin_margin.value()))
@@ -378,6 +412,8 @@ class TabSettings(QWidget):
         self.db.set_setting("minimize_to_tray", "1" if self.chk_minimize_to_tray.isChecked() else "0")
         self.db.set_setting("thermal_guard_enabled", "1" if self.chk_thermal_guard.isChecked() else "0")
         self.db.set_setting("thermal_guard_temp_c", str(self.spin_thermal_temp.value()))
+        self._on_mica_toggled(self.chk_mica_backdrop.isChecked())
+        self._on_reduce_motion_toggled(self.chk_reduce_motion.isChecked())
         startup = (self.combo_startup.currentData() or "welcome").lower()
         self.db.set_setting("startup_target", startup)
         theme = (self.combo_theme.currentData() or "dark").lower()

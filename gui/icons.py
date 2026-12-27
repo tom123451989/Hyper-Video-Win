@@ -135,6 +135,27 @@ _EXTRA_SVG_PATHS: Dict[str, str] = {
     "globe": '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/>',
     "sliders": '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/>',
     "bolt": '<polygon points="13,2 4,14 11,14 10,22 20,10 13,10"/>',
+    "layout_split_v": (
+        '<rect x="3" y="4" width="18" height="16" rx="2"/>'
+        '<path d="M3 12h18"/>'
+    ),
+    "layout_cockpit": (
+        '<rect x="3" y="4" width="18" height="16" rx="2"/>'
+        '<path d="M12 4v16M12 12h9"/>'
+    ),
+    "layout_quad": (
+        '<rect x="3" y="4" width="18" height="16" rx="2"/>'
+        '<path d="M12 4v16M3 12h18"/>'
+    ),
+    "shelf": (
+        '<path d="M3 7h18v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>'
+        '<path d="M3 13h5l2 3h4l2-3h5M7 3h10"/>'
+    ),
+    "scene": (
+        '<rect x="3" y="6" width="14" height="14" rx="2"/>'
+        '<path d="M7 6V4.5A1.5 1.5 0 0 1 8.5 3h11A1.5 1.5 0 0 1 21 4.5v11a1.5 1.5 0 0 1-1.5 1.5H17"/>'
+        '<path d="M7 11h6M7 15h4"/>'
+    ),
 }
 
 _PIXMAP_CACHE: Dict[Tuple[str, str, int, float], QPixmap] = {}

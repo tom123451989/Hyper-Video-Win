@@ -7,7 +7,10 @@ using compact compiled QSS from ``ThemeTokens`` with zero CPU drop-shadow raster
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+import os
+import sys
+import threading
+from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtWidgets import QFrame, QWidget
 
@@ -368,6 +371,57 @@ THEME_TOKENS: Dict[str, ThemeTokens] = {
 
 _COMPILED_QSS_CACHE: Dict[Tuple[str, str], str] = {}
 _ACTIVE_ACCENT_HEX: Optional[str] = None
+_RUNTIME_LOCK = threading.Lock()
+_MICA_ENABLED: bool = False
+_REDUCED_MOTION: bool = False
+
+
+def is_windows_11_22h2() -> bool:
+    """Return True when running on Windows 11 22H2 (build 22621) or newer."""
+    if sys.platform != "win32":
+        return False
+    try:
+        ver = sys.getwindowsversion()
+        return ver.major == 10 and ver.build >= 22621
+    except Exception:
+        return False
+
+
+def is_mica_enabled() -> bool:
+    """Return True when Windows 11 DWM Mica/Acrylic backdrop is enabled."""
+    with _RUNTIME_LOCK:
+        return _MICA_ENABLED
+
+
+def set_mica_enabled(enabled: bool) -> bool:
+    """Set thread-safe runtime flag controlling Windows 11 Mica/Acrylic backdrop."""
+    global _MICA_ENABLED
+    flag = bool(enabled)
+    with _RUNTIME_LOCK:
+        _MICA_ENABLED = flag
+        return _MICA_ENABLED
+
+
+def is_reduced_motion() -> bool:
+    """Return True when UI animations should be suppressed (0ms durations)."""
+    with _RUNTIME_LOCK:
+        return _REDUCED_MOTION
+
+
+def set_reduced_motion(enabled: bool) -> bool:
+    """Set thread-safe runtime flag suppressing non-essential UI animations."""
+    global _REDUCED_MOTION
+    flag = bool(enabled)
+    with _RUNTIME_LOCK:
+        _REDUCED_MOTION = flag
+        return _REDUCED_MOTION
+
+
+def effective_anim_ms(ms: int) -> int:
+    """Return ``0`` when Reduce Motion is enabled or ``ms <= 0``, else ``int(ms)``."""
+    if ms <= 0 or is_reduced_motion():
+        return 0
+    return int(ms)
 
 
 def normalize_hex_color(value: Optional[str]) -> str:
@@ -1049,11 +1103,22 @@ def get_theme_stylesheet(theme_name: str, accent_hex: Optional[str] = None) -> s
     return compiled
 
 
-def _apply_windows_dwm_frame(root: QWidget, theme_name: str) -> None:
-    """Apply matching Windows 11 DWM titlebar caption, border & rounded corner attributes."""
-    import sys
+def compile_app_qss(theme_name: str, accent_hex: Optional[str] = None) -> str:
+    """Compile and return the compact (<18KB) application QSS stylesheet."""
+    return get_theme_stylesheet(theme_name, accent_hex)
 
-    if sys.platform != "win32" or not root.isWindow() or not root.isVisible():
+
+def apply_dwm_window_frame(
+    root: QWidget,
+    theme_name: Optional[str] = None,
+    mica_enabled: Optional[bool] = None,
+) -> None:
+    """Apply Windows 11 DWM frame attributes and optional Mica/Acrylic backdrop safely."""
+    if sys.platform != "win32":
+        return
+    if (os.environ.get("QT_QPA_PLATFORM") or "").strip().lower() == "offscreen":
+        return
+    if root is None or not root.isWindow() or not root.isVisible():
         return
     try:
         import ctypes
@@ -1062,7 +1127,8 @@ def _apply_windows_dwm_frame(root: QWidget, theme_name: str) -> None:
         if not hwnd:
             return
         dwmapi = ctypes.windll.dwmapi
-        tokens = get_theme_tokens(theme_name)
+        eff_theme = theme_name or getattr(root, "current_theme", "dark") or "dark"
+        tokens = get_theme_tokens(eff_theme)
         dark_val = ctypes.c_int(1 if tokens.is_dark else 0)
         # DWMWA_USE_IMMERSIVE_DARK_MODE = 20
         dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
@@ -1074,13 +1140,30 @@ def _apply_windows_dwm_frame(root: QWidget, theme_name: str) -> None:
         border_col = ctypes.c_uint32(tokens.dwm_border)
         dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_col), ctypes.sizeof(caption_col))
         dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_col), ctypes.sizeof(border_col))
+
+        # DWMWA_SYSTEMBACKDROP_TYPE = 38 (Win11 22H2+): 2=Mica, 3=Acrylic, 0=Auto
+        if is_windows_11_22h2():
+            use_mica = is_mica_enabled() if mica_enabled is None else bool(mica_enabled)
+            if not use_mica:
+                backdrop_val = 0
+            elif tokens.key == "liquid_glass":
+                backdrop_val = 3
+            else:
+                backdrop_val = 2
+            backdrop = ctypes.c_int(backdrop_val)
+            dwmapi.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
     except Exception:
         pass
 
 
+def _apply_windows_dwm_frame(root: QWidget, theme_name: str) -> None:
+    """Backward-compatible wrapper around ``apply_dwm_window_frame``."""
+    apply_dwm_window_frame(root, theme_name)
+
+
 def apply_theme_effects(root: QWidget, theme_name: str) -> None:
     """Sync Windows DWM frame attributes and ensure zero CPU QGraphicsDropShadowEffect allocations."""
-    _apply_windows_dwm_frame(root, theme_name)
+    apply_dwm_window_frame(root, theme_name)
     for frame in root.findChildren(QFrame):
         if frame.graphicsEffect() is not None:
             frame.setGraphicsEffect(None)

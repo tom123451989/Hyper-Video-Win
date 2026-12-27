@@ -59,12 +59,15 @@ from gui.studio_chrome import (
 from gui.system_tray import FloatingTelemetryHUD, StudioTrayController
 from gui.theme import (
     ACCENT_PRESETS,
+    apply_dwm_window_frame,
     apply_theme_effects,
     get_theme_stylesheet,
     get_theme_tokens,
     is_dark_theme,
     normalize_hex_color,
     set_active_accent,
+    set_mica_enabled,
+    set_reduced_motion,
 )
 from gui.welcome_screen import WelcomeScreen
 from gui.workspace_registry import (
@@ -194,6 +197,8 @@ class MainWindow(QMainWindow):
         self.current_theme = (self.db.get_setting("theme", "dark") or "dark").lower()
         self.current_accent = normalize_hex_color(self.db.get_setting("accent_color", ""))
         set_active_accent(self.current_accent)
+        set_mica_enabled(self._get_bool_setting("app_mica_backdrop", False))
+        set_reduced_motion(self._get_bool_setting("app_reduce_motion", False))
 
         # Lazy HyperVideo internal state (allocated only when "hypervideo" is mounted)
         self._hypervideo_mounted = False
@@ -540,6 +545,8 @@ class MainWindow(QMainWindow):
         self._hv_tab_history.history_cleared.connect(self._on_history_cleared)
 
         self._hv_tab_settings.theme_changed.connect(self.set_theme)
+        self._hv_tab_settings.mica_changed.connect(self._on_mica_backdrop_changed)
+        self._hv_tab_settings.reduce_motion_changed.connect(self._on_reduce_motion_changed)
         self._hv_tab_settings.settings_saved.connect(self._apply_saved_settings)
         self._hv_tab_settings.global_db_import_requested.connect(self.prompt_import_global_database)
         self._hv_tab_settings.global_db_export_requested.connect(lambda: self.prompt_export_global_database("db"))
@@ -1097,9 +1104,22 @@ class MainWindow(QMainWindow):
             self.scheduler.resume_thermal_paused()
             self._update_active_jobs_ui()
 
+        mica_on = self._get_bool_setting("app_mica_backdrop", False)
+        set_reduced_motion(self._get_bool_setting("app_reduce_motion", False))
+        self._on_mica_backdrop_changed(mica_on)
+
     # ------------------------------------------------------------------
     # Theme Management
     # ------------------------------------------------------------------
+
+    def _on_mica_backdrop_changed(self, enabled: bool) -> None:
+        set_mica_enabled(enabled)
+        apply_dwm_window_frame(self, self.current_theme, mica_enabled=enabled)
+        for pop in list(self._popout_windows.values()):
+            apply_dwm_window_frame(pop, self.current_theme, mica_enabled=enabled)
+
+    def _on_reduce_motion_changed(self, enabled: bool) -> None:
+        set_reduced_motion(enabled)
 
     def _toggle_maximize_restore(self) -> None:
         if self.isMaximized():
@@ -1189,6 +1209,7 @@ class MainWindow(QMainWindow):
 
         for pop in list(self._popout_windows.values()):
             pop.setStyleSheet(qss)
+            apply_dwm_window_frame(pop, self.current_theme)
 
         light = not is_dark_theme(self.current_theme)
         self._legacy_theme_btn.setText("🌙 Dark Mode" if light else "☀️ Light Mode")

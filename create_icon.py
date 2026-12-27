@@ -1,4 +1,4 @@
-"""Generate Windows 11 Fluent Aurora Prism v5.0 master icon and per-app .ico badges."""
+"""Generate Windows 11 Fluent Prism Halo v7 master icon and per-app .ico badges."""
 
 from __future__ import annotations
 
@@ -22,20 +22,36 @@ ICO_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256,
 
 _RGB = Tuple[int, int, int]
 
-# Color-coded Windows 11 Fluent squircle palettes (top, mid, bottom) per workspace
+# Color-coded Windows 11 Fluent v7 satin squircle palettes (top, mid, bottom) per workspace
 _APP_BADGE_PALETTES: Dict[str, Tuple[_RGB, _RGB, _RGB]] = {
-    "hypervideo": ((11, 15, 26), (30, 58, 138), (0, 212, 255)),      # Obsidian -> Cobalt -> Cyan
-    "mp4auto": ((15, 23, 42), (37, 99, 235), (56, 189, 248)),         # Slate -> Royal Blue -> Sky
-    "renamer": ((24, 24, 48), (109, 40, 217), (192, 132, 252)),       # Deep Indigo -> Violet -> Lavender
-    "textwriter": ((15, 23, 42), (13, 148, 136), (45, 212, 191)),     # Slate -> Teal -> Mint
-    "mantrajaap": ((45, 18, 10), (194, 65, 12), (251, 191, 36)),      # Saffron Ember -> Amber -> Gold
-    "spreadsheet": ((6, 40, 28), (5, 150, 105), (52, 211, 153)),      # Forest -> Emerald -> Mint
-    "mc6": ((42, 14, 48), (162, 28, 175), (244, 114, 182)),           # Plum -> Fuchsia -> Rose
-    "vl1": ((17, 24, 39), (79, 70, 229), (34, 211, 238)),             # Charcoal -> Indigo -> Aqua
-    "pdfviewer4": ((48, 12, 18), (185, 28, 28), (251, 113, 133)),     # Crimson -> Ruby -> Coral
-    "500i": ((20, 24, 52), (3, 105, 161), (103, 232, 249)),           # Deep Navy -> Ocean -> Ice Cyan
-    "loop100": ((18, 20, 44), (124, 58, 237), (56, 189, 248)),        # Midnight -> Purple -> Cyan
+    "hypervideo": ((10, 14, 28), (30, 64, 152), (14, 214, 255)),      # Satin Obsidian -> Cobalt -> Halo Cyan
+    "mp4auto": ((14, 22, 44), (37, 99, 235), (68, 198, 252)),         # Satin Slate -> Royal Blue -> Sky
+    "renamer": ((24, 22, 52), (109, 44, 224), (196, 142, 255)),       # Satin Indigo -> Violet -> Lavender
+    "textwriter": ((12, 24, 42), (13, 148, 138), (56, 222, 200)),     # Satin Slate -> Teal -> Mint
+    "mantrajaap": ((46, 19, 10), (202, 72, 16), (252, 200, 52)),      # Satin Saffron -> Amber -> Gold
+    "spreadsheet": ((7, 42, 30), (6, 156, 110), (64, 218, 162)),      # Satin Forest -> Emerald -> Mint
+    "mc6": ((44, 14, 52), (170, 32, 184), (246, 122, 190)),           # Satin Plum -> Fuchsia -> Rose
+    "vl1": ((16, 23, 42), (82, 74, 236), (48, 218, 244)),             # Satin Charcoal -> Indigo -> Aqua
+    "pdfviewer4": ((50, 12, 20), (192, 32, 36), (252, 120, 140)),     # Satin Crimson -> Ruby -> Coral
+    "500i": ((18, 25, 56), (6, 112, 172), (112, 236, 252)),           # Satin Navy -> Ocean -> Ice Cyan
+    "loop100": ((19, 20, 48), (128, 62, 242), (66, 196, 252)),        # Satin Midnight -> Purple -> Cyan
 }
+
+
+def _chamfer_rect_points(box: Tuple[int, int, int, int], chamfer: int):
+    """Return vertices of an 8-point chamfered rectangle inside ``box``."""
+    x0, y0, x1, y1 = box
+    c = max(0, min(chamfer, (x1 - x0) // 2, (y1 - y0) // 2))
+    return [
+        (x0 + c, y0),
+        (x1 - c, y0),
+        (x1, y0 + c),
+        (x1, y1 - c),
+        (x1 - c, y1),
+        (x0 + c, y1),
+        (x0, y1 - c),
+        (x0, y0 + c),
+    ]
 
 
 def _lerp_rgb(a: _RGB, b: _RGB, t: float) -> _RGB:
@@ -126,42 +142,61 @@ def _build_squircle_base(
 
 
 def create_app_icon(output_dir: str = "resources") -> Dict[str, str]:
-    """Render the flagship v6.0 Prism Core 3D squircle icon (512x512 PNG + multi-res ICO)."""
+    """Render the flagship v7 Prism Halo 3D squircle icon (512x512 PNG + multi-res ICO)."""
     os.makedirs(output_dir, exist_ok=True)
     size = 1024
-    # Deep obsidian-indigo-cyan obsidian glass chassis
-    chassis_palette = ((8, 11, 22), (26, 39, 86), (12, 110, 148))
+    # Deep satin obsidian-indigo-cyan glass chassis with concentric room for outer Prism Halo
+    chassis_palette = ((9, 13, 28), (29, 44, 98), (14, 132, 168))
     img, mask = _build_squircle_base(
         size=size,
-        pad=64,
-        radius=220,
+        pad=88,
+        radius=196,
         palette=chassis_palette,
-        shadow_offset=24,
-        shadow_blur=36,
+        shadow_offset=18,
+        shadow_blur=28,
     )
+
+    # 0. Concentric chamfered outer Prism Halo ring floating cleanly outside the squircle
+    halo_outer_pts = _chamfer_rect_points((40, 40, size - 40, size - 40), chamfer=152)
+    halo_inner_pts = _chamfer_rect_points((56, 56, size - 56, size - 56), chamfer=144)
+
+    halo_glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    hg_draw = ImageDraw.Draw(halo_glow)
+    hg_draw.polygon(halo_outer_pts, outline=(56, 189, 248, 155), width=20)
+    hg_draw.polygon(halo_inner_pts, outline=(129, 140, 248, 130), width=12)
+    halo_glow = halo_glow.filter(ImageFilter.GaussianBlur(10))
+    img = Image.alpha_composite(img, halo_glow)
+
+    halo_crisp = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    hc_draw = ImageDraw.Draw(halo_crisp)
+    hc_draw.line(halo_outer_pts + [halo_outer_pts[0]], fill=(125, 211, 252, 225), width=8, joint="curve")
+    hc_draw.line(halo_inner_pts + [halo_inner_pts[0]], fill=(167, 139, 250, 175), width=4, joint="curve")
+    # Crisp specular highlight along top-left chamfered crown
+    hc_draw.line([halo_outer_pts[7], halo_outer_pts[0], halo_outer_pts[1]], fill=(240, 249, 255, 240), width=8, joint="curve")
+    img = Image.alpha_composite(img, halo_crisp)
 
     # 1. Iridescent dual-rim inner bezel glow (violet top-left, cyan bottom-right)
     rim = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     rm_draw = ImageDraw.Draw(rim)
-    rm_draw.rounded_rectangle([72, 72, size - 72, size - 72], radius=210, outline=(129, 140, 248, 115), width=6)
-    rm_draw.rounded_rectangle([84, 84, size - 84, size - 84], radius=198, outline=(34, 211, 238, 95), width=4)
+    rm_draw.rounded_rectangle([96, 96, size - 96, size - 96], radius=188, outline=(129, 140, 248, 125), width=6)
+    rm_draw.rounded_rectangle([108, 108, size - 108, size - 108], radius=176, outline=(34, 211, 238, 105), width=4)
     img = Image.alpha_composite(img, rim)
 
     # 2. Volumetric crystal octagon prism backdrop
     prism_layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     p_draw = ImageDraw.Draw(prism_layer)
     cx, cy = 512, 512
-    top_pt = (cx, 162)
-    right_pt = (852, cy)
-    bot_pt = (cx, 862)
-    left_pt = (172, cy)
-    p_draw.polygon([top_pt, right_pt, (cx, cy)], fill=(129, 140, 248, 54))
-    p_draw.polygon([top_pt, (cx, cy), left_pt], fill=(255, 255, 255, 42))
-    p_draw.polygon([left_pt, (cx, cy), bot_pt], fill=(34, 211, 238, 38))
-    p_draw.polygon([(cx, cy), right_pt, bot_pt], fill=(56, 189, 248, 62))
-    p_draw.line([top_pt, right_pt, bot_pt, left_pt, top_pt], fill=(224, 242, 254, 140), width=5)
-    p_draw.line([top_pt, bot_pt], fill=(255, 255, 255, 90), width=3)
-    p_draw.line([left_pt, right_pt], fill=(255, 255, 255, 90), width=3)
+    top_pt = (cx, 182)
+    right_pt = (832, cy)
+    bot_pt = (cx, 842)
+    left_pt = (192, cy)
+    p_draw.polygon([top_pt, right_pt, (cx, cy)], fill=(129, 140, 248, 58))
+    p_draw.polygon([top_pt, (cx, cy), left_pt], fill=(255, 255, 255, 48))
+    p_draw.polygon([left_pt, (cx, cy), bot_pt], fill=(34, 211, 238, 42))
+    p_draw.polygon([(cx, cy), right_pt, bot_pt], fill=(56, 189, 248, 66))
+    p_draw.line([top_pt, right_pt, bot_pt, left_pt, top_pt], fill=(224, 242, 254, 150), width=5)
+    p_draw.line([top_pt, bot_pt], fill=(255, 255, 255, 96), width=3)
+    p_draw.line([left_pt, right_pt], fill=(255, 255, 255, 96), width=3)
 
     prism_clipped = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     prism_clipped.paste(prism_layer, (0, 0), mask)
@@ -170,48 +205,47 @@ def create_app_icon(output_dir: str = "resources") -> Dict[str, str]:
     # 3. Orbital Prism Aperture Ring (frosted violet-cyan halo)
     ring_glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     rg_draw = ImageDraw.Draw(ring_glow)
-    rg_draw.ellipse([218, 218, 806, 806], outline=(56, 189, 248, 175), width=32)
-    rg_draw.ellipse([236, 236, 788, 788], outline=(167, 139, 250, 150), width=20)
-    ring_glow = ring_glow.filter(ImageFilter.GaussianBlur(22))
+    rg_draw.ellipse([226, 226, 798, 798], outline=(56, 189, 248, 185), width=30)
+    rg_draw.ellipse([244, 244, 780, 780], outline=(167, 139, 250, 155), width=18)
+    ring_glow = ring_glow.filter(ImageFilter.GaussianBlur(20))
     img = Image.alpha_composite(img, ring_glow)
 
     ring_crisp = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     rc_draw = ImageDraw.Draw(ring_crisp)
-    rc_draw.ellipse([230, 230, 794, 794], outline=(186, 230, 253, 195), width=12)
-    rc_draw.ellipse([248, 248, 776, 776], outline=(196, 181, 253, 120), width=5)
+    rc_draw.ellipse([238, 238, 786, 786], outline=(186, 230, 253, 210), width=14)
+    rc_draw.ellipse([256, 256, 768, 768], outline=(196, 181, 253, 130), width=6)
     img = Image.alpha_composite(img, ring_crisp)
 
-    # 4. Sculpted 3D-Faceted Dual Hyper-Prism Chevrons
-    p1 = [(316, 286), (534, 512), (316, 738)]
-    p2 = [(514, 286), (738, 512), (514, 738)]
-    # Ambient shadow underneath foreground chevrons for 3D lift
+    # 4. High-contrast sculpted dual hyper-prism chevrons (clean 20px separation, crisp at 16x16)
+    p1 = [(276, 276), (496, 512), (276, 748)]
+    p2 = [(516, 276), (748, 512), (516, 748)]
     fg_shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     fs_draw = ImageDraw.Draw(fg_shadow)
-    fs_draw.polygon([(x, y + 14) for x, y in p1], fill=(5, 10, 24, 150))
-    fs_draw.polygon([(x, y + 14) for x, y in p2], fill=(5, 10, 24, 150))
+    fs_draw.polygon([(x, y + 16) for x, y in p1], fill=(4, 8, 22, 185))
+    fs_draw.polygon([(x, y + 16) for x, y in p2], fill=(4, 8, 22, 185))
     fg_shadow = fg_shadow.filter(ImageFilter.GaussianBlur(14))
     img = Image.alpha_composite(img, fg_shadow)
 
     chev_glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     cg_draw = ImageDraw.Draw(chev_glow)
-    cg_draw.polygon(p1, fill=(129, 140, 248, 195))
-    cg_draw.polygon(p2, fill=(34, 211, 238, 215))
-    chev_glow = chev_glow.filter(ImageFilter.GaussianBlur(24))
+    cg_draw.polygon(p1, fill=(129, 140, 248, 210))
+    cg_draw.polygon(p2, fill=(34, 211, 238, 225))
+    chev_glow = chev_glow.filter(ImageFilter.GaussianBlur(22))
     img = Image.alpha_composite(img, chev_glow)
 
     fg = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     fg_draw = ImageDraw.Draw(fg)
-    # 3D upper & lower split facets per chevron
-    p1_top = [p1[0], p1[1], (316, 512)]
-    p1_bot = [(316, 512), p1[1], p1[2]]
-    fg_draw.polygon(p1_top, fill=(255, 255, 255, 250))
-    fg_draw.polygon(p1_bot, fill=(199, 210, 254, 242))
+    p1_top = [p1[0], p1[1], (276, 512)]
+    p1_bot = [(276, 512), p1[1], p1[2]]
+    fg_draw.polygon(p1_top, fill=(255, 255, 255, 255))
+    fg_draw.polygon(p1_bot, fill=(214, 224, 255, 252))
 
-    p2_top = [p2[0], p2[1], (514, 512)]
-    p2_bot = [(514, 512), p2[1], p2[2]]
-    fg_draw.polygon(p2_top, fill=(224, 247, 255, 250))
-    fg_draw.polygon(p2_bot, fill=(103, 232, 249, 245))
-    fg_draw.line([p2[0], p2[1], p2[2]], fill=(255, 255, 255, 220), width=5)
+    p2_top = [p2[0], p2[1], (516, 512)]
+    p2_bot = [(516, 512), p2[1], p2[2]]
+    fg_draw.polygon(p2_top, fill=(238, 250, 255, 255))
+    fg_draw.polygon(p2_bot, fill=(116, 236, 252, 252))
+    fg_draw.line([p1[0], p1[1], p1[2]], fill=(255, 255, 255, 235), width=6)
+    fg_draw.line([p2[0], p2[1], p2[2]], fill=(255, 255, 255, 245), width=7)
     img = Image.alpha_composite(img, fg)
 
     # 5. Downsample to 512x512 Lanczos + multi-resolution ICO
@@ -283,12 +317,20 @@ def create_workspace_ico_badges(output_dir: str = "resources/app_icons") -> Dict
         palette = _APP_BADGE_PALETTES.get(spec.key, _APP_BADGE_PALETTES["hypervideo"])
         badge, _ = _build_squircle_base(
             size=render_size,
-            pad=32,
-            radius=108,
+            pad=50,
+            radius=98,
             palette=palette,
-            shadow_offset=12,
-            shadow_blur=18,
+            shadow_offset=10,
+            shadow_blur=14,
         )
+
+        # Concentric v7 chamfered Prism Halo rim floating cleanly around each workspace badge
+        halo_pts = _chamfer_rect_points((24, 24, render_size - 24, render_size - 24), chamfer=74)
+        c_bot = palette[2]
+        badge_halo = Image.new("RGBA", (render_size, render_size), (0, 0, 0, 0))
+        bh_draw = ImageDraw.Draw(badge_halo)
+        bh_draw.line(halo_pts + [halo_pts[0]], fill=(c_bot[0], c_bot[1], c_bot[2], 190), width=4, joint="curve")
+        badge = Image.alpha_composite(badge, badge_halo)
 
         glyph = _render_svg_glyph_pil(spec.icon_name, glyph_px)
         offset = (render_size - glyph_px) // 2
