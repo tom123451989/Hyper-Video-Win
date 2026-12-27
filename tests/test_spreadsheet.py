@@ -866,5 +866,22 @@ def test_v7_xlookup_ifs_pivot_and_undo_redo(qapp, tmp_path):
     assert ws.btn_redo.isEnabled() is False
     assert "(3)" in ws.btn_undo.toolTip()
 
+    # Loading an external file clears both undo/redo stacks, labels, and button states
+    ws.undo()
+    qapp.processEvents()
+    assert len(ws.undo_stack) == 2 and len(ws.redo_stack) == 1
+    ext_csv = tmp_path / "ext_reset.csv"
+    ext_csv.write_text("ColA,ColB\n1,2\n", encoding="utf-8")
+    ws.open_file(str(ext_csv))
+    qapp.processEvents()
+    assert ws.undo_stack == []
+    assert ws.redo_stack == []
+    assert ws._undo_labels == []
+    assert ws._redo_labels == []
+    assert ws.btn_undo.isEnabled() is False
+    assert ws.btn_redo.isEnabled() is False
+    assert ws.btn_undo.toolTip() == "Undo (Ctrl+Z)"
+    assert ws.btn_redo.toolTip() == "Redo (Ctrl+Y)"
+
     win.close()
 

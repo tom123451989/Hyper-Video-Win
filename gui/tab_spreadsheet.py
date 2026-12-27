@@ -3711,8 +3711,7 @@ class SpreadsheetWorkspace(QWidget):
                 wb = import_csv_to_workbook(path)
             save_workbook_to_db(self.db, self.workbook, set_active=False)
             self.workbook = wb
-            self.undo_stack.clear()
-            self.redo_stack.clear()
+            self._clear_undo_history()
             self.save_now()
             self._render_sheet_to_grid(preserve_cursor=False)
             return True
