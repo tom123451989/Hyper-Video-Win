@@ -1150,41 +1150,35 @@ class _FormulaEvaluator:
             False,
         )
 
+    def _eval_cell_value_or_raise(self, sheet_id: str, ref: str) -> Any:
+        ev = self.eval_cell(sheet_id, ref)
+        if ev.get("error"):
+            raise FormulaEvalError(ev["error"])
+        return ev["value"]
+
     def resolve_range_values(self, sheet_id: str, start_tok: str, end_tok: Optional[str] = None) -> List[Any]:
         target_sid, top, left, bottom, right, is_single = self._resolve_range_bounds(sheet_id, start_tok, end_tok)
         if is_single:
-            return [self.eval_cell(target_sid, format_cell_ref(top, left))["value"]]
+            return [self._eval_cell_value_or_raise(target_sid, format_cell_ref(top, left))]
         cells = self.sheet_by_id[target_sid].get("cells", {})
         vals: List[Any] = []
         for r in range(top, bottom + 1):
             for c in range(left, right + 1):
                 ref = format_cell_ref(r, c)
-                if ref in cells:
-                    ev = self.eval_cell(target_sid, ref)
-                    if ev.get("error"):
-                        raise FormulaEvalError(ev["error"])
-                    vals.append(ev["value"])
-                else:
-                    vals.append("")
+                vals.append(self._eval_cell_value_or_raise(target_sid, ref) if ref in cells else "")
         return vals
 
     def resolve_range_matrix(self, sheet_id: str, start_tok: str, end_tok: Optional[str] = None) -> List[List[Any]]:
         target_sid, top, left, bottom, right, is_single = self._resolve_range_bounds(sheet_id, start_tok, end_tok)
         if is_single:
-            return [[self.eval_cell(target_sid, format_cell_ref(top, left))["value"]]]
+            return [[self._eval_cell_value_or_raise(target_sid, format_cell_ref(top, left))]]
         cells = self.sheet_by_id[target_sid].get("cells", {})
         matrix: List[List[Any]] = []
         for r in range(top, bottom + 1):
             row_vals: List[Any] = []
             for c in range(left, right + 1):
                 ref = format_cell_ref(r, c)
-                if ref in cells:
-                    ev = self.eval_cell(target_sid, ref)
-                    if ev.get("error"):
-                        raise FormulaEvalError(ev["error"])
-                    row_vals.append(ev["value"])
-                else:
-                    row_vals.append("")
+                row_vals.append(self._eval_cell_value_or_raise(target_sid, ref) if ref in cells else "")
             matrix.append(row_vals)
         return matrix
 
@@ -1358,6 +1352,10 @@ class _FormulaParser:
                 vals = self.ev.resolve_range_values(self.sheet_id, start_ref, end_ref)
                 return vals, None
             raise FormulaEvalError("#VALUE!")
+        if t0.kind == "SHEETREF" and ":" in t0.value and self.peek(1).kind in (",", ";", ")"):
+            ref = self.consume().value
+            vals = self.ev.resolve_range_values(self.sheet_id, ref, None)
+            return vals, None
         nr_ref = self._resolve_named_range_token(t0)
         if nr_ref is not None and self.peek(1).kind in (",", ";", ")"):
             self.consume()
@@ -1365,6 +1363,36 @@ class _FormulaParser:
             return vals, None
         val = self._parse_cmp()
         return [val], val
+
+    def _parse_range_matrix_arg(self) -> List[List[Any]]:
+        """Parse a cell/sheet range or named range argument into a 2D matrix."""
+        t0 = self.peek()
+        if t0.kind in ("IDENT", "SHEETREF") and self.peek(1).kind == ":" and self.peek(2).kind in ("IDENT", "SHEETREF"):
+            s_ref = self.consume().value
+            self.consume()
+            e_ref = self.consume().value
+            return self.ev.resolve_range_matrix(self.sheet_id, s_ref, e_ref)
+        if t0.kind in ("IDENT", "SHEETREF"):
+            nr_ref = self._resolve_named_range_token(t0)
+            if nr_ref is not None:
+                self.consume()
+                return self.ev.resolve_range_matrix(self.sheet_id, nr_ref, None)
+            s_ref = self.consume().value
+            return self.ev.resolve_range_matrix(self.sheet_id, s_ref, None)
+        raise FormulaEvalError("#REF!")
+
+    @staticmethod
+    def _flatten_1d_matrix(matrix: List[List[Any]]) -> List[Any]:
+        """Flatten a 1D vertical or horizontal matrix; raise #VALUE! for empty or 2D ranges."""
+        if not matrix:
+            raise FormulaEvalError("#VALUE!")
+        rows = len(matrix)
+        cols = len(matrix[0])
+        if rows > 1 and cols > 1:
+            raise FormulaEvalError("#VALUE!")
+        if rows == 1:
+            return list(matrix[0])
+        return [r[0] for r in matrix]
 
     def _parse_raw_args(self) -> List[List[Any]]:
         self.consume()  # (
@@ -1385,8 +1413,8 @@ class _FormulaParser:
         return args
 
     def _parse_function_call(self, fn: str) -> Any:
-        # Short-circuit IF / IFERROR safely before evaluating false branch
-        if fn in ("IF", "IFERROR"):
+        # Short-circuit IF / IFS / IFERROR safely before evaluating untaken branches
+        if fn in ("IF", "IFS", "IFERROR"):
             self.consume()  # (
             if self.peek().kind == ")":
                 raise FormulaEvalError("#VALUE!")
@@ -1406,6 +1434,39 @@ class _FormulaParser:
                     raise FormulaEvalError("#VALUE!")
                 self.consume()
                 return true_branch if _is_truthy(cond) else false_branch
+            if fn == "IFS":
+                matched = False
+                result: Any = None
+                pair_count = 0
+                while True:
+                    if matched:
+                        self._skip_or_eval_arg(eval_it=False)
+                        cond_val: Any = False
+                    else:
+                        cond_val = self._parse_cmp()
+                    if self.peek().kind not in (",", ";"):
+                        raise FormulaEvalError("#VALUE!")
+                    self.consume()
+                    take_this = (not matched) and _is_truthy(cond_val)
+                    branch_val = self._skip_or_eval_arg(eval_it=take_this)
+                    if take_this:
+                        matched = True
+                        result = branch_val
+                    pair_count += 1
+                    if self.peek().kind in (",", ";"):
+                        self.consume()
+                        if self.peek().kind == ")":
+                            raise FormulaEvalError("#VALUE!")
+                        continue
+                    if self.peek().kind == ")":
+                        self.consume()
+                        break
+                    raise FormulaEvalError("#VALUE!")
+                if pair_count < 1:
+                    raise FormulaEvalError("#VALUE!")
+                if not matched:
+                    raise FormulaEvalError("#N/A")
+                return result
             else:  # IFERROR(val, fallback)
                 try:
                     v = self._parse_cmp()
@@ -1428,22 +1489,7 @@ class _FormulaParser:
             if self.peek().kind not in (",", ";"):
                 raise FormulaEvalError("#VALUE!")
             self.consume()
-            t0 = self.peek()
-            if t0.kind in ("IDENT", "SHEETREF") and self.peek(1).kind == ":" and self.peek(2).kind in ("IDENT", "SHEETREF"):
-                s_ref = self.consume().value
-                self.consume()
-                e_ref = self.consume().value
-                matrix = self.ev.resolve_range_matrix(self.sheet_id, s_ref, e_ref)
-            elif t0.kind in ("IDENT", "SHEETREF"):
-                nr_ref = self._resolve_named_range_token(t0)
-                if nr_ref is not None:
-                    self.consume()
-                    matrix = self.ev.resolve_range_matrix(self.sheet_id, nr_ref, None)
-                else:
-                    s_ref = self.consume().value
-                    matrix = self.ev.resolve_range_matrix(self.sheet_id, s_ref, None)
-            else:
-                raise FormulaEvalError("#REF!")
+            matrix = self._parse_range_matrix_arg()
             if self.peek().kind not in (",", ";"):
                 raise FormulaEvalError("#VALUE!")
             self.consume()
@@ -1455,9 +1501,12 @@ class _FormulaParser:
             if self.peek().kind != ")":
                 raise FormulaEvalError("#VALUE!")
             self.consume()
-            if col_idx < 1 or (matrix and col_idx > len(matrix[0])):
+            if not matrix:
+                raise FormulaEvalError("#N/A")
+            if col_idx < 1 or col_idx > len(matrix[0]):
                 raise FormulaEvalError("#REF!")
             l_num = _try_float(lookup_val)
+            l_str = ("" if lookup_val is None else str(lookup_val)).strip().lower()
             best_row = None
             for row_vals in matrix:
                 first_v = row_vals[0] if row_vals else ""
@@ -1467,10 +1516,59 @@ class _FormulaParser:
                         return row_vals[col_idx - 1]
                     if approx and f_num <= l_num:
                         best_row = row_vals
-                elif str(first_v or "").strip().lower() == str(lookup_val or "").strip().lower():
-                    return row_vals[col_idx - 1]
+                elif l_num is None and f_num is None:
+                    f_str = ("" if first_v is None else str(first_v)).strip().lower()
+                    if f_str == l_str:
+                        return row_vals[col_idx - 1]
+                    if approx and f_str <= l_str:
+                        best_row = row_vals
             if approx and best_row is not None:
                 return best_row[col_idx - 1]
+            raise FormulaEvalError("#N/A")
+
+        if fn == "XLOOKUP":
+            self.consume()  # (
+            lookup_val = self._parse_cmp()
+            if self.peek().kind not in (",", ";"):
+                raise FormulaEvalError("#VALUE!")
+            self.consume()
+            lookup_vec = self._flatten_1d_matrix(self._parse_range_matrix_arg())
+            if self.peek().kind not in (",", ";"):
+                raise FormulaEvalError("#VALUE!")
+            self.consume()
+            return_vec = self._flatten_1d_matrix(self._parse_range_matrix_arg())
+            if len(lookup_vec) != len(return_vec):
+                raise FormulaEvalError("#VALUE!")
+
+            has_if_not_found = False
+            if_not_found: Any = None
+            match_mode = 0
+            search_mode = 1
+            if self.peek().kind in (",", ";"):
+                self.consume()
+                if self.peek().kind not in (",", ";", ")"):
+                    if_not_found = self._parse_cmp()
+                    has_if_not_found = True
+            if self.peek().kind in (",", ";"):
+                self.consume()
+                if self.peek().kind not in (",", ";", ")"):
+                    match_mode = int(_coerce_num(self._parse_cmp()))
+            if self.peek().kind in (",", ";"):
+                self.consume()
+                if self.peek().kind != ")":
+                    search_mode = int(_coerce_num(self._parse_cmp()))
+            if self.peek().kind != ")":
+                raise FormulaEvalError("#VALUE!")
+            self.consume()
+
+            if match_mode not in (0, -1, 1, 2) or search_mode not in (1, -1):
+                raise FormulaEvalError("#VALUE!")
+
+            matched_idx = _xlookup_find_index(lookup_val, lookup_vec, match_mode, search_mode)
+            if matched_idx is not None:
+                return return_vec[matched_idx]
+            if has_if_not_found:
+                return if_not_found
             raise FormulaEvalError("#N/A")
 
         args = self._parse_raw_args()
@@ -1607,12 +1705,15 @@ class _FormulaParser:
         if fn == "ISNUMBER":
             return isinstance(args[0][0], (int, float)) and not isinstance(args[0][0], bool)
         if fn in ("CONCAT", "CONCATENATE"):
-            return "".join("" if x is None else str(format_display_value(x) if isinstance(x, float) else x) for x in flat)
+            return "".join("" if x is None else str(format_display_value(x) if isinstance(x, (bool, float)) else x) for x in flat)
         if fn == "TEXTJOIN":
-            delim = "" if not args or not args[0] else str(args[0][0])
-            ignore_empty = _is_truthy(args[1][0]) if len(args) > 1 else True
+            if len(args) < 3 or not args[0] or not args[1]:
+                raise FormulaEvalError("#VALUE!")
+            raw_delim = args[0][0]
+            delim = "" if raw_delim is None else str(format_display_value(raw_delim) if isinstance(raw_delim, (bool, float)) else raw_delim)
+            ignore_empty = _is_truthy(args[1][0])
             items = [x for sub in args[2:] for x in sub]
-            strs = [str(format_display_value(x) if isinstance(x, float) else ("" if x is None else x)) for x in items]
+            strs = [str(format_display_value(x) if isinstance(x, (bool, float)) else ("" if x is None else x)) for x in items]
             if ignore_empty:
                 strs = [s for s in strs if s != ""]
             return delim.join(strs)
@@ -1668,6 +1769,94 @@ class _FormulaParser:
             elif t.kind in (",", ";") and depth == 0:
                 return None
             self.consume()
+
+
+def _wildcard_match(val: Any, pattern: Any) -> bool:
+    """Case-insensitive Excel wildcard match supporting `*`, `?`, and `~*`/`~?`/`~~`."""
+    vs = "" if val is None else str(format_display_value(val) if isinstance(val, (bool, float)) else val)
+    ps = "" if pattern is None else str(format_display_value(pattern) if isinstance(pattern, (bool, float)) else pattern)
+    regex_parts: List[str] = ["^"]
+    i = 0
+    while i < len(ps):
+        ch = ps[i]
+        if ch == "~" and i + 1 < len(ps) and ps[i + 1] in ("*", "?", "~"):
+            regex_parts.append(re.escape(ps[i + 1]))
+            i += 2
+            continue
+        if ch == "*":
+            regex_parts.append(".*")
+        elif ch == "?":
+            regex_parts.append(".")
+        else:
+            regex_parts.append(re.escape(ch))
+        i += 1
+    regex_parts.append("$")
+    return re.match("".join(regex_parts), vs, re.IGNORECASE | re.DOTALL) is not None
+
+
+def _xlookup_find_index(
+    lookup_val: Any,
+    lookup_vec: List[Any],
+    match_mode: int = 0,
+    search_mode: int = 1,
+) -> Optional[int]:
+    """Return matched index in `lookup_vec` for `XLOOKUP`, or None if no match."""
+    indices = range(len(lookup_vec)) if search_mode == 1 else range(len(lookup_vec) - 1, -1, -1)
+    l_num = _try_float(lookup_val)
+    l_str = ("" if lookup_val is None else str(lookup_val)).strip().lower()
+
+    if match_mode == 2:
+        for i in indices:
+            if _wildcard_match(lookup_vec[i], lookup_val):
+                return i
+        return None
+
+    # Exact match pass (for match_mode 0, -1, 1)
+    for i in indices:
+        cand = lookup_vec[i]
+        c_num = _try_float(cand)
+        if l_num is not None and c_num is not None:
+            if abs(c_num - l_num) < 1e-12:
+                return i
+        elif isinstance(lookup_val, bool) and isinstance(cand, bool):
+            if cand == lookup_val:
+                return i
+        elif l_num is None and c_num is None and not isinstance(lookup_val, bool) and not isinstance(cand, bool):
+            c_str = ("" if cand is None else str(cand)).strip().lower()
+            if c_str == l_str:
+                return i
+
+    if match_mode == 0:
+        return None
+
+    # Approximate match pass: -1 (next smaller) or 1 (next larger)
+    best_idx: Optional[int] = None
+    best_val: Any = None
+    for i in indices:
+        cand = lookup_vec[i]
+        if cand is None or cand == "":
+            continue
+        c_num = _try_float(cand)
+        if l_num is not None:
+            if c_num is None:
+                continue
+            if match_mode == -1 and c_num < l_num:
+                if best_idx is None or c_num > best_val:
+                    best_idx, best_val = i, c_num
+            elif match_mode == 1 and c_num > l_num:
+                if best_idx is None or c_num < best_val:
+                    best_idx, best_val = i, c_num
+        else:
+            if c_num is not None:
+                continue
+            c_str = str(cand).strip().lower()
+            if match_mode == -1 and c_str < l_str:
+                if best_idx is None or c_str > best_val:
+                    best_idx, best_val = i, c_str
+            elif match_mode == 1 and c_str > l_str:
+                if best_idx is None or c_str < best_val:
+                    best_idx, best_val = i, c_str
+    return best_idx
 
 
 def _parse_date(val: Any) -> datetime.date:
@@ -2577,17 +2766,35 @@ def evaluate_sparkline_series(
     return [], "line"
 
 
+def _agg_pivot_values(agg_norm: str, nums: List[float], count: int) -> Any:
+    """Compute a single pivot aggregation value from numeric samples and item count."""
+    if agg_norm == "COUNT":
+        return count
+    if not nums:
+        return 0.0
+    if agg_norm == "SUM":
+        return sum(nums)
+    if agg_norm == "AVG":
+        return sum(nums) / len(nums)
+    if agg_norm == "MIN":
+        return min(nums)
+    if agg_norm == "MAX":
+        return max(nums)
+    return float(statistics.median(nums))
+
+
 def build_pivot_summary(
     rows: List[List[Any]],
     group_col: int,
     val_col: int,
     agg: str = "SUM",
+    include_total: bool = False,
 ) -> List[List[Any]]:
     """Aggregate 2D table rows (`rows[0]` header + data rows) into sorted `[group, agg_val]` summary."""
     agg_norm = (agg or "SUM").strip().upper()
     if agg_norm == "AVERAGE":
         agg_norm = "AVG"
-    if agg_norm not in ("SUM", "AVG", "COUNT", "MIN", "MAX"):
+    if agg_norm not in ("SUM", "AVG", "COUNT", "MIN", "MAX", "MEDIAN"):
         raise ValueError(f"Unsupported pivot aggregation: {agg!r}")
 
     if not rows:
@@ -2608,6 +2815,8 @@ def build_pivot_summary(
 
     groups_nums: Dict[str, List[float]] = {}
     groups_counts: Dict[str, int] = {}
+    all_nums: List[float] = []
+    total_count = 0
     for row in rows[1:]:
         raw_g = row[group_col] if 0 <= group_col < len(row) else ""
         g_key = "" if raw_g is None else str(raw_g).strip()
@@ -2618,27 +2827,22 @@ def build_pivot_summary(
         raw_v = row[val_col] if 0 <= val_col < len(row) else None
         if raw_v is not None and str(raw_v).strip() != "":
             groups_counts[g_key] += 1
+            total_count += 1
         num = _try_float(raw_v)
         if num is not None:
             groups_nums[g_key].append(num)
+            all_nums.append(num)
 
     for g_key in sorted(groups_counts.keys(), key=lambda s: s.lower()):
-        nums = groups_nums[g_key]
-        if agg_norm == "COUNT":
-            agg_val: Any = groups_counts[g_key]
-        elif not nums:
-            agg_val = 0.0
-        elif agg_norm == "SUM":
-            agg_val = sum(nums)
-        elif agg_norm == "AVG":
-            agg_val = sum(nums) / len(nums)
-        elif agg_norm == "MIN":
-            agg_val = min(nums)
-        else:  # MAX
-            agg_val = max(nums)
-        out.append([g_key, agg_val])
+        out.append([g_key, _agg_pivot_values(agg_norm, groups_nums[g_key], groups_counts[g_key])])
+
+    if include_total and len(out) > 1:
+        out.append(["Grand Total", _agg_pivot_values(agg_norm, all_nums, total_count)])
 
     return out
+
+
+compute_pivot_summary = build_pivot_summary
 
 
 _MD_SEPARATOR_RE = re.compile(r"^\|?[\s:]*-{2,}[\s:]*(?:\|[\s:]*-{2,}[\s:]*)*\|?$")

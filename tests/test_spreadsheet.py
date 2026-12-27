@@ -50,6 +50,7 @@ from core.spreadsheet_engine import (
     extract_chart_series,
     get_validation_choices,
     build_pivot_summary,
+    compute_pivot_summary,
     evaluate_sparkline_series,
     parse_table_text,
 )
@@ -628,3 +629,242 @@ def test_v5_spreadsheet_gui_sparkline_named_ranges_pivot_import(qapp, tmp_path):
     assert active_sheet(ws.workbook)["cells"]["B2"]["raw"] == "95"
 
     win.close()
+
+
+def test_v7_xlookup_ifs_pivot_and_undo_redo(qapp, tmp_path):
+    from gui.tab_spreadsheet import PivotSummaryDialog
+
+    # 1. XLOOKUP, IFS, VLOOKUP/TEXTJOIN polish & cross-sheet circular reference
+    wb = create_starter_workbook("v7 Engine Test")
+    s1 = active_sheet(wb)
+    s2 = add_sheet(wb, "Rates")
+    wb["activeSheetId"] = s1["id"]
+
+    s2["cells"] = {
+        "A1": {"raw": "USD"}, "B1": {"raw": "84"},
+        "A2": {"raw": "EUR"}, "B2": {"raw": "91"},
+        "A3": {"raw": "JPY"}, "B3": {"raw": "0.55"},
+        "C1": {"raw": f"={s1['name']}!H1 + 1"},
+    }
+    s1["cells"] = {
+        # Vertical lookup table
+        "A1": {"raw": "10"}, "B1": {"raw": "Alpha"},
+        "A2": {"raw": "20"}, "B2": {"raw": "Beta"},
+        "A3": {"raw": "20"}, "B3": {"raw": "Beta-Last"},
+        "A4": {"raw": "35"}, "B4": {"raw": "Gamma"},
+        # Horizontal row vectors
+        "C1": {"raw": "Q1"}, "D1": {"raw": "Q2"}, "E1": {"raw": "Q3"},
+        "C2": {"raw": "100"}, "D2": {"raw": "250"}, "E2": {"raw": "400"},
+        # XLOOKUP checks
+        "F1": {"raw": '=XLOOKUP(20, A1:A4, B1:B4)'},                      # exact first match -> Beta
+        "F2": {"raw": '=XLOOKUP(999, A1:A4, B1:B4, "Missing")'},         # if_not_found
+        "F3": {"raw": '=XLOOKUP(999, A1:A4, B1:B4)'},                    # default #N/A
+        "F4": {"raw": '=XLOOKUP(25, A1:A4, B1:B4, "No", -1)'},           # match_mode=-1 -> next smaller (20 -> Beta)
+        "F5": {"raw": '=XLOOKUP(25, A1:A4, B1:B4, "No", 1)'},            # match_mode=1 -> next larger (35 -> Gamma)
+        "F6": {"raw": '=XLOOKUP("Gam*", B1:B4, A1:A4, 0, 2)'},            # wildcard match_mode=2 -> 35
+        "F7": {"raw": '=XLOOKUP("?eta", B1:B4, A1:A4, 0, 2)'},           # single-char wildcard ? -> 20
+        "F8": {"raw": '=XLOOKUP(20, A1:A4, B1:B4, "No", 0, -1)'},        # reverse search_mode=-1 -> Beta-Last
+        "F9": {"raw": '=XLOOKUP("Q2", C1:E1, C2:E2)'},                   # horizontal row vectors -> 250
+        "F10": {"raw": '=XLOOKUP("EUR", Rates!A1:A3, Rates!B1:B3)'},     # cross-sheet lookup -> 91
+        "F11": {"raw": '=XLOOKUP(10, A1:B2, B1:B2)'},                    # 2D non-1D -> #VALUE!
+        "F12": {"raw": '=XLOOKUP(10, A1:A4, B1:B3)'},                    # length mismatch -> #VALUE!
+        # IFS checks (including short-circuit on untaken 1/0 branches)
+        "G1": {"raw": '=IFS(FALSE, 1/0, 2>1, "Second", TRUE, 1/0)'},     # short-circuits both untaken branches -> Second
+        "G2": {"raw": '=IFS(1>5, "No", 2>9, "Nope")'},                   # no match -> #N/A
+        "G3": {"raw": '=IFS(TRUE, "A", FALSE)'},                         # odd args -> #VALUE!
+        "G4": {"raw": '=IFS(TRUE)'},                                     # <2 args -> #VALUE!
+        # VLOOKUP / TEXTJOIN polish
+        "G5": {"raw": '=VLOOKUP(0, A1:B4, 2, FALSE)'},                   # 0 must not match blank -> #N/A
+        "G6": {"raw": '=TEXTJOIN("-", FALSE, "a", "", "b")'},             # keep empty -> a--b
+        "G7": {"raw": '=TEXTJOIN("-", TRUE, "a", "", "b")'},              # ignore empty -> a-b
+        "G8": {"raw": '=TEXTJOIN("-", TRUE)'},                           # <3 args -> #VALUE!
+        # Cross-sheet circular reference
+        "H1": {"raw": "=Rates!C1"},
+    }
+
+    ev = evaluate_sheet(wb, s1["id"])
+    assert ev["F1"]["display"] == "Beta"
+    assert ev["F2"]["display"] == "Missing"
+    assert ev["F3"]["error"] == "#N/A"
+    assert ev["F4"]["display"] == "Beta"
+    assert ev["F5"]["display"] == "Gamma"
+    assert ev["F6"]["numeric"] == 35.0
+    assert ev["F7"]["numeric"] == 20.0
+    assert ev["F8"]["display"] == "Beta-Last"
+    assert ev["F9"]["numeric"] == 250.0
+    assert ev["F10"]["numeric"] == 91.0
+    assert ev["F11"]["error"] == "#VALUE!"
+    assert ev["F12"]["error"] == "#VALUE!"
+
+    assert ev["G1"]["display"] == "Second"
+    assert ev["G2"]["error"] == "#N/A"
+    assert ev["G3"]["error"] == "#VALUE!"
+    assert ev["G4"]["error"] == "#VALUE!"
+
+    assert ev["G5"]["error"] == "#N/A"
+    assert ev["G6"]["display"] == "a--b"
+    assert ev["G7"]["display"] == "a-b"
+    assert ev["G8"]["error"] == "#VALUE!"
+    assert ev["H1"]["error"] == "#CYCLE!"
+
+    # 2. Pivot summary across SUM, AVG, COUNT, MIN, MAX, MEDIAN + include_total=True
+    piv_rows = [
+        ["Region", "Revenue"],
+        ["West", "10"],
+        ["East", "80"],
+        ["West", "20"],
+        ["West", "90"],
+        ["North", "200"],
+        ["East", "20"],
+    ]
+    assert compute_pivot_summary is build_pivot_summary
+    assert compute_pivot_summary(piv_rows, 0, 1, "SUM", include_total=True) == [
+        ["Region", "SUM(Revenue)"],
+        ["East", 100.0],
+        ["North", 200.0],
+        ["West", 120.0],
+        ["Grand Total", 420.0],
+    ]
+    assert compute_pivot_summary(piv_rows, 0, 1, "AVG", include_total=True) == [
+        ["Region", "AVG(Revenue)"],
+        ["East", 50.0],
+        ["North", 200.0],
+        ["West", 40.0],
+        ["Grand Total", 70.0],
+    ]
+    assert compute_pivot_summary(piv_rows, 0, 1, "COUNT", include_total=True) == [
+        ["Region", "COUNT(Revenue)"],
+        ["East", 2],
+        ["North", 1],
+        ["West", 3],
+        ["Grand Total", 6],
+    ]
+    assert compute_pivot_summary(piv_rows, 0, 1, "MIN", include_total=True) == [
+        ["Region", "MIN(Revenue)"],
+        ["East", 20.0],
+        ["North", 200.0],
+        ["West", 10.0],
+        ["Grand Total", 10.0],
+    ]
+    assert compute_pivot_summary(piv_rows, 0, 1, "MAX", include_total=True) == [
+        ["Region", "MAX(Revenue)"],
+        ["East", 80.0],
+        ["North", 200.0],
+        ["West", 90.0],
+        ["Grand Total", 200.0],
+    ]
+    assert compute_pivot_summary(piv_rows, 0, 1, "MEDIAN", include_total=True) == [
+        ["Region", "MEDIAN(Revenue)"],
+        ["East", 50.0],
+        ["North", 200.0],
+        ["West", 20.0],
+        ["Grand Total", 50.0],
+    ]
+
+    # 3. GUI PivotSummaryDialog (MEDIAN + Grand Total + Target) & Labeled Multi-Step Undo/Redo
+    db_path = str(tmp_path / "gui_v7_sheets.db")
+    win = MainWindow(db_path=db_path)
+    win.switch_app("spreadsheet")
+    ws = win.spreadsheet_workspace
+    qapp.processEvents()
+
+    assert ws.btn_undo.isEnabled() is False
+    assert ws.btn_redo.isEnabled() is False
+
+    # Seed small table for pivot & autofill
+    ws.import_table_text("Dept,Spend\nOps,10\nEng,100\nOps,30\nOps,50\n", target_mode="a1")
+    ws.undo_stack.clear()
+    ws.redo_stack.clear()
+    ws._undo_labels.clear()
+    ws._redo_labels.clear()
+    ws._sync_undo_redo_buttons()
+
+    # Step 1: Cell Edit
+    ws.table.setCurrentCell(1, 2)
+    ws._on_cell_edited(1, 2, "Task 1")
+    qapp.processEvents()
+    assert ws.btn_undo.isEnabled() is True
+    assert "(1)" in ws.btn_undo.toolTip()
+    assert "Edit" in ws.btn_undo.toolTip()
+
+    # Step 2: Auto-Fill drag down
+    ws.table.setCurrentCell(1, 2)
+    ws.table.select_range(1, 2, 1, 2, True)
+    ws.autofill_drag_to(3, 2)
+    qapp.processEvents()
+    assert ws.table.cell_value_at(3, 2) == "Task 3"
+    assert "(2)" in ws.btn_undo.toolTip()
+    assert "Auto-Fill" in ws.btn_undo.toolTip()
+
+    # Verify PivotSummaryDialog exposes MEDIAN, chk_grand_total, combo_target & live preview
+    dlg = PivotSummaryDialog(
+        [["Dept", "Spend"], ["Ops", "10"], ["Eng", "100"], ["Ops", "30"], ["Ops", "50"]],
+        parent=ws,
+    )
+    med_idx = dlg.combo_agg.findData("MEDIAN")
+    assert med_idx >= 0
+    dlg.combo_agg.setCurrentIndex(med_idx)
+    dlg.chk_grand_total.setChecked(True)
+    cur_target_idx = dlg.combo_target.findData("cursor")
+    assert cur_target_idx >= 0
+    dlg.combo_target.setCurrentIndex(cur_target_idx)
+    qapp.processEvents()
+    assert dlg.table_preview.rowCount() == 3  # Eng, Ops, Grand Total
+    assert dlg.table_preview.item(2, 0).text() == "Grand Total"
+    dlg.close()
+
+    # Step 3: Insert Pivot at cursor (E1) with MEDIAN + Grand Total
+    ws.table.setCurrentCell(0, 4)
+    ws.create_pivot_sheet(
+        group_col=0,
+        val_col=1,
+        agg="MEDIAN",
+        rows=[["Dept", "Spend"], ["Ops", "10"], ["Eng", "100"], ["Ops", "30"], ["Ops", "50"]],
+        include_total=True,
+        target_mode="cursor",
+    )
+    qapp.processEvents()
+    assert ws.table.cell_value_at(0, 4) == "Dept"
+    assert ws.table.cell_value_at(2, 4) == "Ops"
+    assert ws.table.cell_value_at(2, 5) == "30"
+    assert ws.table.cell_value_at(3, 4) == "Grand Total"
+    assert ws.table.cell_value_at(3, 5) == "40"
+    assert "(3)" in ws.btn_undo.toolTip()
+    assert "Pivot" in ws.btn_undo.toolTip()
+
+    # Full 3-step Undo -> verifies exact restoration & Redo labels/tooltips
+    ws.undo()  # undo Pivot Insert
+    qapp.processEvents()
+    assert ws.table.cell_value_at(0, 4) == ""
+    assert ws.table.cell_value_at(3, 2) == "Task 3"
+    assert ws.btn_redo.isEnabled() is True
+    assert "(1)" in ws.btn_redo.toolTip()
+    assert "Pivot" in ws.btn_redo.toolTip()
+
+    ws.undo()  # undo Auto-Fill
+    qapp.processEvents()
+    assert ws.table.cell_value_at(3, 2) == ""
+    assert ws.table.cell_value_at(1, 2) == "Task 1"
+    assert "(2)" in ws.btn_redo.toolTip()
+    assert "Auto-Fill" in ws.btn_redo.toolTip()
+
+    ws.undo()  # undo Cell Edit
+    qapp.processEvents()
+    assert ws.table.cell_value_at(1, 2) == ""
+    assert ws.btn_undo.isEnabled() is False
+    assert "(3)" in ws.btn_redo.toolTip()
+
+    # Full 3-step Redo -> restores all 3 states cleanly
+    ws.redo()
+    ws.redo()
+    ws.redo()
+    qapp.processEvents()
+    assert ws.table.cell_value_at(1, 2) == "Task 1"
+    assert ws.table.cell_value_at(3, 2) == "Task 3"
+    assert ws.table.cell_value_at(2, 5) == "30"
+    assert ws.table.cell_value_at(3, 5) == "40"
+    assert ws.btn_redo.isEnabled() is False
+    assert "(3)" in ws.btn_undo.toolTip()
+
+    win.close()
+

@@ -1020,8 +1020,14 @@ class PivotSummaryDialog(QDialog):
             self.combo_val_col.setCurrentIndex(1)
 
         self.combo_agg = QComboBox()
-        for agg in ("SUM", "AVG", "COUNT", "MIN", "MAX"):
+        for agg in ("SUM", "AVG", "COUNT", "MIN", "MAX", "MEDIAN"):
             self.combo_agg.addItem(agg, agg)
+
+        self.combo_target = QComboBox()
+        self.combo_target.addItem("New Pivot Sheet", "new_sheet")
+        self.combo_target.addItem("Insert at Current Cursor", "cursor")
+
+        self.chk_grand_total = QCheckBox("Include Grand Total")
 
         ctrl.addWidget(QLabel("Group By Column:"), 0, 0)
         ctrl.addWidget(self.combo_group_col, 0, 1)
@@ -1029,6 +1035,9 @@ class PivotSummaryDialog(QDialog):
         ctrl.addWidget(self.combo_val_col, 1, 1)
         ctrl.addWidget(QLabel("Aggregation:"), 2, 0)
         ctrl.addWidget(self.combo_agg, 2, 1)
+        ctrl.addWidget(QLabel("Target:"), 3, 0)
+        ctrl.addWidget(self.combo_target, 3, 1)
+        ctrl.addWidget(self.chk_grand_total, 4, 0, 1, 2)
         lay.addLayout(ctrl)
 
         self.table_preview = QTableWidget(0, 2)
@@ -1038,6 +1047,7 @@ class PivotSummaryDialog(QDialog):
 
         for cb in (self.combo_group_col, self.combo_val_col, self.combo_agg):
             cb.currentIndexChanged.connect(self._update_preview)
+        self.chk_grand_total.toggled.connect(self._update_preview)
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
@@ -1064,7 +1074,13 @@ class PivotSummaryDialog(QDialog):
             self.table_preview.setRowCount(0)
             return
         g, v, agg = self.selected_options()
-        summary = build_pivot_summary(self._rows, g, v, agg)
+        summary = build_pivot_summary(
+            self._rows,
+            g,
+            v,
+            agg,
+            include_total=self.chk_grand_total.isChecked(),
+        )
         if not summary:
             self.table_preview.setRowCount(0)
             return
@@ -1498,6 +1514,8 @@ class SpreadsheetWorkspace(QWidget):
         self.evaluated: Dict[str, Dict[str, Any]] = {}
         self.undo_stack: List[Dict[str, Any]] = []
         self.redo_stack: List[Dict[str, Any]] = []
+        self._undo_labels: List[str] = []
+        self._redo_labels: List[str] = []
         self._internal_clip_tsv: str = ""
         self._internal_clip_cells: Optional[Dict[str, Any]] = None
         self._is_loading_ui = False
@@ -1520,6 +1538,7 @@ class SpreadsheetWorkspace(QWidget):
         self._save_timer.timeout.connect(self.save_now)
 
         self._build_ui()
+        self._sync_undo_redo_buttons()
         self.update_theme_ui(get_current_theme())
         self._reload_workbook_selector()
         self._render_sheet_to_grid()
@@ -2060,8 +2079,12 @@ class SpreadsheetWorkspace(QWidget):
 
     def _build_edit_menu(self) -> QMenu:
         m = QMenu(self)
-        m.addAction("↶ Undo\tCtrl+Z", self.undo)
-        m.addAction("↷ Redo\tCtrl+Y", self.redo)
+        u_lbl = f" {self._undo_labels[-1]}" if (self.undo_stack and self._undo_labels) else ""
+        r_lbl = f" {self._redo_labels[-1]}" if (self.redo_stack and self._redo_labels) else ""
+        act_u = m.addAction(f"↶ Undo{u_lbl}\tCtrl+Z", self.undo)
+        act_u.setEnabled(bool(self.undo_stack))
+        act_r = m.addAction(f"↷ Redo{r_lbl}\tCtrl+Y", self.redo)
+        act_r.setEnabled(bool(self.redo_stack))
         m.addSeparator()
         m.addAction("✂ Cut\tCtrl+X", self.cut_selection)
         m.addAction("📋 Copy\tCtrl+C", self.copy_selection)
@@ -2177,26 +2200,70 @@ class SpreadsheetWorkspace(QWidget):
     # Undo / Redo & Grid Rendering
     # ------------------------------------------------------------------
 
-    def _push_undo(self) -> None:
+    def _sync_undo_redo_buttons(self) -> None:
+        u_n = len(self.undo_stack)
+        r_n = len(self.redo_stack)
+        if hasattr(self, "btn_undo"):
+            self.btn_undo.setEnabled(u_n > 0)
+            if u_n > 0:
+                u_lbl = self._undo_labels[-1] if self._undo_labels else "Edit"
+                self.btn_undo.setToolTip(f"Undo {u_lbl} ({u_n})")
+            else:
+                self.btn_undo.setToolTip("Undo (Ctrl+Z)")
+        if hasattr(self, "btn_redo"):
+            self.btn_redo.setEnabled(r_n > 0)
+            if r_n > 0:
+                r_lbl = self._redo_labels[-1] if self._redo_labels else "Edit"
+                self.btn_redo.setToolTip(f"Redo {r_lbl} ({r_n})")
+            else:
+                self.btn_redo.setToolTip("Redo (Ctrl+Y)")
+
+    def _clear_undo_history(self) -> None:
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._undo_labels.clear()
+        self._redo_labels.clear()
+        self._sync_undo_redo_buttons()
+
+    def _pop_last_undo(self) -> None:
+        if self.undo_stack:
+            self.undo_stack.pop()
+        if self._undo_labels:
+            self._undo_labels.pop()
+        self._sync_undo_redo_buttons()
+
+    def _push_undo(self, label: str = "Edit") -> None:
+        lbl = (label or "Edit").strip() or "Edit"
         self.undo_stack.append(copy.deepcopy(self.workbook))
+        self._undo_labels.append(lbl)
         if len(self.undo_stack) > MAX_UNDO_STEPS:
             self.undo_stack.pop(0)
+            if self._undo_labels:
+                self._undo_labels.pop(0)
         self.redo_stack.clear()
+        self._redo_labels.clear()
+        self._sync_undo_redo_buttons()
 
     def undo(self) -> None:
         if not self.undo_stack:
             return
+        lbl = self._undo_labels.pop() if self._undo_labels else "Edit"
         self.redo_stack.append(copy.deepcopy(self.workbook))
+        self._redo_labels.append(lbl)
         self.workbook = self.undo_stack.pop()
         self._render_sheet_to_grid()
+        self._sync_undo_redo_buttons()
         self.schedule_save()
 
     def redo(self) -> None:
         if not self.redo_stack:
             return
+        lbl = self._redo_labels.pop() if self._redo_labels else "Edit"
         self.undo_stack.append(copy.deepcopy(self.workbook))
+        self._undo_labels.append(lbl)
         self.workbook = self.redo_stack.pop()
         self._render_sheet_to_grid()
+        self._sync_undo_redo_buttons()
         self.schedule_save()
 
     def _selected_box(self) -> Tuple[int, int, int, int]:
@@ -2370,7 +2437,7 @@ class SpreadsheetWorkspace(QWidget):
         if new_raw == old_raw:
             return
 
-        self._push_undo()
+        self._push_undo("Cell Edit")
         cell = dict(sh.get("cells", {}).get(ref, {}))
         if new_raw == "":
             cell.pop("raw", None)
@@ -2471,10 +2538,14 @@ class SpreadsheetWorkspace(QWidget):
     # Style & Formatting Actions
     # ------------------------------------------------------------------
 
-    def _update_selected_cells_style(self, updater: Callable[[Dict[str, Any], int, int], None]) -> None:
+    def _update_selected_cells_style(
+        self,
+        updater: Callable[[Dict[str, Any], int, int], None],
+        label: str = "Format",
+    ) -> None:
         sh = active_sheet(self.workbook)
         top, left, bottom, right = self._selected_box()
-        self._push_undo()
+        self._push_undo(label)
         cells = sh.setdefault("cells", {})
         for r in range(top, bottom + 1):
             for c in range(left, right + 1):
@@ -2542,7 +2613,7 @@ class SpreadsheetWorkspace(QWidget):
     def _apply_borders(self, mode: str, style: str) -> None:
         sh = active_sheet(self.workbook)
         top, left, bottom, right = self._selected_box()
-        self._push_undo()
+        self._push_undo("Borders")
         cells = sh.setdefault("cells", {})
         for r in range(top, bottom + 1):
             for c in range(left, right + 1):
@@ -2588,7 +2659,6 @@ class SpreadsheetWorkspace(QWidget):
     def toggle_merge_selection(self) -> None:
         sh = active_sheet(self.workbook)
         top, left, bottom, right = self._selected_box()
-        self._push_undo()
         before = copy.deepcopy(sh.get("merges", []))
         # Check if exact span or overlapping merge exists
         has_overlap = any(
@@ -2600,11 +2670,12 @@ class SpreadsheetWorkspace(QWidget):
             for r, c, rs, cs in before
         )
         if exact_match or (top == bottom and left == right and has_overlap):
+            self._push_undo("Unmerge")
             unmerge_overlapping(sh, top, left, bottom, right)
         elif top != bottom or left != right:
+            self._push_undo("Merge")
             merge_range(sh, top, left, bottom, right)
         else:
-            self.undo_stack.pop()
             return
         self._render_sheet_to_grid()
         self.schedule_save()
@@ -2646,7 +2717,7 @@ class SpreadsheetWorkspace(QWidget):
             and self._internal_clip_cells is not None
             and (clip_text == self._internal_clip_tsv or (clip_text == "" and self._internal_clip_tsv != ""))
         ):
-            self._push_undo()
+            self._push_undo("Paste")
             rows_n = self._internal_clip_cells["rows"]
             cols_n = self._internal_clip_cells["cols"]
             sh["rowCount"] = max(sh["rowCount"], start_r + rows_n)
@@ -2669,7 +2740,7 @@ class SpreadsheetWorkspace(QWidget):
         grid = parse_tsv_text(clip_text)
         if not grid:
             return
-        self._push_undo()
+        self._push_undo("Paste")
         max_cols = max((len(row) for row in grid), default=0)
         sh["rowCount"] = max(sh["rowCount"], start_r + len(grid))
         sh["colCount"] = max(sh["colCount"], start_c + max_cols)
@@ -2691,12 +2762,12 @@ class SpreadsheetWorkspace(QWidget):
         self.schedule_save()
 
     def _clear_selected_values(self) -> None:
-        self._update_selected_cells_style(lambda cell, _r, _c: cell.pop("raw", None))
+        self._update_selected_cells_style(lambda cell, _r, _c: cell.pop("raw", None), label="Clear Values")
 
     def _clear_selected_formatting(self) -> None:
         sh = active_sheet(self.workbook)
         top, left, bottom, right = self._selected_box()
-        self._push_undo()
+        self._push_undo("Clear Format")
         cells = sh.setdefault("cells", {})
         for r in range(top, bottom + 1):
             for c in range(left, right + 1):
@@ -2714,7 +2785,7 @@ class SpreadsheetWorkspace(QWidget):
         top, left, bottom, right = self._selected_box()
         if bottom <= top:
             return
-        self._push_undo()
+        self._push_undo("Fill Down")
         cells = sh.setdefault("cells", {})
         col_labels = [col_index_to_label(c) for c in range(left, right + 1)]
         for ci, c in enumerate(range(left, right + 1)):
@@ -2739,7 +2810,7 @@ class SpreadsheetWorkspace(QWidget):
         top, left, bottom, right = self._selected_box()
         if right <= left:
             return
-        self._push_undo()
+        self._push_undo("Fill Right")
         cells = sh.setdefault("cells", {})
         col_labels = [col_index_to_label(c) for c in range(left, right + 1)]
         for r in range(top, bottom + 1):
@@ -2766,7 +2837,7 @@ class SpreadsheetWorkspace(QWidget):
 
         if target_row > bottom:
             count = target_row - bottom
-            self._push_undo()
+            self._push_undo("Auto-Fill")
             for c in range(left, right + 1):
                 seeds = [copy.deepcopy(cells.get(format_cell_ref(r, c), {})) for r in range(top, bottom + 1)]
                 gen = compute_autofill_values(seeds, count, axis="row")
@@ -2786,7 +2857,7 @@ class SpreadsheetWorkspace(QWidget):
             self.schedule_save()
         elif target_col > right:
             count = target_col - right
-            self._push_undo()
+            self._push_undo("Auto-Fill")
             for r in range(top, bottom + 1):
                 seeds = [copy.deepcopy(cells.get(format_cell_ref(r, c), {})) for c in range(left, right + 1)]
                 gen = compute_autofill_values(seeds, count, axis="col")
@@ -2980,7 +3051,7 @@ class SpreadsheetWorkspace(QWidget):
         if not ok or not op:
             return
         if op == "clear_all":
-            self._push_undo()
+            self._push_undo("Conditional Format")
             sh["condRules"] = []
             self._render_sheet_to_grid()
             self.schedule_save()
@@ -2994,7 +3065,7 @@ class SpreadsheetWorkspace(QWidget):
                         nums.append(float(v))
             lo_v = min(nums) if nums else 0.0
             hi_v = max(nums) if nums else 100.0
-            self._push_undo()
+            self._push_undo("Conditional Format")
             sh.setdefault("condRules", []).append({
                 "range": rng_str,
                 "op": "color_scale",
@@ -3014,7 +3085,7 @@ class SpreadsheetWorkspace(QWidget):
             return
         bg_hex = col.name().upper()
         fg_hex = "#107C41" if _is_light_hex(bg_hex) else "#FFFFFF"
-        self._push_undo()
+        self._push_undo("Conditional Format")
         sh.setdefault("condRules", []).append({
             "range": rng_str,
             "op": op,
@@ -3038,7 +3109,7 @@ class SpreadsheetWorkspace(QWidget):
         )
         if not ok:
             return
-        self._push_undo()
+        self._push_undo("Validation")
         vals = sh.setdefault("validations", {})
         choices = [x.strip() for x in raw.split(",") if x.strip()]
         if choices:
@@ -3050,7 +3121,7 @@ class SpreadsheetWorkspace(QWidget):
 
     def apply_named_ranges(self, named_ranges: Dict[str, str]) -> None:
         """Update workbook named ranges, recalculate active sheet, and persist."""
-        self._push_undo()
+        self._push_undo("Named Ranges")
         self.workbook["named_ranges"] = normalize_named_ranges(named_ranges)
         self._render_sheet_to_grid()
         self.schedule_save()
@@ -3075,18 +3146,36 @@ class SpreadsheetWorkspace(QWidget):
         val_col: int,
         agg: str = "SUM",
         rows: Optional[List[List[Any]]] = None,
+        include_total: bool = False,
+        target_mode: str = "new_sheet",
     ) -> Dict[str, Any]:
-        """Build pivot summary from rows (or active sheet) and insert into a new `Pivot_N` tab."""
+        """Build pivot summary from rows (or active sheet) into a new `Pivot_N` tab or at cursor."""
         src_rows = rows if rows is not None else self._pivot_source_rows()
-        summary = build_pivot_summary(src_rows, group_col, val_col, agg)
-        self._push_undo()
-        piv_name = next_pivot_sheet_name(self.workbook)
-        piv_sh = add_sheet(self.workbook, piv_name)
-        write_rows_to_sheet(piv_sh, summary, start_row=0, start_col=0, style_header=True)
-        self.workbook["activeSheetId"] = piv_sh["id"]
-        self._render_sheet_to_grid(preserve_cursor=False)
+        summary = build_pivot_summary(src_rows, group_col, val_col, agg, include_total=include_total)
+        if target_mode == "cursor":
+            self._push_undo("Pivot Insert")
+            target_sh = active_sheet(self.workbook)
+            start_r = max(0, self.table.currentRow())
+            start_c = max(0, self.table.currentColumn())
+            preserve_cursor = True
+        else:
+            self._push_undo("Pivot Sheet")
+            target_sh = add_sheet(self.workbook, next_pivot_sheet_name(self.workbook))
+            self.workbook["activeSheetId"] = target_sh["id"]
+            start_r, start_c = 0, 0
+            preserve_cursor = False
+
+        write_rows_to_sheet(target_sh, summary, start_row=start_r, start_col=start_c, style_header=True)
+        if include_total and len(summary) > 2:
+            tot_r = start_r + len(summary) - 1
+            cells = target_sh.setdefault("cells", {})
+            for c_off in range(len(summary[-1])):
+                ref = format_cell_ref(tot_r, start_c + c_off)
+                if ref in cells:
+                    cells[ref]["bold"] = True
+        self._render_sheet_to_grid(preserve_cursor=preserve_cursor)
         self.schedule_save()
-        return piv_sh
+        return target_sh
 
     def _open_pivot_dialog(self) -> None:
         rows = self._pivot_source_rows()
@@ -3101,7 +3190,14 @@ class SpreadsheetWorkspace(QWidget):
         dlg.setStyleSheet(self.window().styleSheet() if self.window() else "")
         if dlg.exec():
             g, v, agg = dlg.selected_options()
-            self.create_pivot_sheet(g, v, agg, rows=rows)
+            self.create_pivot_sheet(
+                g,
+                v,
+                agg,
+                rows=rows,
+                include_total=dlg.chk_grand_total.isChecked(),
+                target_mode=str(dlg.combo_target.currentData() or "new_sheet"),
+            )
 
     def import_table_text(
         self,
@@ -3114,7 +3210,7 @@ class SpreadsheetWorkspace(QWidget):
         rows = parse_table_text(text, delimiter=delimiter)
         if not rows:
             return 0
-        self._push_undo()
+        self._push_undo("Import Table")
         if target_mode == "new_sheet":
             target_sh = add_sheet(self.workbook, (sheet_name or "").strip() or "Imported Table")
             start_r, start_c = 0, 0
@@ -3150,14 +3246,14 @@ class SpreadsheetWorkspace(QWidget):
 
     def _insert_row_rel(self, offset: int) -> None:
         r = max(0, self.table.currentRow()) + offset
-        self._push_undo()
+        self._push_undo("Insert Row")
         insert_row(active_sheet(self.workbook), r)
         self._render_sheet_to_grid()
         self.schedule_save()
 
     def _delete_selected_rows(self) -> None:
         top, _, bottom, _ = self._selected_box()
-        self._push_undo()
+        self._push_undo("Delete Row")
         sh = active_sheet(self.workbook)
         for _ in range(bottom - top + 1):
             delete_row(sh, top)
@@ -3166,14 +3262,14 @@ class SpreadsheetWorkspace(QWidget):
 
     def _insert_col_rel(self, offset: int) -> None:
         c = max(0, self.table.currentColumn()) + offset
-        self._push_undo()
+        self._push_undo("Insert Column")
         insert_col(active_sheet(self.workbook), c)
         self._render_sheet_to_grid()
         self.schedule_save()
 
     def _delete_selected_cols(self) -> None:
         _, left, _, right = self._selected_box()
-        self._push_undo()
+        self._push_undo("Delete Column")
         sh = active_sheet(self.workbook)
         for _ in range(right - left + 1):
             delete_col(sh, left)
@@ -3198,7 +3294,7 @@ class SpreadsheetWorkspace(QWidget):
         sort_col = max(0, self.table.currentColumn())
         if bottom <= top:
             return
-        self._push_undo()
+        self._push_undo("Sort")
         sort_sheet_rows(sh, top, left, bottom, right, sort_col, ascending=ascending, evaluated_map=self.evaluated)
         self._render_sheet_to_grid()
         self.schedule_save()
@@ -3281,7 +3377,7 @@ class SpreadsheetWorkspace(QWidget):
         if not q:
             return
         sh = active_sheet(self.workbook)
-        self._push_undo()
+        self._push_undo("Replace All")
         count = 0
         case = self.chk_find_case.isChecked()
         for ref, cdata in list(sh.get("cells", {}).items()):
@@ -3361,7 +3457,7 @@ class SpreadsheetWorkspace(QWidget):
     def _autofit_column_index(self, col: int) -> None:
         sh = active_sheet(self.workbook)
         fm = self.table.fontMetrics()
-        self._push_undo()
+        self._push_undo("Auto-Fit Column")
         w = 70
         for r in range(sh["rowCount"]):
             disp = str(self.evaluated.get(format_cell_ref(r, col), {}).get("display") or "")
@@ -3375,7 +3471,7 @@ class SpreadsheetWorkspace(QWidget):
         sh = active_sheet(self.workbook)
         _, left, _, right = self._selected_box()
         fm = self.table.fontMetrics()
-        self._push_undo()
+        self._push_undo("Auto-Fit Column")
         for c in range(left, right + 1):
             w = 70
             for r in range(sh["rowCount"]):
@@ -3461,7 +3557,7 @@ class SpreadsheetWorkspace(QWidget):
         self.schedule_save()
 
     def _on_add_sheet(self) -> None:
-        self._push_undo()
+        self._push_undo("Add Sheet")
         add_sheet(self.workbook)
         self._render_sheet_to_grid(preserve_cursor=False)
         self.schedule_save()
@@ -3483,26 +3579,28 @@ class SpreadsheetWorkspace(QWidget):
         if not ok:
             return
         try:
-            self._push_undo()
+            self._push_undo("Rename Sheet")
             rename_sheet(self.workbook, sheet_id, name)
             self._render_sheet_to_grid()
             self.schedule_save()
         except ValueError as exc:
+            self._pop_last_undo()
             QMessageBox.warning(self, "Rename Sheet", str(exc))
 
     def _on_duplicate_sheet(self, sheet_id: str) -> None:
-        self._push_undo()
+        self._push_undo("Duplicate Sheet")
         duplicate_sheet(self.workbook, sheet_id)
         self._render_sheet_to_grid(preserve_cursor=False)
         self.schedule_save()
 
     def _on_delete_sheet(self, sheet_id: str) -> None:
         try:
-            self._push_undo()
+            self._push_undo("Delete Sheet")
             delete_sheet(self.workbook, sheet_id)
             self._render_sheet_to_grid(preserve_cursor=False)
             self.schedule_save()
         except ValueError as exc:
+            self._pop_last_undo()
             QMessageBox.warning(self, "Delete Sheet", str(exc))
 
     # ------------------------------------------------------------------
@@ -3549,8 +3647,7 @@ class SpreadsheetWorkspace(QWidget):
         self._save_timer.stop()
         save_workbook_to_db(self.db, self.workbook, set_active=False)
         self.workbook = load_workbook_from_db(self.db, wb_id)
-        self.undo_stack.clear()
-        self.redo_stack.clear()
+        self._clear_undo_history()
         self._reload_workbook_selector()
         self._render_sheet_to_grid(preserve_cursor=False)
         self.lbl_save_status.setText("Loaded from DB")
@@ -3569,24 +3666,21 @@ class SpreadsheetWorkspace(QWidget):
             return
         save_workbook_to_db(self.db, self.workbook, set_active=False)
         self.workbook = create_starter_workbook(name.strip() or "Untitled Spreadsheet")
-        self.undo_stack.clear()
-        self.redo_stack.clear()
+        self._clear_undo_history()
         self.save_now()
         self._render_sheet_to_grid(preserve_cursor=False)
 
     def _on_load_sample_template(self) -> None:
         save_workbook_to_db(self.db, self.workbook, set_active=False)
         self.workbook = create_sample_reference_workbook()
-        self.undo_stack.clear()
-        self.redo_stack.clear()
+        self._clear_undo_history()
         self.save_now()
         self._render_sheet_to_grid(preserve_cursor=False)
 
     def _on_duplicate_workbook(self) -> None:
         self.save_now()
         self.workbook = duplicate_workbook_in_db(self.db, self.workbook)
-        self.undo_stack.clear()
-        self.redo_stack.clear()
+        self._clear_undo_history()
         self._reload_workbook_selector()
         self._render_sheet_to_grid(preserve_cursor=False)
 
@@ -3601,8 +3695,7 @@ class SpreadsheetWorkspace(QWidget):
         if ans != QMessageBox.Yes:
             return
         self.workbook = delete_workbook_from_db(self.db, self.workbook["id"])
-        self.undo_stack.clear()
-        self.redo_stack.clear()
+        self._clear_undo_history()
         self._reload_workbook_selector()
         self._render_sheet_to_grid(preserve_cursor=False)
 
@@ -3716,8 +3809,7 @@ class SpreadsheetWorkspace(QWidget):
 
     def reload_from_db(self) -> None:
         self._save_timer.stop()
-        self.undo_stack.clear()
-        self.redo_stack.clear()
+        self._clear_undo_history()
         self.workbook = load_workbook_from_db(self.db)
         self._reload_workbook_selector()
         self._render_sheet_to_grid(preserve_cursor=False)
