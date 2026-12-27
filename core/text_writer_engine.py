@@ -3,16 +3,18 @@
 from __future__ import annotations
 import base64
 import colorsys
+import datetime
 import hashlib
 import hmac
 import json
 import os
 import queue
+import re
 import secrets
 import threading
 import random
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 DEFAULT_CHARS_PER_PAGE = 3000
@@ -323,3 +325,65 @@ def unseal_note_vault(token: str, passphrase: str) -> str:
         return pt_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(err_msg) from exc
+
+
+_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_SNIPPET_TRIGGER_RE = re.compile(r"(?:^|\s)(;(?:date|ts|time|hr|s[1-9]))( )?$")
+
+
+def extract_markdown_headings(text: str) -> List[Dict[str, Any]]:
+    """Extract # H1, ## H2, ### H3 headings (ignoring fenced code blocks) with block_index and 1-based line."""
+    if not text:
+        return []
+    headings: List[Dict[str, Any]] = []
+    in_fence = False
+    for idx, raw_line in enumerate(text.splitlines()):
+        if _FENCE_RE.match(raw_line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = _HEADING_RE.match(raw_line)
+        if m:
+            hashes, title = m.group(1), m.group(2).strip()
+            if title:
+                headings.append(
+                    {
+                        "level": len(hashes),
+                        "title": title,
+                        "block_index": idx,
+                        "line": idx + 1,
+                    }
+                )
+    return headings
+
+
+def expand_snippet_trigger(
+    text_before_cursor: str,
+    pinned_snippets: Optional[List[str]] = None,
+    now: Optional[datetime.datetime] = None,
+) -> Optional[Tuple[int, str]]:
+    """Resolve auto-expanding ;date, ;ts, ;hr, or ;s1..;s9 triggers at cursor boundary."""
+    if not text_before_cursor:
+        return None
+    m = _SNIPPET_TRIGGER_RE.search(text_before_cursor)
+    if not m:
+        return None
+    token = m.group(1)
+    trailing_space = m.group(2) or ""
+    replace_len = len(token) + len(trailing_space)
+    ts_now = now or datetime.datetime.now()
+
+    if token == ";date":
+        return replace_len, ts_now.strftime("%Y-%m-%d") + trailing_space
+    if token in (";ts", ";time"):
+        return replace_len, ts_now.strftime("%Y-%m-%d %H:%M:%S") + trailing_space
+    if token == ";hr":
+        return replace_len, "\n---\n"
+    if token.startswith(";s") and len(token) == 3 and token[2].isdigit():
+        slot = int(token[2]) - 1
+        snips = pinned_snippets or []
+        if 0 <= slot < len(snips) and snips[slot]:
+            return replace_len, str(snips[slot]) + trailing_space
+    return None

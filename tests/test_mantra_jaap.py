@@ -696,3 +696,82 @@ def test_read_view_line_tracker_ambient_and_heatmap_gui(qapp, tmp_path):
     assert win2.mantra_workspace.state["ambientSound"] == "bowl"
     win2.close()
 
+
+def test_v7_sankalp_heatmap_and_synthesized_drone_wav(qapp, tmp_path):
+    import datetime
+    import io
+    import wave
+    from core.mantra_jaap_engine import build_sankalp_heatmap, synthesize_tanpura_drone_wav
+    from gui.tab_mantra_jaap import MantraMiniPill
+
+    # 1. 84-day Sankalp analytics heatmap buckets with 0..4 intensity levels
+    state = create_starter_state()
+    m1 = active_mantra(state)
+    m2 = create_mantra(state, "Durga Mantra", "Om Dum Durgayei Namah")
+    today = datetime.date(2026, 12, 27)
+    d_low = (today - datetime.timedelta(days=5)).isoformat()
+    d_mid = (today - datetime.timedelta(days=2)).isoformat()
+    m1["dailyCounts"] = {today.isoformat(): 432, d_low: 27}
+    m2["dailyCounts"] = {today.isoformat(): 108, d_mid: 216}
+
+    buckets = build_sankalp_heatmap(state, days=84, today_date=today)
+    assert len(buckets) == 84
+    assert set(buckets[0].keys()) == {"date", "count", "intensity"}
+    assert buckets[-1] == {"date": today.isoformat(), "count": 540, "intensity": 4}
+    by_date = {b["date"]: b for b in buckets}
+    assert by_date[d_low]["count"] == 27 and 1 <= by_date[d_low]["intensity"] <= 3
+    assert by_date[d_mid]["count"] == 216 and 1 <= by_date[d_mid]["intensity"] <= 3
+    assert buckets[0]["count"] == 0 and buckets[0]["intensity"] == 0
+
+    # 2. Pure Python Tanpura Drone WAV bytes (> 44 bytes, valid RIFF/WAVE PCM)
+    wav_bytes = synthesize_tanpura_drone_wav(base_hz=130.81, duration_sec=2.0, sample_rate=22050)
+    assert isinstance(wav_bytes, bytes)
+    assert len(wav_bytes) > 44
+    assert wav_bytes[:4] == b"RIFF" and wav_bytes[8:12] == b"WAVE"
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        assert wf.getnchannels() == 1
+        assert wf.getsampwidth() == 2
+        assert wf.getframerate() == 22050
+        assert wf.getnframes() == 44100
+
+    # 3. MantraJaapWorkspace renders embedded 84-day heatmap, drone toggle & Mini Pill v2 safely in offscreen
+    db_path = str(tmp_path / "mantra_v7.db")
+    win = MainWindow(db_path=db_path)
+    try:
+        win.show()
+        win.switch_app("mantrajaap")
+        qapp.processEvents()
+        mj = win.mantra_workspace
+
+        mj.spin_daily_target.setValue(108)
+        mj.btn_count.click()
+        qapp.processEvents()
+
+        # Embedded heatmap paints cleanly
+        assert hasattr(mj, "sankalp_heatmap_widget")
+        pix = mj.sankalp_heatmap_widget.grab()
+        assert not pix.isNull()
+
+        # Ambient Drone toggle starts & stops cleanly in offscreen mode
+        assert hasattr(mj, "btn_ambient_drone")
+        mj.btn_ambient_drone.click()
+        qapp.processEvents()
+        assert mj.chime.is_ambient_playing() is True
+        assert mj.btn_ambient_drone.isChecked() is True
+
+        # Mini Pill v2 displays Sankalp progress + Mute & Drone quick toggles
+        mj.toggle_mini_window()
+        qapp.processEvents()
+        mini = mj._mini_window
+        assert isinstance(mini, MantraMiniPill)
+        assert "1 / 108" in mini.lbl_mini_sankalp.text()
+        assert mini.btn_mini_drone.isChecked() is True
+        mini.btn_mini_drone.click()
+        qapp.processEvents()
+        assert mj.chime.is_ambient_playing() is False
+        mini.btn_mini_mute.click()
+        qapp.processEvents()
+        assert mini.btn_mini_mute.isChecked() is True
+    finally:
+        win.close()
+

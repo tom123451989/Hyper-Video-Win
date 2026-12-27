@@ -19,9 +19,9 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QTextBrowser, QSplitter, QFrame, QComboBox,
     QSpinBox, QCheckBox, QLineEdit, QFileDialog, QMessageBox,
     QProgressBar, QApplication, QTabBar,
-    QInputDialog, QDialog
+    QInputDialog, QDialog, QListWidget, QListWidgetItem
 )
-from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QObject
+from PySide6.QtCore import Qt, Signal, SIGNAL, QTimer, QEvent, QObject
 from PySide6.QtGui import (
     QFont, QColor, QTextCharFormat, QSyntaxHighlighter,
     QTextCursor, QKeySequence, QShortcut
@@ -37,6 +37,8 @@ from core.text_writer_engine import (
     compute_text_stats,
     compute_trim_pos,
     compute_trim_pos_from_head,
+    expand_snippet_trigger,
+    extract_markdown_headings,
     is_vault_locked_payload,
     new_color_seed,
     pick_random_color,
@@ -243,6 +245,8 @@ class TextWriterWorkspace(QWidget):
     theme_toggle_requested = Signal()
     theme_selected = Signal(str)
     about_requested = Signal()
+    mantra_quick_increment_requested = Signal()
+    loop100_toggle_requested = Signal()
 
     def __init__(self, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -288,6 +292,11 @@ class TextWriterWorkspace(QWidget):
         self._word_count_timer.timeout.connect(self._flush_exact_word_count)
         self._cached_word_count: int = 0
 
+        self._outline_timer = QTimer(self)
+        self._outline_timer.setSingleShot(True)
+        self._outline_timer.setInterval(250)
+        self._outline_timer.timeout.connect(self._refresh_outline_navigator)
+
         self._build_ui()
         app = QApplication.instance()
         if app is not None:
@@ -297,6 +306,7 @@ class TextWriterWorkspace(QWidget):
         self._enforce_rolling_limit()
         self._update_stats()
         self._update_preview()
+        self.refresh_practice_hud()
 
     # ------------------------------------------------------------------
     # Custom Paste Key Mapping (Full-Speed Continuous Hold Support)
@@ -469,7 +479,42 @@ class TextWriterWorkspace(QWidget):
                 event.accept()
                 return True
 
+        # Auto-Expanding ;snippet Triggers on single Spacebar inside unlocked editor
+        if (
+            event.type() == QEvent.KeyPress
+            and not event.isAutoRepeat()
+            and int(event.key()) == int(Qt.Key_Space)
+            and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+            and QApplication.focusWidget() is self.editor
+        ):
+            if self._try_expand_snippet_on_space():
+                event.accept()
+                return True
+
         return False
+
+    def _try_expand_snippet_on_space(self) -> bool:
+        """Expand ;date, ;ts, ;hr, or ;s1..;s9 when Spacebar is pressed after trigger token."""
+        if self._is_trimming or self._is_active_tab_locked():
+            return False
+        cur = self.editor.textCursor()
+        if cur.hasSelection():
+            return False
+        before_in_block = cur.block().text()[:cur.positionInBlock()]
+        res = expand_snippet_trigger(before_in_block + " ", pinned_snippets=self._pinned_snippets)
+        if res is None:
+            return False
+        replace_len, replacement = res
+        chars_to_delete = max(0, replace_len - 1)
+        if chars_to_delete <= 0 or chars_to_delete > cur.positionInBlock():
+            return False
+        cur.beginEditBlock()
+        cur.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor, chars_to_delete)
+        cur.insertText(replacement)
+        cur.endEditBlock()
+        self.editor.setTextCursor(cur)
+        self.editor.ensureCursorVisible()
+        return True
 
     def hideEvent(self, event) -> None:
         if self._capturing_paste_key:
@@ -501,6 +546,32 @@ class TextWriterWorkspace(QWidget):
         lbl_hdr = QLabel("✍️ Markdown Notebook")
         lbl_hdr.setStyleSheet("font-size: 15px; font-weight: 700; background: transparent; border: none;")
         file_row.addWidget(lbl_hdr)
+
+        # Linked Practice HUD Pill
+        self.practice_hud_pill = QFrame()
+        self.practice_hud_pill.setObjectName("NestedOptionsFrame")
+        hud_l = QHBoxLayout(self.practice_hud_pill)
+        hud_l.setContentsMargins(8, 2, 8, 2)
+        hud_l.setSpacing(6)
+        self.lbl_practice_hud = QLabel("📿 Sankalp: 0")
+        self.lbl_practice_hud.setStyleSheet("font-size: 11px; font-weight: 700;")
+        hud_l.addWidget(self.lbl_practice_hud)
+        self.btn_hud_mantra_plus = QPushButton("+1 Jaap")
+        self.btn_hud_mantra_plus.setFocusPolicy(Qt.NoFocus)
+        self.btn_hud_mantra_plus.setCursor(Qt.PointingHandCursor)
+        self.btn_hud_mantra_plus.setStyleSheet("padding: 2px 8px; font-size: 11px; font-weight: 700;")
+        self.btn_hud_mantra_plus.setToolTip("Quick-increment active Mantra Jaap (+1) without leaving Text Writer")
+        self.btn_hud_mantra_plus.clicked.connect(self._on_hud_mantra_plus)
+        hud_l.addWidget(self.btn_hud_mantra_plus)
+        self.btn_hud_loop_toggle = QPushButton("▶ Loop100")
+        self.btn_hud_loop_toggle.setFocusPolicy(Qt.NoFocus)
+        self.btn_hud_loop_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_hud_loop_toggle.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+        self.btn_hud_loop_toggle.setToolTip("Toggle Loop100 audio play/pause")
+        self.btn_hud_loop_toggle.clicked.connect(self._on_hud_loop_toggle)
+        hud_l.addWidget(self.btn_hud_loop_toggle)
+        file_row.addWidget(self.practice_hud_pill)
+
         file_row.addStretch()
 
         self.btn_new_note = QPushButton("📄 New")
@@ -784,6 +855,16 @@ class TextWriterWorkspace(QWidget):
         )
         self.btn_vault_lock.setFocusPolicy(Qt.NoFocus)
 
+        self.btn_outline = QPushButton("📑 Outline")
+        self.btn_outline.setCheckable(True)
+        self.btn_outline.setFocusPolicy(Qt.NoFocus)
+        self.btn_outline.setToolTip("Toggle Heading Outline Navigator (Ctrl+Shift+O)")
+        self.btn_outline.setCursor(Qt.PointingHandCursor)
+        self.btn_outline.setFixedHeight(28)
+        self.btn_outline.setStyleSheet("padding: 2px 8px; font-size: 12px; font-weight: 600;")
+        self.btn_outline.toggled.connect(lambda c: self._toggle_outline_panel(c))
+        tb_layout.addWidget(self.btn_outline)
+
         self.btn_find_toggle = add_md_btn("🔍 Find", "Find & Replace (Ctrl+F)", self._toggle_find_bar)
         m_layout.addWidget(tb_frame)
 
@@ -855,12 +936,30 @@ class TextWriterWorkspace(QWidget):
         fb_row.addWidget(btn_find_close)
         m_layout.addWidget(self.find_bar)
 
-        # Ctrl+F shortcut
+        # Ctrl+F & Ctrl+Shift+O shortcuts
         self.shortcut_find = QShortcut(QKeySequence("Ctrl+F"), self)
         self.shortcut_find.activated.connect(self._open_find_bar)
+        self.shortcut_outline = QShortcut(QKeySequence("Ctrl+Shift+O"), self)
+        self.shortcut_outline.activated.connect(lambda: self._toggle_outline_panel())
 
-        # Notebook Split Workspace: Editor (Left) + Live Markdown Preview (Right)
+        # Notebook Split Workspace: Outline (Optional Left) + Editor + Live Markdown Preview
         self.splitter = QSplitter(Qt.Horizontal)
+
+        self.outline_panel = QFrame()
+        self.outline_panel.setObjectName("Card")
+        self.outline_panel.setMinimumWidth(190)
+        self.outline_panel.setMaximumWidth(280)
+        self.outline_panel.setVisible(False)
+        out_l = QVBoxLayout(self.outline_panel)
+        out_l.setContentsMargins(8, 8, 8, 8)
+        out_l.setSpacing(6)
+        lbl_out_hdr = QLabel("HEADING OUTLINE (H1–H3)")
+        lbl_out_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #3aa0ff; letter-spacing: 0.5px; background: transparent; border: none;")
+        out_l.addWidget(lbl_out_hdr)
+        self.outline_list = QListWidget()
+        self.outline_list.setFocusPolicy(Qt.NoFocus)
+        self.outline_list.itemClicked.connect(self._jump_to_outline_item)
+        out_l.addWidget(self.outline_list, 1)
 
         # Editor container
         self.editor_container = QFrame()
@@ -943,9 +1042,10 @@ class TextWriterWorkspace(QWidget):
         self.preview.verticalScrollBar().valueChanged.connect(self._on_preview_scroll_changed)
         pv_l.addWidget(self.preview, 1)
 
+        self.splitter.addWidget(self.outline_panel)
         self.splitter.addWidget(self.editor_container)
         self.splitter.addWidget(self.preview_container)
-        self.splitter.setSizes([520, 480])
+        self.splitter.setSizes([0, 520, 480])
         m_layout.addWidget(self.splitter, 1)
 
         # Bottom Status Strip
@@ -969,6 +1069,8 @@ class TextWriterWorkspace(QWidget):
         self._update_stats()
         if not self.preview_container.isHidden() and not self._preview_timer.isActive():
             self._preview_timer.start()
+        if hasattr(self, "outline_panel") and self.outline_panel.isVisible():
+            self._outline_timer.start()
         doc_len = max(0, self.editor.document().characterCount() - 1)
         self._save_timer.setInterval(1400 if doc_len >= 60_000 else 900)
         self._save_timer.start()
@@ -1493,6 +1595,95 @@ class TextWriterWorkspace(QWidget):
             self.btn_table, self.btn_time,
         ):
             btn.setEnabled(not locked)
+        if hasattr(self, "outline_panel"):
+            self._refresh_outline_navigator()
+
+    def _toggle_outline_panel(self, visible: Optional[bool] = None) -> None:
+        if not hasattr(self, "outline_panel"):
+            return
+        target = (not self.outline_panel.isVisible()) if visible is None else bool(visible)
+        self.outline_panel.setVisible(target)
+        if hasattr(self, "btn_outline") and self.btn_outline.isChecked() != target:
+            self.btn_outline.blockSignals(True)
+            self.btn_outline.setChecked(target)
+            self.btn_outline.blockSignals(False)
+        if target:
+            self._refresh_outline_navigator()
+            sizes = self.splitter.sizes()
+            if len(sizes) == 3 and sizes[0] < 160:
+                self.splitter.setSizes([210, max(240, sizes[1] - 110), max(200, sizes[2] - 100)])
+
+    def _refresh_outline_navigator(self) -> None:
+        if not hasattr(self, "outline_list"):
+            return
+        self.outline_list.clear()
+        if self._is_active_tab_locked():
+            self.outline_list.setEnabled(False)
+            return
+        self.outline_list.setEnabled(True)
+        if not self.outline_panel.isVisible():
+            return
+        headings = extract_markdown_headings(self.editor.toPlainText())
+        for h in headings:
+            indent = "  " * max(0, int(h["level"]) - 1)
+            item = QListWidgetItem(f"{indent}H{h['level']} · {h['title']}")
+            item.setData(Qt.UserRole, int(h["block_index"]))
+            item.setToolTip(f"Line {h['line']}")
+            self.outline_list.addItem(item)
+
+    def _jump_to_outline_item(self, item: QListWidgetItem) -> None:
+        if item is None or self._is_active_tab_locked():
+            return
+        block_idx = item.data(Qt.UserRole)
+        if block_idx is None:
+            return
+        blk = self.editor.document().findBlockByNumber(int(block_idx))
+        if blk.isValid():
+            cur = self.editor.textCursor()
+            cur.setPosition(blk.position())
+            self.editor.setTextCursor(cur)
+            self.editor.ensureCursorVisible()
+            self.editor.setFocus()
+
+    def refresh_practice_hud(self) -> None:
+        if not hasattr(self, "lbl_practice_hud"):
+            return
+        if self.db is None:
+            self.lbl_practice_hud.setText("📿 Sankalp: 0")
+            return
+        try:
+            from core.mantra_jaap_engine import active_mantra, compute_streak_stats, load_state_from_db
+            st = load_state_from_db(self.db)
+            sk = compute_streak_stats(active_mantra(st))
+            today_c = int(sk.get("todayCount") or 0)
+            tgt = int(sk.get("dailyTarget") or 0)
+            txt = f"📿 Sankalp: {today_c:,} / {tgt:,}" if tgt > 0 else f"📿 Sankalp: {today_c:,}"
+            self.lbl_practice_hud.setText(txt)
+        except Exception:
+            pass
+
+    def _on_hud_mantra_plus(self) -> None:
+        if self.receivers(SIGNAL("mantra_quick_increment_requested()")) > 0:
+            self.mantra_quick_increment_requested.emit()
+        elif self.db is not None:
+            try:
+                from core.mantra_jaap_engine import active_mantra, increment_jaap, load_state_from_db, save_state_to_db
+                st = load_state_from_db(self.db)
+                increment_jaap(active_mantra(st))
+                save_state_to_db(self.db, st)
+            except Exception:
+                pass
+        self.refresh_practice_hud()
+
+    def _on_hud_loop_toggle(self) -> None:
+        self.loop100_toggle_requested.emit()
+
+    def set_loop_hud_playing(self, playing: bool) -> None:
+        if hasattr(self, "btn_hud_loop_toggle"):
+            self.btn_hud_loop_toggle.setText("⏸ Loop100" if playing else "▶ Loop100")
+
+    def on_workspace_activated(self) -> None:
+        self.refresh_practice_hud()
 
     def _on_vault_lock_clicked(self) -> None:
         if self._is_active_tab_locked():
@@ -1658,6 +1849,8 @@ class TextWriterWorkspace(QWidget):
         self._apply_vault_ui_state(locked)
         self._update_stats()
         self._update_preview()
+        if hasattr(self, "outline_panel") and self.outline_panel.isVisible():
+            self._refresh_outline_navigator()
 
     def _rebuild_note_tab_bar(self) -> None:
         self.note_tab_bar.blockSignals(True)
@@ -2314,12 +2507,14 @@ class TextWriterWorkspace(QWidget):
         self._preview_timer.stop()
         self._save_timer.stop()
         self._word_count_timer.stop()
+        self._outline_timer.stop()
         self.shutdown()
 
     def shutdown(self) -> None:
         self._preview_timer.stop()
         self._save_timer.stop()
         self._word_count_timer.stop()
+        self._outline_timer.stop()
         self._stop_capture_paste_key()
         app = QApplication.instance()
         if app is not None:

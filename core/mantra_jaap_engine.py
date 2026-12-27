@@ -10,6 +10,7 @@ from __future__ import annotations
 import array
 import copy
 import datetime
+import io
 import json
 import math
 import os
@@ -643,13 +644,31 @@ def aggregate_mc6_daily_counts(mc6_state: Any) -> Dict[str, int]:
     return totals
 
 
+def compute_heatmap_intensity(count: int, max_count: int) -> int:
+    """Map a daily count against max_count into discrete 0..4 heatmap intensity buckets."""
+    if count <= 0 or max_count <= 0:
+        return 0
+    if max_count <= 10_000:
+        ratio = count / float(max_count)
+    else:
+        ratio = math.log1p(count) / max(1e-9, math.log1p(max_count))
+    if ratio >= 0.75:
+        return 4
+    if ratio >= 0.50:
+        return 3
+    if ratio >= 0.25:
+        return 2
+    return 1
+
+
 def compute_practice_heatmap(
     state: Any,
     days: int = 365,
     today_date: Optional[datetime.date] = None,
     date_counts: Optional[Dict[str, Any]] = None,
+    active_only: bool = False,
 ) -> List[Tuple[str, int]]:
-    """Aggregate dailyCounts across all mantras (and optional extra date_counts) for the trailing N days."""
+    """Aggregate dailyCounts across mantras (and optional extra date_counts) for the trailing N days."""
     span = max(1, int(days or 365))
     if isinstance(today_date, str):
         try:
@@ -661,7 +680,10 @@ def compute_practice_heatmap(
 
     totals: Dict[str, int] = {}
     if isinstance(state, dict):
-        _accumulate_mantra_list(totals, state.get("mantras"))
+        if active_only:
+            _accumulate_daily_counts(totals, active_mantra(state).get("dailyCounts"))
+        else:
+            _accumulate_mantra_list(totals, state.get("mantras"))
     _accumulate_daily_counts(totals, date_counts)
 
     start = today - datetime.timedelta(days=span - 1)
@@ -669,6 +691,79 @@ def compute_practice_heatmap(
         ((d := (start + datetime.timedelta(days=offset)).isoformat()), totals.get(d, 0))
         for offset in range(span)
     ]
+
+
+def build_sankalp_heatmap(
+    state: Any,
+    days: int = 84,
+    active_only: bool = False,
+    today_date: Optional[datetime.date] = None,
+    date_counts: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Aggregate daily counts into structured day buckets with date, count, and intensity (0..4)."""
+    pairs = compute_practice_heatmap(
+        state,
+        days=days,
+        today_date=today_date,
+        date_counts=date_counts,
+        active_only=active_only,
+    )
+    max_count = max((c for _, c in pairs), default=0)
+    return [
+        {
+            "date": d_str,
+            "count": cnt,
+            "intensity": compute_heatmap_intensity(cnt, max_count),
+        }
+        for d_str, cnt in pairs
+    ]
+
+
+def synthesize_tanpura_drone_wav(
+    base_hz: float = 130.81,
+    duration_sec: float = 4.0,
+    sample_rate: int = 22050,
+) -> bytes:
+    """Synthesize seamless loopable RIFF PCM WAV bytes for a harmonic Tanpura resonance drone."""
+    sr = max(8000, int(sample_rate))
+    dur = max(0.5, float(duration_sec))
+    base = max(40.0, float(base_hz))
+    n_samples = max(1, int(round(sr * dur)))
+    actual_dur = n_samples / float(sr)
+    two_pi = 2.0 * math.pi
+
+    def _loop_freq(hz: float) -> float:
+        cycles = max(1, round(hz * actual_dur))
+        return cycles / actual_dur
+
+    def _lfo_freq(hz: float) -> float:
+        cycles = max(1, round(hz * actual_dur))
+        return cycles / actual_dur
+
+    strings = (
+        (_loop_freq(base), 0.40, _lfo_freq(0.25), 0.0),
+        (_loop_freq(base * 1.5), 0.28, _lfo_freq(0.25), 1.57),
+        (_loop_freq(base * 2.0), 0.20, _lfo_freq(0.50), 3.14),
+        (_loop_freq(base * 3.0), 0.08, _lfo_freq(0.50), 4.71),
+        (_loop_freq(base * 4.0), 0.04, _lfo_freq(0.25), 0.80),
+    )
+    volume = 0.16
+    samples = array.array("h", [0] * n_samples)
+    for i in range(n_samples):
+        t = i / float(sr)
+        val = 0.0
+        for freq, weight, lfo_hz, phase in strings:
+            swell = 0.68 + 0.32 * math.cos(two_pi * lfo_hz * t + phase)
+            val += math.sin(two_pi * freq * t) * weight * swell
+        samples[i] = max(-32767, min(32767, int(val * volume * 32767)))
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(samples.tobytes())
+    return buf.getvalue()
 
 
 def compute_suite_summary(state: Dict[str, Any]) -> Dict[str, int]:
@@ -802,36 +897,24 @@ class SoundChimePlayer:
     @staticmethod
     def _write_ambient_wav(path: str, kind: str, duration_sec: float = 4.0) -> None:
         """Synthesize a seamless click-free looping ambient drone (.wav) in pure stdlib Python."""
+        if kind != "bowl":
+            wav_bytes = synthesize_tanpura_drone_wav(duration_sec=duration_sec)
+            with open(path, "wb") as wf_out:
+                wf_out.write(wav_bytes)
+            return
+
         sample_rate = 22050
         n_samples = int(sample_rate * duration_sec)
         samples = array.array("h", [0] * n_samples)
         two_pi = 2.0 * math.pi
-        if kind == "bowl":
-            # Warm temple singing bowl: integer multiples of 0.25 Hz ensure exact phase wrap at 4.0s
-            partials = ((216.0, 0.46), (216.5, 0.14), (432.0, 0.24), (648.0, 0.11), (864.0, 0.05))
-            volume = 0.16
-            for i in range(n_samples):
-                t = i / sample_rate
-                breath = 0.80 + 0.20 * math.sin(two_pi * 0.5 * t)
-                val = sum(math.sin(two_pi * freq * t) * w for freq, w in partials) * breath * volume
-                samples[i] = max(-32767, min(32767, int(val * 32767)))
-        else:
-            # Tanpura drone (Sa-Pa-Sa-Sa) with staggered periodic string swells
-            strings = (
-                (132.0, 0.40, 0.25, 0.0),
-                (198.0, 0.28, 0.25, 1.57),
-                (264.0, 0.20, 0.50, 3.14),
-                (396.0, 0.08, 0.50, 4.71),
-                (528.0, 0.04, 0.25, 0.80),
-            )
-            volume = 0.15
-            for i in range(n_samples):
-                t = i / sample_rate
-                val = 0.0
-                for freq, weight, lfo_hz, phase in strings:
-                    swell = 0.68 + 0.32 * math.cos(two_pi * lfo_hz * t + phase)
-                    val += math.sin(two_pi * freq * t) * weight * swell
-                samples[i] = max(-32767, min(32767, int(val * volume * 32767)))
+        # Warm temple singing bowl: integer multiples of 0.25 Hz ensure exact phase wrap at 4.0s
+        partials = ((216.0, 0.46), (216.5, 0.14), (432.0, 0.24), (648.0, 0.11), (864.0, 0.05))
+        volume = 0.16
+        for i in range(n_samples):
+            t = i / sample_rate
+            breath = 0.80 + 0.20 * math.sin(two_pi * 0.5 * t)
+            val = sum(math.sin(two_pi * freq * t) * w for freq, w in partials) * breath * volume
+            samples[i] = max(-32767, min(32767, int(val * 32767)))
         with wave.open(path, "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)

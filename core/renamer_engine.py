@@ -202,6 +202,7 @@ class RenamerEngine:
         regex_replace: str = "",
         case_mode: str = "Preserve",
         media_meta: Optional[Dict[str, str]] = None,
+        date_source_path: Optional[str] = None,
     ) -> str:
         """Compute target filename (including original extension) for a file at `index`."""
         old = os.path.basename(path)
@@ -221,7 +222,7 @@ class RenamerEngine:
 
         number = str(start_num + index * step_num).zfill(digits)
         try:
-            mtime_str = datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d")
+            mtime_str = datetime.fromtimestamp(os.path.getmtime(date_source_path or path)).strftime("%Y-%m-%d")
         except OSError:
             mtime_str = datetime.now().strftime("%Y-%m-%d")
         parent_name = os.path.basename(os.path.dirname(os.path.abspath(path)))
@@ -252,6 +253,44 @@ class RenamerEngine:
         return new_stem + ext
 
     @classmethod
+    def _build_preview_rows_from_pairs(cls, pairs: List[Tuple[str, str]]) -> List[RenamePreviewRow]:
+        """Evaluate duplicate/external collisions and build RenamePreviewRow list."""
+        use_icase = sys.platform in ("win32", "darwin")
+
+        def _ckey(p: str) -> str:
+            ap = os.path.abspath(p)
+            return ap.lower() if use_icase else os.path.normcase(ap)
+
+        norm_targets = [_ckey(new_p) for _, new_p in pairs]
+        counts: Dict[str, int] = {}
+        for t in norm_targets:
+            counts[t] = counts.get(t, 0) + 1
+
+        source_paths = [a for a, _ in pairs]
+        rows: List[RenamePreviewRow] = []
+
+        for old_path, new_path in pairs:
+            dup_target = counts.get(_ckey(new_path), 0) > 1
+            exists_outside = cls._target_conflicts_with_outside(new_path, source_paths)
+            if exists_outside or dup_target:
+                status = "CONFLICT"
+            elif os.path.abspath(old_path) == os.path.abspath(new_path):
+                status = "UNCHANGED"
+            else:
+                status = "Ready"
+
+            rows.append(
+                RenamePreviewRow(
+                    old_path=old_path,
+                    new_path=new_path,
+                    old_name=os.path.basename(old_path),
+                    new_name=os.path.basename(new_path),
+                    status=status,
+                )
+            )
+        return rows
+
+    @classmethod
     def build_preview(
         cls,
         files: List[str],
@@ -271,7 +310,6 @@ class RenamerEngine:
         """Build full rename preview rows and mark collisions/unchanged entries."""
         paths = cls.sort_files(files, sort_mode)
         pairs: List[Tuple[str, str]] = []
-        targets: List[str] = []
 
         if regex_pattern:
             try:
@@ -297,45 +335,64 @@ class RenamerEngine:
                 media_meta=meta_map.get(path),
             )
             target = os.path.join(os.path.dirname(path), new_name)
-            targets.append(target)
             pairs.append((path, target))
 
-        # Check duplicate target names (case-folded on case-insensitive OSes like Windows & macOS APFS)
-        use_icase = sys.platform in ("win32", "darwin")
+        return cls._build_preview_rows_from_pairs(pairs)
 
-        def _ckey(p: str) -> str:
-            ap = os.path.abspath(p)
-            return ap.lower() if use_icase else os.path.normcase(ap)
+    @classmethod
+    def apply_rule_chain(
+        cls,
+        files: List[str],
+        rule_chain: List[Dict[str, Any]],
+        sort_mode: str = "Name (A-Z)",
+        media_meta_by_path: Optional[Dict[str, Dict[str, str]]] = None,
+    ) -> List[RenamePreviewRow]:
+        """Stack sequential preset/rule steps cleanly and return final preview rows."""
+        paths = cls.sort_files(files, sort_mode)
+        if not paths:
+            return []
+        if not rule_chain:
+            return cls._build_preview_rows_from_pairs([(p, p) for p in paths])
 
-        norm_targets = [_ckey(t) for t in targets]
-        counts: Dict[str, int] = {}
-        for t in norm_targets:
-            counts[t] = counts.get(t, 0) + 1
+        meta_map = media_meta_by_path or {}
+        current_virtual = list(paths)
 
-        source_paths = [a for a, _ in pairs]
-        rows: List[RenamePreviewRow] = []
+        for rule in rule_chain:
+            if not isinstance(rule, dict):
+                continue
+            mode = str(rule.get("mode") or "Custom Template")
+            prefix = str(rule.get("prefix") or "")
+            suffix = str(rule.get("suffix") or "")
+            start_num = int(rule.get("start_num", 1))
+            step_num = int(rule.get("step_num", 1))
+            digits = int(rule.get("digits", 4))
+            template = str(rule.get("template") or "{prefix}{name}{suffix}")
+            regex_pattern = str(rule.get("regex_pattern") or "")
+            regex_replace = str(rule.get("regex_replace") or "")
+            case_mode = str(rule.get("case_mode") or "Preserve")
 
-        for old_path, new_path in pairs:
-            dup_target = counts.get(_ckey(new_path), 0) > 1
-            exists_outside = cls._target_conflicts_with_outside(new_path, source_paths)
-            # If target exists in source_set as a DIFFERENT file that isn't moving, flag only if external/duplicate
-            if exists_outside or dup_target:
-                status = "CONFLICT"
-            elif os.path.abspath(old_path) == os.path.abspath(new_path):
-                status = "UNCHANGED"
-            else:
-                status = "Ready"
-
-            rows.append(
-                RenamePreviewRow(
-                    old_path=old_path,
-                    new_path=new_path,
-                    old_name=os.path.basename(old_path),
-                    new_name=os.path.basename(new_path),
-                    status=status,
+            next_virtual: List[str] = []
+            for i, vpath in enumerate(current_virtual):
+                new_name = cls.make_new_name(
+                    path=vpath,
+                    index=i,
+                    mode=mode,
+                    prefix=prefix,
+                    suffix=suffix,
+                    start_num=start_num,
+                    step_num=step_num,
+                    digits=digits,
+                    template=template,
+                    regex_pattern=regex_pattern,
+                    regex_replace=regex_replace,
+                    case_mode=case_mode,
+                    media_meta=meta_map.get(paths[i]),
+                    date_source_path=paths[i],
                 )
-            )
-        return rows
+                next_virtual.append(os.path.join(os.path.dirname(paths[i]), new_name))
+            current_virtual = next_virtual
+
+        return cls._build_preview_rows_from_pairs(list(zip(paths, current_virtual)))
 
     @staticmethod
     def _target_conflicts_with_outside(new_path: str, source_paths: List[str]) -> bool:
@@ -500,6 +557,74 @@ class RenamerEngine:
         else:
             with open(LEGACY_HISTORY_FILE, "w", encoding="utf-8") as f:
                 json.dump(history, f, indent=2)
+
+    @staticmethod
+    def build_batch_record(
+        pairs: List[Tuple[str, str]],
+        label: str = "",
+    ) -> Dict[str, Any]:
+        """Create a timeline-ready batch record with unique ID and rollback status."""
+        return {
+            "id": uuid.uuid4().hex[:12],
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "label": label or f"Batch ({len(pairs)} file(s))",
+            "pairs": [[a, b] for a, b in pairs],
+            "rolled_back": False,
+            "rolled_back_at": "",
+        }
+
+    @classmethod
+    def execute_batch(
+        cls,
+        plans: List[Tuple[str, str]],
+        db: Optional[JobDatabase] = None,
+        label: str = "",
+    ) -> Dict[str, Any]:
+        """Execute an atomic batch rename and append a timeline record to DB/history."""
+        completed = cls.execute_rename(plans)
+        record = cls.build_batch_record(completed, label=label)
+        history = cls.load_history(db=db)
+        history.append(record)
+        cls.save_history(history, db=db)
+        return record
+
+    @classmethod
+    def undo_batch_by_id(
+        cls,
+        batch_id: str,
+        db: Optional[JobDatabase] = None,
+    ) -> Dict[str, Any]:
+        """Roll back a specific batch by ID via two-phase swap and update timeline status in DB."""
+        history = cls.load_history(db=db)
+        target_idx = -1
+        for idx, item in enumerate(history):
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get("id") or item.get("batch_id") or "")
+            if item_id and item_id == str(batch_id):
+                target_idx = idx
+                break
+        if target_idx < 0:
+            raise KeyError(f"Rename batch not found: {batch_id}")
+
+        entry = dict(history[target_idx])
+        if entry.get("rolled_back"):
+            raise ValueError(f"Rename batch '{batch_id}' has already been rolled back.")
+
+        raw_pairs = entry.get("pairs") or []
+        pairs: List[Tuple[str, str]] = [
+            (str(p[0]), str(p[1]))
+            for p in raw_pairs
+            if isinstance(p, (list, tuple)) and len(p) == 2
+        ]
+        if pairs:
+            cls.execute_undo(pairs)
+
+        entry["rolled_back"] = True
+        entry["rolled_back_at"] = datetime.now().isoformat(timespec="seconds")
+        history[target_idx] = entry
+        cls.save_history(history, db=db)
+        return entry
 
     @staticmethod
     def load_presets(db: Optional[JobDatabase] = None) -> List[Dict[str, Any]]:

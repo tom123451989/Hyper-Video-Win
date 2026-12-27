@@ -42,10 +42,20 @@ from PySide6.QtWidgets import (
 from core.database import JobDatabase
 from core.hyper_mantra_engine import (
     INTERVAL_OPTIONS,
+    MC6_MILESTONE_TIERS,
     OPERATIONS,
     TURBO_BOOST_OPTIONS,
     TURBO_SPEED_OPTIONS,
     HyperMantraEngine,
+    big_from_number,
+    big_mul,
+    big_to_number,
+    compute_rate_eta,
+    compute_unlocked_milestones,
+    export_mc6_snapshot_to_textwriter,
+    parse_repetition_value,
+    resolve_turbo_batch_sci,
+    to_big,
 )
 from core.mantra_jaap_engine import (
     SETTING_KEY_MANTRA_STATE,
@@ -241,11 +251,14 @@ class HyperMantraWorkspace(QWidget):
     theme_selected = Signal(str)
     about_requested = Signal()
     global_db_requested = Signal()
+    journal_logged = Signal()
 
     def __init__(self, db: JobDatabase, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.db = db
         self.engine = HyperMantraEngine()
+        self._rate_samples: list[tuple[float, Any]] = []
+        self._last_sample_ts: float = time.monotonic()
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(450)
@@ -427,10 +440,29 @@ class HyperMantraWorkspace(QWidget):
         self.btn_heatmap = QPushButton("📅 Heatmap")
         self.btn_heatmap.setToolTip("View 365-day practice heatmap combining MC6 and Mantra Jaap")
         self.btn_heatmap.clicked.connect(self._on_open_heatmap)
+        self.btn_log_journal = QPushButton("📓 Log to Journal")
+        self.btn_log_journal.setToolTip("Export active MC6 snapshot & milestones into a Text Writer journal note")
+        self.btn_log_journal.clicked.connect(self._on_log_to_journal)
         act_row.addWidget(btn_reset)
         act_row.addWidget(btn_hist)
         act_row.addWidget(self.btn_heatmap)
+        act_row.addWidget(self.btn_log_journal)
         cl.addLayout(act_row)
+
+        vault_frame = QFrame()
+        vault_frame.setObjectName("NestedOptionsFrame")
+        vf_lay = QVBoxLayout(vault_frame)
+        vf_lay.setContentsMargins(10, 6, 10, 6)
+        vf_lay.setSpacing(3)
+        self.lbl_milestone_vault = QLabel("🏅 Milestones: None unlocked yet (Next: 108)")
+        self.lbl_milestone_vault.setWordWrap(True)
+        self.lbl_milestone_vault.setStyleSheet("font-size: 11.5px; font-weight: 700;")
+        vf_lay.addWidget(self.lbl_milestone_vault)
+        self.lbl_rate_eta = QLabel("⚡ Rate: 0/s • ETA to next tier: —")
+        self.lbl_rate_eta.setObjectName("CardSub")
+        self.lbl_rate_eta.setStyleSheet("font-size: 11px;")
+        vf_lay.addWidget(self.lbl_rate_eta)
+        cl.addWidget(vault_frame)
         self._celebrate_banner = QLabel("")
         self._celebrate_banner.setAlignment(Qt.AlignCenter)
         self._celebrate_banner.setVisible(False)
@@ -670,6 +702,14 @@ class HyperMantraWorkspace(QWidget):
             self.combo_history.addItem(f"{name} ({m.get('count', 0)})", name)
         self.combo_history.blockSignals(False)
 
+    def _record_rate_sample(self, delta_big: Any) -> None:
+        now = time.monotonic()
+        dt = max(0.016, min(2.0, now - self._last_sample_ts))
+        self._last_sample_ts = now
+        self._rate_samples.append((dt, delta_big))
+        if len(self._rate_samples) > 30:
+            self._rate_samples = self._rate_samples[-30:]
+
     def _refresh_display(self) -> None:
         if self.engine.active_mantra:
             self.lbl_current_mantra.setText(f'Current: "{self.engine.active_mantra}"')
@@ -677,6 +717,36 @@ class HyperMantraWorkspace(QWidget):
             self.lbl_current_mantra.setText("Enter & Set a Mantra above to begin")
         self.lbl_count_display.setText(self.engine.display_count())
         self.lbl_perceived_display.setText(self.engine.display_perceived())
+
+        entry = self.engine._find_mantra(self.engine.active_mantra) or {
+            "count": self.engine.count,
+            "hyperState": self.engine.hyper_state,
+        }
+        unlocked = compute_unlocked_milestones(entry)
+        unlocked_keys = {m["key"] for m in unlocked}
+        next_tier = next((t for t in MC6_MILESTONE_TIERS if t["key"] not in unlocked_keys), None)
+
+        if hasattr(self, "lbl_milestone_vault"):
+            if unlocked:
+                badges = " • ".join(f"🏅 {m['label']}" for m in unlocked)
+                next_txt = f"  |  Next: {next_tier['label']}" if next_tier else "  |  All Tiers Complete!"
+                self.lbl_milestone_vault.setText(badges + next_txt)
+            else:
+                self.lbl_milestone_vault.setText("🏅 Milestones: None yet  |  Next: 108 (1 Mala)")
+
+        if hasattr(self, "lbl_rate_eta"):
+            rem_big = next_tier["threshold"] if next_tier else {"m": 0, "e": 0}
+            if next_tier and not self.engine.hyper_state:
+                cur_num = to_big(self.engine.count)
+                c_val = big_to_number(cur_num)
+                t_val = big_to_number(next_tier["threshold"])
+                if c_val < t_val and t_val <= 1e15:
+                    rem_big = max(0.0, t_val - c_val)
+            eta_info = compute_rate_eta(self._rate_samples, rem_big)
+            target_lbl = next_tier["label"] if next_tier else "Max Tier"
+            self.lbl_rate_eta.setText(
+                f"⚡ Rate: {eta_info['ops_per_sec_display']} • ETA ({target_lbl}): {eta_info['eta_display']}"
+            )
 
     def _refresh_god_image(self) -> None:
         pm = _decode_data_url_pixmap(self.engine.get_active_god_image())
@@ -802,6 +872,14 @@ class HyperMantraWorkspace(QWidget):
             dlg.setStyleSheet(win.styleSheet())
         dlg.exec()
 
+    def _on_log_to_journal(self) -> None:
+        if not self.engine.active_mantra:
+            QMessageBox.information(self, "Set Mantra First", "Set or load a mantra before logging to Text Writer journal.")
+            return
+        res = export_mc6_snapshot_to_textwriter(self.db, self.engine)
+        self.lbl_turbo_info.setText(f"📓 Logged snapshot to Text Writer tab '{res['title']}'.")
+        self.journal_logged.emit()
+
     # ------------------------------------------------------------------
     # Repeat, Auto-Repeat, Turbo & Right-Click Lock State Machine
     # ------------------------------------------------------------------
@@ -848,7 +926,10 @@ class HyperMantraWorkspace(QWidget):
             QTimer.singleShot(1400, lambda: self._celebrate_banner.setVisible(False) if hasattr(self, "_celebrate_banner") else None)
 
     def _on_ar_tick(self) -> None:
-        if self.engine.reconcile_auto_repeat(time.time() * 1000.0) > 0:
+        missed = self.engine.reconcile_auto_repeat(time.time() * 1000.0)
+        if missed > 0:
+            reps = parse_repetition_value(self.engine.per_press_value or "1")["sci"]
+            self._record_rate_sample(big_mul(reps, big_from_number(missed)))
             self._refresh_display()
             self._schedule_save()
 
@@ -881,12 +962,16 @@ class HyperMantraWorkspace(QWidget):
             return
         self.engine.apply_turbo_tick(boosting=self._turbo_boost_active)
         self._turbo_frames += 1
+        batch_sci = resolve_turbo_batch_sci(self.engine.turbo_speed_value)
+        boost = max(1, int(self.engine.turbo_boost_value)) if self._turbo_boost_active else 1
+        self._record_rate_sample(big_mul(batch_sci, big_from_number(boost)))
         self._refresh_display()
         if self._turbo_frames % 60 == 0:
             self._schedule_save()
 
     def _on_hold_tick(self) -> None:
         if self.engine.apply_single_repeat():
+            self._record_rate_sample(parse_repetition_value(self.engine.per_press_value or "1")["sci"])
             self._refresh_display()
             self._schedule_save()
 
@@ -946,6 +1031,7 @@ class HyperMantraWorkspace(QWidget):
                 self._key_started_turbo = True
         else:
             if self.engine.apply_single_repeat():
+                self._record_rate_sample(parse_repetition_value(self.engine.per_press_value or "1")["sci"])
                 self._refresh_display()
                 self._refresh_history_dropdown()
                 self._schedule_save()

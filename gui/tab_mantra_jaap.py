@@ -51,7 +51,9 @@ from core.mantra_jaap_engine import (
     active_mantra,
     active_session,
     add_physical_malas,
+    build_sankalp_heatmap,
     clear_custom_shortcut,
+    compute_heatmap_intensity,
     compute_highlighted_line,
     detect_acoustic_beat_peak,
     compute_mala_progress,
@@ -282,37 +284,31 @@ class MantraHeatmapWidget(QWidget):
     _DARK_COLORS = ("#1E293B", "#0E4429", "#006D32", "#26A641", "#39D353")
     _LIGHT_COLORS = ("#E2E8F0", "#9BE9A8", "#40C463", "#30A14E", "#216E39")
 
-    def __init__(self, entries: Optional[List[Tuple[str, int]]] = None, parent: Optional[QWidget] = None):
+    def __init__(self, entries: Optional[List[Any]] = None, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self._entries: List[Tuple[str, int]] = []
         self._cell_rects: List[Tuple[QRectF, str, int]] = []
         self._max_count: int = 0
         self.setMouseTracking(True)
-        self.setMinimumSize(720, 148)
+        self.setMinimumSize(360, 128)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.set_data(entries or [])
 
-    def set_data(self, entries: List[Tuple[str, int]]) -> None:
-        self._entries = [(str(d), max(0, int(c or 0))) for d, c in entries]
+    def set_data(self, entries: List[Any]) -> None:
+        normalized: List[Tuple[str, int]] = []
+        for item in entries:
+            if isinstance(item, dict):
+                normalized.append((str(item.get("date") or ""), max(0, int(item.get("count") or 0))))
+            elif isinstance(item, (tuple, list)) and len(item) >= 2:
+                normalized.append((str(item[0]), max(0, int(item[1] or 0))))
+        self._entries = normalized
         self._max_count = max((c for _, c in self._entries), default=0)
         self._cell_rects = []
         self.update()
 
     @staticmethod
     def _intensity_level(count: int, max_count: int) -> int:
-        if count <= 0 or max_count <= 0:
-            return 0
-        if max_count <= 10_000:
-            ratio = count / float(max_count)
-        else:
-            ratio = math.log1p(count) / max(1e-9, math.log1p(max_count))
-        if ratio >= 0.75:
-            return 4
-        if ratio >= 0.50:
-            return 3
-        if ratio >= 0.25:
-            return 2
-        return 1
+        return compute_heatmap_intensity(count, max_count)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -470,17 +466,19 @@ class MantraHeatmapDialog(QDialog):
 
 
 class FloatingMantraMiniWindow(QWidget):
-    """Compact always-on-top mini counter overlay synced live with MantraJaapWorkspace."""
+    """Compact always-on-top mini pill v2 synced live with MantraJaapWorkspace."""
 
     count_triggered = Signal()
+    mute_toggled = Signal(bool)
+    drone_toggled = Signal(bool)
 
     def __init__(self, parent_workspace: "MantraJaapWorkspace"):
         super().__init__(None, Qt.Window | Qt.WindowStaysOnTopHint | Qt.Tool)
-        self.setWindowTitle("Mantra Jaap Mini Counter")
-        self.resize(260, 140)
+        self.setWindowTitle("Mantra Jaap Mini Pill")
+        self.resize(272, 186)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setContentsMargins(14, 10, 14, 10)
         lay.setSpacing(6)
 
         self.lbl_mini_title = QLabel("Mantra Jaap")
@@ -493,15 +491,71 @@ class FloatingMantraMiniWindow(QWidget):
         self.lbl_mini_count.setStyleSheet("font-size: 28px; font-weight: 800;")
         lay.addWidget(self.lbl_mini_count)
 
+        self.lbl_mini_sankalp = QLabel("Today: 0")
+        self.lbl_mini_sankalp.setAlignment(Qt.AlignCenter)
+        self.lbl_mini_sankalp.setObjectName("CardSub")
+        self.lbl_mini_sankalp.setStyleSheet("font-size: 11px; font-weight: 600;")
+        lay.addWidget(self.lbl_mini_sankalp)
+
+        self.mini_sankalp_bar = QProgressBar()
+        self.mini_sankalp_bar.setRange(0, 100)
+        self.mini_sankalp_bar.setValue(0)
+        self.mini_sankalp_bar.setTextVisible(False)
+        self.mini_sankalp_bar.setFixedHeight(5)
+        lay.addWidget(self.mini_sankalp_bar)
+
         self.btn_mini_count = QPushButton("＋ COUNT (+1)")
+        self.btn_mini_count.setObjectName("PrimaryBtn")
         self.btn_mini_count.setMinimumHeight(34)
         self.btn_mini_count.setCursor(Qt.PointingHandCursor)
         self.btn_mini_count.clicked.connect(self.count_triggered.emit)
         lay.addWidget(self.btn_mini_count)
 
-    def sync_display(self, title: str, count: int, malas: int) -> None:
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(6)
+        self.btn_mini_mute = QPushButton("🔔 Sound")
+        self.btn_mini_mute.setCheckable(True)
+        self.btn_mini_mute.setCursor(Qt.PointingHandCursor)
+        self.btn_mini_mute.toggled.connect(self.mute_toggled.emit)
+        ctrl_row.addWidget(self.btn_mini_mute, 1)
+
+        self.btn_mini_drone = QPushButton("🕉️ Drone")
+        self.btn_mini_drone.setCheckable(True)
+        self.btn_mini_drone.setCursor(Qt.PointingHandCursor)
+        self.btn_mini_drone.toggled.connect(self.drone_toggled.emit)
+        ctrl_row.addWidget(self.btn_mini_drone, 1)
+        lay.addLayout(ctrl_row)
+
+    def sync_display(
+        self,
+        title: str,
+        count: int,
+        malas: int,
+        today_count: int = 0,
+        daily_target: int = 0,
+        drone_on: bool = False,
+        muted: bool = False,
+    ) -> None:
         self.lbl_mini_title.setText(f"{title} • {malas} malas")
         self.lbl_mini_count.setText(f"{count:,}")
+        if daily_target > 0:
+            pct = min(100, int(round((today_count / float(daily_target)) * 100.0)))
+            self.lbl_mini_sankalp.setText(f"Sankalp: {today_count:,} / {daily_target:,} ({pct}%)")
+            self.mini_sankalp_bar.setValue(pct)
+        else:
+            self.lbl_mini_sankalp.setText(f"Today: {today_count:,}")
+            self.mini_sankalp_bar.setValue(0)
+        self.btn_mini_mute.blockSignals(True)
+        self.btn_mini_mute.setChecked(bool(muted))
+        self.btn_mini_mute.setText("🔇 Muted" if muted else "🔔 Sound")
+        self.btn_mini_mute.blockSignals(False)
+        self.btn_mini_drone.blockSignals(True)
+        self.btn_mini_drone.setChecked(bool(drone_on))
+        self.btn_mini_drone.setText("🕉️ Drone: ON" if drone_on else "🕉️ Drone")
+        self.btn_mini_drone.blockSignals(False)
+
+
+MantraMiniPill = FloatingMantraMiniWindow
 
 
 class _MilestoneCelebrationOverlay(QWidget):
@@ -1114,6 +1168,13 @@ class MantraJaapWorkspace(QWidget):
         self.combo_ambient.addItem("Tanpura Drone", "tanpura")
         self.combo_ambient.currentIndexChanged.connect(self._on_ambient_changed)
         amb_row.addWidget(self.combo_ambient, 1)
+        self.btn_ambient_drone = QPushButton("🕉️ Drone: OFF")
+        self.btn_ambient_drone.setCheckable(True)
+        self.btn_ambient_drone.setFocusPolicy(Qt.NoFocus)
+        self.btn_ambient_drone.setCursor(Qt.PointingHandCursor)
+        self.btn_ambient_drone.setToolTip("Toggle Ambient Tanpura Resonance Drone")
+        self.btn_ambient_drone.toggled.connect(self._on_ambient_drone_toggled)
+        amb_row.addWidget(self.btn_ambient_drone)
         cb_layout.addLayout(amb_row)
 
         # Dual Shortcut Mapper (Spacebar + any user-chosen Custom Key)
@@ -1236,6 +1297,13 @@ class MantraJaapWorkspace(QWidget):
         hdr_btns.addLayout(backup_col)
         card_history.add_layout(hdr_btns)
 
+        lbl_hm_cap = QLabel("📊 84-Day Sankalp Resonance Heatmap")
+        lbl_hm_cap.setObjectName("CardSub")
+        lbl_hm_cap.setStyleSheet("font-size: 11px; font-weight: 700;")
+        card_history.add_widget(lbl_hm_cap)
+        self.sankalp_heatmap_widget = MantraHeatmapWidget([], parent=card_history)
+        card_history.add_widget(self.sankalp_heatmap_widget)
+
         self.history_rows_container = QVBoxLayout()
         self.history_rows_container.setSpacing(6)
         card_history.add_layout(self.history_rows_container)
@@ -1329,15 +1397,44 @@ class MantraJaapWorkspace(QWidget):
         if self._mini_window is None:
             self._mini_window = FloatingMantraMiniWindow(self)
             self._mini_window.count_triggered.connect(self._on_count_clicked)
+            self._mini_window.mute_toggled.connect(self._on_mini_mute_toggled)
+            self._mini_window.drone_toggled.connect(self._on_mini_drone_toggled)
         if self._mini_window.isVisible():
             self._mini_window.hide()
         else:
-            m = active_mantra(self.state)
-            prog = compute_mala_progress(m)
-            self._mini_window.sync_display(m.get("name") or "Mantra Jaap", prog["count"], prog["completed_malas"])
+            self._sync_mini_window_now()
             self._mini_window.setStyleSheet(self.window().styleSheet() if self.window() else "")
             self._mini_window.show()
             self._mini_window.raise_()
+
+    def _sync_mini_window_now(self) -> None:
+        if self._mini_window is None:
+            return
+        m = active_mantra(self.state)
+        prog = compute_mala_progress(m)
+        sk = compute_streak_stats(m)
+        self._mini_window.sync_display(
+            m.get("name") or "Mantra Jaap",
+            prog["count"],
+            prog["completed_malas"],
+            today_count=int(sk.get("todayCount") or 0),
+            daily_target=int(sk.get("dailyTarget") or 0),
+            drone_on=self.chime.is_ambient_playing(),
+            muted=not bool(m.get("vibrationEnabled", True)),
+        )
+
+    def _on_mini_mute_toggled(self, muted: bool) -> None:
+        m = active_mantra(self.state)
+        m["vibrationEnabled"] = not bool(muted)
+        if hasattr(self, "chk_sound_feedback"):
+            self.chk_sound_feedback.blockSignals(True)
+            self.chk_sound_feedback.setChecked(not bool(muted))
+            self.chk_sound_feedback.blockSignals(False)
+        self.save_now()
+        self._sync_mini_window_now()
+
+    def _on_mini_drone_toggled(self, enabled: bool) -> None:
+        self._on_ambient_drone_toggled(enabled)
 
     def _on_daily_target_changed(self, value: int) -> None:
         if self._is_loading_ui:
@@ -1480,7 +1577,10 @@ class MantraJaapWorkspace(QWidget):
             self.lbl_sankalp_status.setText(f"Today: {sk['todayCount']:,} • Streak: {sk['streakDays']}d")
 
         if self._mini_window is not None and self._mini_window.isVisible():
-            self._mini_window.sync_display(m.get("name") or "Mantra Jaap", prog["count"], prog["completed_malas"])
+            self._sync_mini_window_now()
+        if hasattr(self, "sankalp_heatmap_widget"):
+            self.sankalp_heatmap_widget.set_data(build_sankalp_heatmap(self.state, days=84))
+        self._sync_ambient_controls()
 
         self.mala_info_widget.setVisible(bool(prog["mala_enabled"]))
         done = prog["completed_malas"]
@@ -1635,6 +1735,39 @@ class MantraJaapWorkspace(QWidget):
         if self.state.get("readerMode"):
             self.setFocus()
 
+    def _sync_ambient_controls(self) -> None:
+        playing = self.chime.is_ambient_playing()
+        if hasattr(self, "btn_ambient_drone"):
+            self.btn_ambient_drone.blockSignals(True)
+            self.btn_ambient_drone.setChecked(playing)
+            self.btn_ambient_drone.setText("🕉️ Drone: ON" if playing else "🕉️ Drone: OFF")
+            self.btn_ambient_drone.blockSignals(False)
+
+    def _on_ambient_drone_toggled(self, enabled: bool) -> None:
+        if self._is_loading_ui:
+            return
+        if enabled:
+            kind = str(self.combo_ambient.currentData() or "") or "tanpura"
+            kind = set_ambient_sound(self.state, kind)
+            idx = self.combo_ambient.findData(kind)
+            if idx >= 0 and self.combo_ambient.currentIndex() != idx:
+                self.combo_ambient.blockSignals(True)
+                self.combo_ambient.setCurrentIndex(idx)
+                self.combo_ambient.blockSignals(False)
+            self.chime.start_ambient(kind)
+            self.show_toast("Ambient Drone started")
+        else:
+            set_ambient_sound(self.state, "")
+            self.combo_ambient.blockSignals(True)
+            self.combo_ambient.setCurrentIndex(0)
+            self.combo_ambient.blockSignals(False)
+            self.chime.stop_ambient()
+            self.show_toast("Ambient sound stopped")
+        self.save_now()
+        self._sync_ambient_controls()
+        if self._mini_window is not None and self._mini_window.isVisible():
+            self._sync_mini_window_now()
+
     def _on_ambient_changed(self) -> None:
         if self._is_loading_ui:
             return
@@ -1647,6 +1780,9 @@ class MantraJaapWorkspace(QWidget):
         else:
             self.chime.stop_ambient()
             self.show_toast("Ambient sound stopped")
+        self._sync_ambient_controls()
+        if self._mini_window is not None and self._mini_window.isVisible():
+            self._sync_mini_window_now()
 
     def _on_open_heatmap(self) -> None:
         entries = compute_practice_heatmap(self.state, days=365)
@@ -1832,6 +1968,8 @@ class MantraJaapWorkspace(QWidget):
             self.show_toast("Sound chime feedback enabled")
         else:
             self.show_toast("Sound chime feedback disabled")
+        if self._mini_window is not None and self._mini_window.isVisible():
+            self._sync_mini_window_now()
 
     def _on_deity_image_clicked(self) -> None:
         m = active_mantra(self.state)

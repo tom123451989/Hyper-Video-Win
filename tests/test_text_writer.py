@@ -776,3 +776,99 @@ def test_text_writer_100_page_hold_paste_speed_and_zen_mode(qapp, tmp_path, monk
         assert tw2.btn_zen_mode.text() == "🧘 Zen"
     finally:
         win2.close()
+
+
+def test_v7_heading_outline_navigator_and_auto_snippet(qapp, tmp_path):
+    import datetime as _dt
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from core.text_writer_engine import expand_snippet_trigger, extract_markdown_headings
+
+    # 1. Pure heading extraction ignores fenced code blocks
+    sample_doc = (
+        "# Chapter One\n"
+        "Intro paragraph.\n\n"
+        "```python\n"
+        "# not a markdown heading\n"
+        "```\n\n"
+        "## Section A\n"
+        + ("Filler line for multi-page height.\n" * 120)
+        + "### Subsection Deep\n"
+        "Final body line.\n"
+    )
+    headings = extract_markdown_headings(sample_doc)
+    assert [(h["level"], h["title"]) for h in headings] == [
+        (1, "Chapter One"),
+        (2, "Section A"),
+        (3, "Subsection Deep"),
+    ]
+    assert headings[0]["block_index"] == 0 and headings[0]["line"] == 1
+    assert headings[1]["block_index"] == 7 and headings[1]["line"] == 8
+    assert headings[2]["block_index"] == 128
+
+    # 2. Pure snippet expansion helper (;date, ;ts, ;hr, ;s1..;s9)
+    fixed_now = _dt.datetime(2026, 12, 27, 9, 30, 15)
+    assert expand_snippet_trigger("Log ;date ", now=fixed_now) == (6, "2026-12-27 ")
+    assert expand_snippet_trigger(";ts ", now=fixed_now) == (4, "2026-12-27 09:30:15 ")
+    assert expand_snippet_trigger(";hr ", now=fixed_now) == (4, "\n---\n")
+    assert expand_snippet_trigger("Note ;s1 ", pinned_snippets=["Om Namah Shivaya"], now=fixed_now) == (
+        4,
+        "Om Namah Shivaya ",
+    )
+    assert expand_snippet_trigger("plain word ", pinned_snippets=["Om"], now=fixed_now) is None
+
+    # 3. GUI Outline Navigator + live auto-snippet + Linked Practice HUD in offscreen MainWindow
+    db_path = str(tmp_path / "tw_v7_outline.db")
+    win = MainWindow(db_path=db_path)
+    try:
+        win.resize(1120, 680)
+        win.show()
+        win.switch_app("textwriter")
+        qapp.processEvents()
+
+        tw = win.textwriter_workspace
+        tw.combo_pages.setCurrentIndex(tw.combo_pages.findData(25))
+        tw.editor.setPlainText(sample_doc)
+        qapp.processEvents()
+
+        # Open collapsible Outline Navigator (Ctrl+Shift+O / button)
+        assert tw.outline_panel.isVisible() is False
+        tw.btn_outline.click()
+        qapp.processEvents()
+        assert tw.outline_panel.isVisible() is True
+        assert tw.outline_list.count() == 3
+        assert "Section A" in tw.outline_list.item(1).text()
+
+        # Clicking item 2 jumps editor cursor to target block_index
+        target_item = tw.outline_list.item(2)
+        tw.outline_list.itemClicked.emit(target_item)
+        qapp.processEvents()
+        assert tw.editor.textCursor().blockNumber() == headings[2]["block_index"]
+
+        # Pinned snippet + live typing `;date ` & `;s1 ` inside unlocked editor
+        tw.add_pinned_snippet("Om Shanti")
+        tw.editor.clear()
+        tw.editor.setFocus()
+        qapp.processEvents()
+        QTest.keyClicks(tw.editor, ";date ")
+        qapp.processEvents()
+        today_iso = _dt.date.today().isoformat()
+        assert tw.editor.toPlainText().startswith(today_iso + " ")
+
+        QTest.keyClicks(tw.editor, ";s1 ")
+        qapp.processEvents()
+        assert "Om Shanti " in tw.editor.toPlainText()
+
+        # Linked Practice HUD increments Mantra count cleanly & stays synced
+        assert hasattr(tw, "lbl_practice_hud")
+        tw.btn_hud_mantra_plus.click()
+        qapp.processEvents()
+        assert "1" in tw.lbl_practice_hud.text()
+
+        # Locked vault disables outline cleanly
+        assert tw.lock_active_note("pw-v7") is True
+        qapp.processEvents()
+        assert tw.outline_list.count() == 0
+        assert tw.outline_list.isEnabled() is False
+    finally:
+        win.close()

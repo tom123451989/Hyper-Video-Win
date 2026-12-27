@@ -483,11 +483,55 @@ class MainWindow(QMainWindow):
             widget.watch_status_changed.connect(self.welcome_screen.set_mp4auto_watch_status)
             if hasattr(widget, "chk_auto_watch"):
                 self.welcome_screen.set_mp4auto_watch_status(bool(widget.chk_auto_watch.isChecked()))
+        if _key == "textwriter":
+            if hasattr(widget, "mantra_quick_increment_requested"):
+                widget.mantra_quick_increment_requested.connect(self._on_textwriter_mantra_plus)
+            if hasattr(widget, "loop100_toggle_requested"):
+                widget.loop100_toggle_requested.connect(self._on_textwriter_loop100_toggle)
+        if _key == "mc6" and hasattr(widget, "journal_logged"):
+            widget.journal_logged.connect(self._on_mc6_journal_logged)
 
         if hasattr(widget, "update_theme_ui"):
             widget.update_theme_ui(self.current_theme)
         elif hasattr(widget, "set_theme"):
             widget.set_theme(self.current_theme)
+
+    def _on_textwriter_mantra_plus(self) -> None:
+        mj = self.tab_host.get_mounted("mantrajaap")
+        if mj is not None and hasattr(mj, "_on_count_clicked"):
+            mj._on_count_clicked()
+            if hasattr(mj, "save_now"):
+                mj.save_now()
+        else:
+            from core.mantra_jaap_engine import active_mantra, increment_jaap, load_state_from_db, save_state_to_db
+            st = load_state_from_db(self.db)
+            increment_jaap(active_mantra(st))
+            save_state_to_db(self.db, st)
+        tw = self.tab_host.get_mounted("textwriter")
+        if tw is not None and hasattr(tw, "refresh_practice_hud"):
+            tw.refresh_practice_hud()
+
+    def _on_textwriter_loop100_toggle(self) -> None:
+        lp = self.tab_host.get_mounted("loop100")
+        tw = self.tab_host.get_mounted("textwriter")
+        if lp is None:
+            if tw is not None and hasattr(tw, "lbl_status"):
+                tw.lbl_status.setText("Open Loop100 workspace once to load an audio track, then toggle from here.")
+            return
+        playing = bool(getattr(lp, "_tw_hud_playing", False))
+        if playing and hasattr(lp, "pause_all"):
+            lp.pause_all()
+            lp._tw_hud_playing = False
+        elif hasattr(lp, "play_all"):
+            lp.play_all()
+            lp._tw_hud_playing = True
+        if tw is not None and hasattr(tw, "set_loop_hud_playing"):
+            tw.set_loop_hud_playing(bool(getattr(lp, "_tw_hud_playing", False)))
+
+    def _on_mc6_journal_logged(self) -> None:
+        tw = self.tab_host.get_mounted("textwriter")
+        if tw is not None and hasattr(tw, "reload_from_db"):
+            tw.reload_from_db()
 
     def _build_hypervideo_workspace(self) -> QWidget:
         from gui.tab_active import TabActive

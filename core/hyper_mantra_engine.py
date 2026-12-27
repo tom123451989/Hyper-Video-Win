@@ -13,6 +13,7 @@ import datetime
 import json
 import math
 import re
+import uuid
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 MAX_SAFE_EXP = 9007199254740991
@@ -964,3 +965,252 @@ class HyperMantraEngine:
                 }
             )
         return rows
+
+
+MC6_MILESTONE_TIERS: List[Dict[str, Any]] = [
+    {"id": "mala_108", "key": "108", "label": "108 (1 Mala)", "threshold": {"m": 108, "e": 0}},
+    {"id": "sahasra_1k", "key": "1000", "label": "1,000 (Sahasra)", "threshold": {"m": 1, "e": 3}},
+    {"id": "laksh_100k", "key": "100000", "label": "1,00,000 (Laksh)", "threshold": {"m": 1, "e": 5}},
+    {"id": "crore_10m", "key": "10000000", "label": "1,00,00,000 (Crore)", "threshold": {"m": 1, "e": 7}},
+    {"id": "googol", "key": "googol", "label": "Googol (10^100)", "threshold": {"m": 1, "e": 100}},
+]
+
+
+def _entry_effective_sci_rank(entry: Any) -> Tuple[int, float, float]:
+    """Compute comparable monotone rank tuple for flat BigSci or hyperState mantra entries."""
+    if not isinstance(entry, dict):
+        return sci_rank(to_big(entry))
+    raw_hs = entry.get("hyperState")
+    hs: Optional[Dict[str, Any]] = None
+    if isinstance(raw_hs, dict):
+        raw_iter = raw_hs.get("iter")
+        if isinstance(raw_iter, (int, float)) or (isinstance(raw_iter, dict) and "m" in raw_iter):
+            hs = {
+                "base": str(raw_hs.get("base", "1")),
+                "op": max(3, min(10, int(raw_hs.get("op", 3)))),
+                "iter": raw_iter,
+            }
+        else:
+            hs = restore_hyper_state(raw_hs)
+    if not hs and isinstance(entry.get("count"), str):
+        hs = parse_stored_hyper_text(entry.get("count"))
+    if hs:
+        op = int(hs.get("op") or 1)
+        base_sci = parse_number_expression(hs.get("base")) or to_big(1)
+        it_sci = iter_as_sci(hs.get("iter"))
+        it_rank = sci_rank(it_sci)
+        if it_rank[0] <= 0:
+            return (0, 0.0, 0.0)
+        if it_rank == (1, 0.0, 1.0):
+            return sci_rank(base_sci)
+        base_num = big_to_number(base_sci)
+        it_num = big_to_number(it_sci)
+        if base_num <= 1.0:
+            return sci_rank(base_sci)
+        if op == 3:
+            if not math.isfinite(it_num) or it_num > 10_000:
+                log10_v = it_num * math.log10(max(1.000001, base_num)) if math.isfinite(it_num) else 1e100
+                return (1, log10_v, 1.0)
+            return sci_rank(big_pow(base_sci, int(it_num)))
+        if op == 4:
+            if math.isfinite(it_num) and it_num == 2:
+                if base_num <= 1000:
+                    return sci_rank(big_pow(base_sci, int(base_num)))
+                return (1, base_num * math.log10(base_num), 1.0)
+            if math.isfinite(it_num) and base_num == 2.0 and it_num == 3:
+                return sci_rank(to_big(16))
+            if math.isfinite(it_num) and base_num == 2.0 and it_num == 4:
+                return sci_rank(to_big(65536))
+            return (1, 1e100, 1.0)
+        if math.isfinite(it_num) and op == 5 and base_num == 2.0 and it_num == 3:
+            return sci_rank(to_big(65536))
+        return (1, 1e100, 1.0)
+    return sci_rank(to_big(entry.get("count", 0)))
+
+
+def compute_unlocked_milestones(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return unlocked MC6 milestone tiers (108 up to Googol 10^100) for a mantra entry."""
+    rank = _entry_effective_sci_rank(entry)
+    unlocked: List[Dict[str, Any]] = []
+    for tier in MC6_MILESTONE_TIERS:
+        if rank >= sci_rank(tier["threshold"]):
+            item = dict(tier)
+            item["unlocked"] = True
+            unlocked.append(item)
+    return unlocked
+
+
+def _format_eta_duration(seconds: float) -> str:
+    if seconds <= 0:
+        return "0s"
+    if seconds < 60:
+        return f"{seconds:.1f}s" if seconds < 10 else f"{int(round(seconds))}s"
+    mins, secs = divmod(int(round(seconds)), 60)
+    if mins < 60:
+        return f"{mins}m {secs}s"
+    hours, mins = divmod(mins, 60)
+    if hours < 24:
+        return f"{hours}h {mins:02d}m"
+    days, hours = divmod(hours, 24)
+    if days < 36500:
+        return f"{days}d {hours}h"
+    return f"{days / 365.25:.1e}y"
+
+
+def compute_rate_eta(
+    recent_deltas: List[Any],
+    remaining_big: Any,
+) -> Dict[str, Any]:
+    """Compute live ops/sec and ETA to target from (dt_sec, delta) samples & BigSci remaining."""
+    total_dt = 0.0
+    total_delta = big_zero()
+    for sample in recent_deltas or []:
+        if isinstance(sample, dict):
+            dt_raw, d_raw = sample.get("dt", 0.0), sample.get("delta", 0)
+        elif isinstance(sample, (tuple, list)) and len(sample) >= 2:
+            dt_raw, d_raw = sample[0], sample[1]
+        else:
+            continue
+        try:
+            dt_val = float(dt_raw or 0.0)
+        except (TypeError, ValueError):
+            dt_val = 0.0
+        if not math.isfinite(dt_val) or dt_val <= 0.0:
+            continue
+        d_sci = to_big(d_raw)
+        if d_sci["m"] <= 0:
+            continue
+        total_dt += dt_val
+        total_delta = big_add(total_delta, d_sci)
+
+    if total_dt <= 0.0 or big_is_zero(total_delta):
+        return {
+            "ops_per_sec": 0.0,
+            "ops_per_sec_sci": big_zero(),
+            "ops_per_sec_display": "0/s",
+            "eta_seconds": None,
+            "eta_display": "—",
+        }
+
+    inv_dt = big_from_number(1.0 / total_dt) or {"m": 1, "e": 0}
+    rate_sci = big_mul(total_delta, inv_dt)
+    ops_num = big_to_number(rate_sci)
+    rate_disp = f"{big_to_display(rate_sci)}/s"
+
+    rem_sci = to_big(remaining_big)
+    if rem_sci["m"] <= 0:
+        return {
+            "ops_per_sec": ops_num,
+            "ops_per_sec_sci": rate_sci,
+            "ops_per_sec_display": rate_disp,
+            "eta_seconds": 0.0,
+            "eta_display": "0s",
+        }
+
+    _, rem_log10, rem_lead = sci_rank(rem_sci)
+    _, rate_log10, rate_lead = sci_rank(rate_sci)
+    log10_eta = (rem_log10 + math.log10(max(1.0, rem_lead))) - (rate_log10 + math.log10(max(1.0, rate_lead)))
+    if log10_eta > 15.0:
+        return {
+            "ops_per_sec": ops_num,
+            "ops_per_sec_sci": rate_sci,
+            "ops_per_sec_display": rate_disp,
+            "eta_seconds": None,
+            "eta_display": f"~1e+{int(round(log10_eta))}s",
+        }
+    eta_sec = max(0.0, 10.0 ** log10_eta)
+    return {
+        "ops_per_sec": ops_num,
+        "ops_per_sec_sci": rate_sci,
+        "ops_per_sec_display": rate_disp,
+        "eta_seconds": eta_sec,
+        "eta_display": _format_eta_duration(eta_sec),
+    }
+
+
+def export_mc6_snapshot_to_textwriter(
+    db: Any,
+    engine_or_entry: Any,
+    note_title: str = "MC6 Practice Journal",
+) -> Dict[str, Any]:
+    """Append an active MC6 mantra & milestone snapshot into Text Writer (`textwriter_notes_json`)."""
+    if db is None:
+        raise ValueError("Database is required to export MC6 journal snapshot.")
+
+    if isinstance(engine_or_entry, HyperMantraEngine):
+        engine_or_entry.sync_active_to_history()
+        mantra_name = engine_or_entry.active_mantra or "Untitled Mantra"
+        entry = engine_or_entry._find_mantra(engine_or_entry.active_mantra) or {
+            "text": mantra_name,
+            "count": format_hyper(engine_or_entry.hyper_state)
+            if engine_or_entry.hyper_state
+            else big_to_storage(engine_or_entry.count),
+            "hyperState": sanitize_hyper_state(engine_or_entry.hyper_state),
+            "dailyCounts": {},
+        }
+        display_cnt = engine_or_entry.display_count()
+        perceived = engine_or_entry.display_perceived()
+    elif isinstance(engine_or_entry, dict):
+        entry = dict(engine_or_entry)
+        mantra_name = str(entry.get("text") or "Untitled Mantra")
+        hs = restore_hyper_state(entry.get("hyperState"))
+        display_cnt = format_hyper(hs) if hs else big_to_display(to_big(entry.get("count", 0)))
+        perceived = f"Counts Done: {display_cnt}"
+    else:
+        raise TypeError("Expected HyperMantraEngine or mantra entry dict.")
+
+    unlocked = compute_unlocked_milestones(entry)
+    tier_text = ", ".join(m["label"] for m in unlocked) if unlocked else "None yet"
+    today_iso = datetime.date.today().isoformat()
+    today_total = float((entry.get("dailyCounts") or {}).get(today_iso, 0.0) or 0.0)
+    ts_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    try:
+        cnt_num = float(display_cnt)
+        pretty_cnt = f"{int(cnt_num):,}" if cnt_num.is_integer() and abs(cnt_num) < 1e15 else display_cnt
+    except Exception:
+        pretty_cnt = display_cnt
+
+    snapshot = (
+        f"## 🕉️ {mantra_name} — {ts_str}\n"
+        f"- **Count:** {pretty_cnt} ({perceived})\n"
+        f"- **Today ({today_iso}):** {int(round(today_total)):,}\n"
+        f"- **Unlocked Milestones:** {tier_text}\n"
+    )
+
+    notes: List[Dict[str, Any]] = []
+    raw_notes = db.get_setting("textwriter_notes_json", "")
+    if raw_notes:
+        try:
+            parsed = json.loads(raw_notes)
+            if isinstance(parsed, list):
+                notes = [dict(n) for n in parsed if isinstance(n, dict)]
+        except Exception:
+            notes = []
+    if not notes:
+        legacy = db.get_setting("textwriter_draft", "")
+        if legacy:
+            notes.append({"id": uuid.uuid4().hex[:10], "title": "Note 1", "content": legacy, "is_locked": False})
+
+    target_idx = -1
+    for i, tab in enumerate(notes):
+        if str(tab.get("title") or "") == note_title and not bool(tab.get("is_locked")):
+            target_idx = i
+            break
+
+    if target_idx >= 0:
+        existing = str(notes[target_idx].get("content") or "").rstrip()
+        notes[target_idx]["content"] = (existing + "\n\n" + snapshot) if existing else snapshot
+    else:
+        notes.append(
+            {
+                "id": uuid.uuid4().hex[:10],
+                "title": note_title,
+                "content": f"# {note_title}\n\n{snapshot}",
+                "is_locked": False,
+            }
+        )
+        target_idx = len(notes) - 1
+
+    db.set_setting("textwriter_notes_json", json.dumps(notes, ensure_ascii=False))
+    return {"title": note_title, "tab_index": target_idx, "snapshot": snapshot}

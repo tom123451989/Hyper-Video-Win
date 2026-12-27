@@ -146,3 +146,66 @@ def test_mc6_workspace_gui_lock_and_persistence(tmp_path):
     ws._stop_all_auto_repeat(flush=False)
     ws2._stop_all_auto_repeat(flush=False)
     db.close()
+
+
+def test_v7_milestone_vault_and_rate_eta(tmp_path):
+    from core.hyper_mantra_engine import (
+        compute_rate_eta,
+        compute_unlocked_milestones,
+        export_mc6_snapshot_to_textwriter,
+    )
+
+    _app()
+
+    # 1. Milestone Achievement Vault tiers up to Googol (10^100) & hyper-counters
+    assert compute_unlocked_milestones({"count": 50}) == []
+    m_108 = compute_unlocked_milestones({"count": 108})
+    assert [m["key"] for m in m_108] == ["108"]
+
+    m_crore = compute_unlocked_milestones({"count": 10_000_000})
+    assert [m["key"] for m in m_crore] == ["108", "1000", "100000", "10000000"]
+
+    m_googol = compute_unlocked_milestones({"count": {"m": 1, "e": 100}})
+    assert [m["key"] for m in m_googol] == ["108", "1000", "100000", "10000000", "googol"]
+
+    m_hyper = compute_unlocked_milestones({"hyperState": {"base": "10", "op": 4, "iter": 3}})
+    assert [m["key"] for m in m_hyper] == ["108", "1000", "100000", "10000000", "googol"]
+
+    # 2. Live Rate / ETA helper
+    eta_info = compute_rate_eta([(1.0, 50), (1.0, 150)], remaining_big=1000)
+    assert eta_info["ops_per_sec"] == pytest.approx(100.0)
+    assert eta_info["eta_seconds"] == pytest.approx(10.0)
+    assert "100" in eta_info["ops_per_sec_display"]
+
+    eta_zero = compute_rate_eta([], remaining_big=1000)
+    assert eta_zero["ops_per_sec"] == 0.0
+    assert eta_zero["eta_seconds"] is None
+
+    # 3. 1-click journal export into Text Writer (`textwriter_notes_json`) + GUI Milestone/Rate bar
+    db = JobDatabase(str(tmp_path / "mc6_v7.db"))
+    try:
+        ws = HyperMantraWorkspace(db)
+        ws.edit_mantra.setText("Om Namo Bhagavate")
+        ws._on_set_mantra()
+        ws.edit_per_press.setText("1000")
+        ws._on_per_press_changed("1000")
+        ws._on_repeat_pressed()
+        ws._on_repeat_released()
+
+        assert hasattr(ws, "lbl_milestone_vault")
+        assert hasattr(ws, "lbl_rate_eta")
+        assert "108" in ws.lbl_milestone_vault.text()
+        assert "1,000" in ws.lbl_milestone_vault.text()
+
+        assert hasattr(ws, "btn_log_journal")
+        ws.btn_log_journal.click()
+        notes_raw = db.get_setting("textwriter_notes_json", "")
+        assert notes_raw
+        notes = json.loads(notes_raw)
+        assert len(notes) >= 1
+        assert "Om Namo Bhagavate" in notes[-1]["content"]
+        assert "1,000" in notes[-1]["content"]
+        ws._stop_all_auto_repeat(flush=False)
+        ws.dispose_workspace()
+    finally:
+        db.close()

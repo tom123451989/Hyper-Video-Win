@@ -213,3 +213,80 @@ def test_renamer_posix_case_insensitive_samefile_allows_case_only_rename(tmp_pat
     )
     assert rows[0].new_name == "Hello World.txt"
     assert rows[0].status == "Ready"
+
+
+def test_v7_batch_rollback_timeline_and_preset_chaining(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from gui.tab_renamer import RenamerWorkspace
+
+    app = QApplication.instance() or QApplication([])
+    db = JobDatabase(str(tmp_path / "ren_v7.db"))
+    try:
+        # 1. Sequential multi-batch execution + DB rollback timeline
+        f1 = tmp_path / "alpha_raw.txt"
+        f2 = tmp_path / "beta_raw.txt"
+        f3 = tmp_path / "gamma_clip.mp4"
+        f4 = tmp_path / "delta_clip.mp4"
+        for p, body in ((f1, "A"), (f2, "B"), (f3, "C"), (f4, "D")):
+            p.write_text(body, encoding="utf-8")
+
+        b1_targets = [
+            (str(f1), str(tmp_path / "doc_01.txt")),
+            (str(f2), str(tmp_path / "doc_02.txt")),
+        ]
+        b2_targets = [
+            (str(f3), str(tmp_path / "vid_01.mp4")),
+            (str(f4), str(tmp_path / "vid_02.mp4")),
+        ]
+        b1 = RenamerEngine.execute_batch(b1_targets, db=db, label="Docs Clean")
+        b2 = RenamerEngine.execute_batch(b2_targets, db=db, label="Videos Seq")
+
+        assert (tmp_path / "doc_01.txt").is_file()
+        assert (tmp_path / "vid_02.mp4").is_file()
+
+        timeline = RenamerEngine.load_history(db=db)
+        assert len(timeline) == 2
+        assert timeline[0]["id"] == b1["id"]
+        assert timeline[1]["id"] == b2["id"]
+        assert timeline[0]["rolled_back"] is False
+
+        # Roll back the EARLIER batch by ID without touching Batch 2
+        res = RenamerEngine.undo_batch_by_id(b1["id"], db=db)
+        assert res["rolled_back"] is True
+        assert f1.read_text(encoding="utf-8") == "A"
+        assert f2.read_text(encoding="utf-8") == "B"
+        assert not (tmp_path / "doc_01.txt").exists()
+        assert (tmp_path / "vid_01.mp4").is_file()
+        assert (tmp_path / "vid_02.mp4").is_file()
+
+        timeline2 = RenamerEngine.load_history(db=db)
+        assert timeline2[0]["rolled_back"] is True
+        assert timeline2[1]["rolled_back"] is False
+
+        with pytest.raises(ValueError):
+            RenamerEngine.undo_batch_by_id(b1["id"], db=db)
+
+        # 2. Rule Preset Chaining (regex clean -> prefix/suffix + numbering -> case transform)
+        chain = [
+            {"mode": "Custom Template", "template": "{name}", "regex_pattern": r"_raw$", "regex_replace": ""},
+            {"mode": "Custom Template", "prefix": "v7_", "suffix": "_ok", "template": "{prefix}{name}_{number}{suffix}", "start_num": 5, "digits": 2},
+            {"mode": "Custom Template", "template": "{name}", "case_mode": "UPPER"},
+        ]
+        chained_rows = RenamerEngine.apply_rule_chain([str(f1), str(f2)], chain, sort_mode="Name (A-Z)")
+        assert [r.new_name for r in chained_rows] == ["V7_ALPHA_05_OK.txt", "V7_BETA_06_OK.txt"]
+        assert all(r.status == "Ready" for r in chained_rows)
+
+        # 3. GUI Rollback Timeline & Rule Chain builder controls
+        rw = RenamerWorkspace(db=db)
+        rw.files = [str(f1), str(f2)]
+        rw.set_rule_chain(chain, enabled=True)
+        app.processEvents()
+        assert rw.table_preview.rowCount() == 2
+        assert rw.table_preview.item(0, 1).text() == "V7_ALPHA_05_OK.txt"
+        assert hasattr(rw, "btn_timeline")
+        dlg = rw.create_rollback_timeline_dialog()
+        assert dlg.table.rowCount() == 2
+        dlg.close()
+        rw.close()
+    finally:
+        db.close()
