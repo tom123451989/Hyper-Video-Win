@@ -39,6 +39,17 @@ _DELETE_ORDER_TABLES: Tuple[str, ...] = (
     "video_presets",
 )
 
+WORKSPACE_SCENES_SETTING_KEY = "workspace_scenes_json"
+ASSET_SHELF_SETTING_KEY = "asset_shelf_json"
+MAX_ASSET_SHELF_ITEMS = 20
+VALID_LAYOUT_MODES: Tuple[str, ...] = (
+    "single",
+    "split_h",
+    "split_v",
+    "cockpit_1_2",
+    "quad_2_2",
+)
+
 
 def get_default_db_path() -> str:
     """Resolve OS-appropriate persistent SQLite database path while preserving legacy data."""
@@ -652,6 +663,241 @@ class JobDatabase:
             with conn:
                 cur = conn.execute("DELETE FROM video_presets WHERE id = ?;", (preset_id,))
                 return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Spatial Workspace Scenes & Shared Asset Shelf (app_settings JSON)
+    # ------------------------------------------------------------------
+
+    def _read_json_list_setting(self, key: str) -> List[Dict[str, Any]]:
+        raw = self.get_setting(key, "") or ""
+        if not raw.strip():
+            return []
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [dict(item) for item in parsed if isinstance(item, dict)]
+
+    def _write_json_list_setting(self, key: str, items: List[Dict[str, Any]]) -> None:
+        self.set_setting(key, json.dumps(items, ensure_ascii=False))
+
+    def list_workspace_scenes(self) -> List[Dict[str, Any]]:
+        """Return saved spatial workspace scenes ordered most recently updated first."""
+        with self._lock:
+            out: List[Dict[str, Any]] = []
+            for row in self._read_json_list_setting(WORKSPACE_SCENES_SETTING_KEY):
+                sid = str(row.get("id") or "").strip()
+                name = str(row.get("name") or "").strip()
+                if not sid or not name:
+                    continue
+                mode = str(row.get("layout_mode") or "single").strip().lower()
+                if mode not in VALID_LAYOUT_MODES:
+                    mode = "single"
+                raw_keys = row.get("keys")
+                keys: List[str] = []
+                if isinstance(raw_keys, list):
+                    for k in raw_keys:
+                        ks = str(k or "").strip()
+                        if ks and ks not in keys:
+                            keys.append(ks)
+                out.append({
+                    "id": sid,
+                    "name": name,
+                    "layout_mode": mode,
+                    "keys": keys[:4],
+                    "active_key": str(row.get("active_key") or "").strip(),
+                    "updated_at": str(row.get("updated_at") or ""),
+                })
+            return out
+
+    def get_workspace_scene(self, scene_id: str) -> Optional[Dict[str, Any]]:
+        """Fetch a single saved workspace scene by id."""
+        target = str(scene_id or "").strip()
+        if not target:
+            return None
+        for scene in self.list_workspace_scenes():
+            if scene["id"] == target:
+                return scene
+        return None
+
+    def save_workspace_scene(
+        self,
+        name: str,
+        layout_mode: str,
+        keys: Any,
+        scene_id: Optional[str] = None,
+        active_key: str = "",
+    ) -> Dict[str, Any]:
+        """Create or update a named spatial workspace scene in app_settings."""
+        clean_name = (name or "Workspace Scene").strip() or "Workspace Scene"
+        mode = str(layout_mode or "single").strip().lower()
+        if mode not in VALID_LAYOUT_MODES:
+            mode = "single"
+
+        deduped_keys: List[str] = []
+        if isinstance(keys, (list, tuple)):
+            for k in keys:
+                ks = str(k or "").strip()
+                if ks and ks not in deduped_keys:
+                    deduped_keys.append(ks)
+        deduped_keys = deduped_keys[:4]
+
+        sid = str(scene_id or "").strip() or uuid.uuid4().hex[:12]
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        clean_active = str(active_key or "").strip() or (deduped_keys[0] if deduped_keys else "welcome")
+
+        record: Dict[str, Any] = {
+            "id": sid,
+            "name": clean_name,
+            "layout_mode": mode,
+            "keys": deduped_keys,
+            "active_key": clean_active,
+            "updated_at": now,
+        }
+
+        with self._lock:
+            scenes = [s for s in self.list_workspace_scenes() if s["id"] != sid]
+            scenes.insert(0, record)
+            self._write_json_list_setting(WORKSPACE_SCENES_SETTING_KEY, scenes)
+        return dict(record)
+
+    def delete_workspace_scene(self, scene_id: str) -> bool:
+        """Delete a saved workspace scene by id; returns True if removed."""
+        target = str(scene_id or "").strip()
+        if not target:
+            return False
+        with self._lock:
+            scenes = self.list_workspace_scenes()
+            kept = [s for s in scenes if s["id"] != target]
+            if len(kept) == len(scenes):
+                return False
+            self._write_json_list_setting(WORKSPACE_SCENES_SETTING_KEY, kept)
+            return True
+
+    def list_asset_shelf(self) -> List[Dict[str, Any]]:
+        """Return shared Asset Shelf items (deduped, pinned first, capped at MAX_ASSET_SHELF_ITEMS)."""
+        with self._lock:
+            seen = set()
+            pinned_items: List[Dict[str, Any]] = []
+            unpinned_items: List[Dict[str, Any]] = []
+            for row in self._read_json_list_setting(ASSET_SHELF_SETTING_KEY):
+                raw_path = str(row.get("path") or "").strip()
+                if not raw_path:
+                    continue
+                norm = self._normalize_media_path(raw_path)
+                if norm in seen:
+                    continue
+                seen.add(norm)
+                entry = {
+                    "path": os.path.normpath(raw_path),
+                    "name": str(row.get("name") or os.path.basename(raw_path) or raw_path),
+                    "app_key": str(row.get("app_key") or "").strip(),
+                    "pinned": bool(row.get("pinned", False)),
+                    "is_dir": bool(row.get("is_dir", False)),
+                    "added_at": str(row.get("added_at") or ""),
+                }
+                if entry["pinned"]:
+                    pinned_items.append(entry)
+                else:
+                    unpinned_items.append(entry)
+            return (pinned_items + unpinned_items)[:MAX_ASSET_SHELF_ITEMS]
+
+    def add_asset_shelf_item(
+        self,
+        path: str,
+        app_key: str = "",
+        pinned: bool = False,
+        name: str = "",
+    ) -> List[Dict[str, Any]]:
+        """Add or refresh a file/folder in the deduped Asset Shelf (max 20 items)."""
+        raw = str(path or "").strip()
+        if not raw:
+            return self.list_asset_shelf()
+        clean_path = os.path.abspath(raw)
+        norm = self._normalize_media_path(clean_path)
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+        with self._lock:
+            current = self.list_asset_shelf()
+            existing: Optional[Dict[str, Any]] = None
+            others: List[Dict[str, Any]] = []
+            for it in current:
+                if self._normalize_media_path(it["path"]) == norm:
+                    existing = it
+                else:
+                    others.append(it)
+
+            is_pinned = bool(pinned or (existing is not None and existing.get("pinned", False)))
+            resolved_app = str(app_key or "").strip() or (str(existing.get("app_key") or "") if existing else "")
+            resolved_name = str(name or "").strip() or os.path.basename(clean_path) or clean_path
+            entry = {
+                "path": clean_path,
+                "name": resolved_name,
+                "app_key": resolved_app,
+                "pinned": is_pinned,
+                "is_dir": os.path.isdir(clean_path),
+                "added_at": now,
+            }
+            pinned_items = [it for it in others if it.get("pinned")]
+            unpinned_items = [it for it in others if not it.get("pinned")]
+            if is_pinned:
+                pinned_items.insert(0, entry)
+            else:
+                unpinned_items.insert(0, entry)
+            result = (pinned_items + unpinned_items)[:MAX_ASSET_SHELF_ITEMS]
+            self._write_json_list_setting(ASSET_SHELF_SETTING_KEY, result)
+            return result
+
+    def pin_asset_shelf_item(self, path: str, pinned: bool = True, app_key: str = "") -> List[Dict[str, Any]]:
+        """Pin or unpin an Asset Shelf item cleanly."""
+        raw = str(path or "").strip()
+        if not raw:
+            return self.list_asset_shelf()
+        if pinned:
+            return self.add_asset_shelf_item(raw, app_key=app_key, pinned=True)
+        norm = self._normalize_media_path(raw)
+        with self._lock:
+            current = self.list_asset_shelf()
+            updated_entry: Optional[Dict[str, Any]] = None
+            others: List[Dict[str, Any]] = []
+            for it in current:
+                if self._normalize_media_path(it["path"]) == norm:
+                    updated_entry = dict(it)
+                    updated_entry["pinned"] = False
+                else:
+                    others.append(it)
+            if updated_entry is None:
+                return current
+            pinned_items = [it for it in others if it.get("pinned")]
+            unpinned_items = [updated_entry] + [it for it in others if not it.get("pinned")]
+            result = (pinned_items + unpinned_items)[:MAX_ASSET_SHELF_ITEMS]
+            self._write_json_list_setting(ASSET_SHELF_SETTING_KEY, result)
+            return result
+
+    def remove_asset_shelf_item(self, path: str) -> bool:
+        """Remove an item from the Asset Shelf by normalized path."""
+        raw = str(path or "").strip()
+        if not raw:
+            return False
+        norm = self._normalize_media_path(raw)
+        with self._lock:
+            current = self.list_asset_shelf()
+            kept = [it for it in current if self._normalize_media_path(it["path"]) != norm]
+            if len(kept) == len(current):
+                return False
+            self._write_json_list_setting(ASSET_SHELF_SETTING_KEY, kept)
+            return True
+
+    def clear_asset_shelf(self, keep_pinned: bool = False) -> None:
+        """Clear unpinned items or the entire Asset Shelf."""
+        with self._lock:
+            if keep_pinned:
+                kept = [it for it in self.list_asset_shelf() if it.get("pinned")]
+            else:
+                kept = []
+            self._write_json_list_setting(ASSET_SHELF_SETTING_KEY, kept)
 
     # ------------------------------------------------------------------
     # Global Database Export, Inspection & Import (All 6 Apps Data)

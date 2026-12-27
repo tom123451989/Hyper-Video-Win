@@ -47,13 +47,30 @@ from gui.components import (
     sync_theme_selector,
 )
 from gui.icons import get_duotone_svg_icon, get_svg_icon, render_svg_pixmap
-from gui.theme import ACCENT_PRESETS, get_theme_tokens, is_dark_theme
+from gui.theme import ACCENT_PRESETS, effective_anim_ms, get_theme_tokens, is_dark_theme
 from gui.workspace_registry import (
     WORKSPACE_SPECS,
     WorkspaceSpec,
     get_workspace_spec,
     resolve_workspace_key,
 )
+
+LAYOUT_PANE_COUNTS: Dict[str, int] = {
+    "single": 1,
+    "split_h": 2,
+    "split_v": 2,
+    "cockpit_1_2": 3,
+    "quad_2_2": 4,
+}
+_LAYOUT_MENU_ITEMS: Tuple[Tuple[str, str, str], ...] = (
+    ("single", "1x1 Single", "focus"),
+    ("split_h", "Split L|R", "split"),
+    ("split_v", "Split T|B", "layout_split_v"),
+    ("cockpit_1_2", "1+2 Cockpit", "layout_cockpit"),
+    ("quad_2_2", "2x2 Quad", "layout_quad"),
+)
+_LAYOUT_ICONS: Dict[str, str] = {mode: icon for mode, _label, icon in _LAYOUT_MENU_ITEMS}
+LAYOUT_LABELS: Dict[str, str] = {mode: label for mode, label, _icon in _LAYOUT_MENU_ITEMS}
 
 
 def _repolish(widget: QWidget) -> None:
@@ -85,6 +102,8 @@ class StudioTopBar(QFrame):
     tab_closed = Signal(str)
     home_requested = Signal()
     split_toggled = Signal()
+    layout_mode_requested = Signal(str)
+    save_scene_requested = Signal()
     popout_requested = Signal()
     focus_toggled = Signal()
     command_palette_requested = Signal()
@@ -106,6 +125,9 @@ class StudioTopBar(QFrame):
 
         self._active_key: str = "welcome"
         self._split_keys: Tuple[str, ...] = ()
+        self._layout_mode: str = "single"
+        self._layout_actions: Dict[str, Any] = {}
+        self._save_scene_action: Any = None
         self._open_keys: List[str] = []
         self._tab_buttons: Dict[str, QPushButton] = {}
         self._tab_close_buttons: Dict[str, QPushButton] = {}
@@ -184,6 +206,28 @@ class StudioTopBar(QFrame):
         self.btn_split.setToolTip("Toggle side-by-side Split View")
         self.btn_split.clicked.connect(self.split_toggled.emit)
         lay.addWidget(self.btn_split)
+
+        # Spatial Layout & Saved Scenes selector menu
+        self.btn_layout = QToolButton()
+        self.btn_layout.setObjectName("HeaderPillBtn")
+        self.btn_layout.setFixedSize(30, 28)
+        self.btn_layout.setPopupMode(QToolButton.InstantPopup)
+        self.btn_layout.setCursor(Qt.PointingHandCursor)
+        self.btn_layout.setToolTip("Spatial Layout (1x1, Split, 1+2 Cockpit, 2x2 Quad) & Scenes")
+        layout_menu = QMenu(self)
+        for mode_key, mode_label, _icon_name in _LAYOUT_MENU_ITEMS:
+            act = layout_menu.addAction(
+                mode_label,
+                lambda _=False, m=mode_key: self.layout_mode_requested.emit(m),
+            )
+            self._layout_actions[mode_key] = act
+        layout_menu.addSeparator()
+        self._save_scene_action = layout_menu.addAction(
+            "Save Current Scene...",
+            self.save_scene_requested.emit,
+        )
+        self.btn_layout.setMenu(layout_menu)
+        lay.addWidget(self.btn_layout)
 
         # Pop-Out workspace to dedicated multi-monitor window
         self.btn_popout = QPushButton()
@@ -438,6 +482,19 @@ class StudioTopBar(QFrame):
     def set_split_active(self, active: bool) -> None:
         self.btn_split.setChecked(bool(active))
 
+    def set_layout_mode(self, mode: str) -> None:
+        norm = (mode or "single").strip().lower()
+        if norm not in LAYOUT_PANE_COUNTS:
+            norm = "single"
+        self._layout_mode = norm
+        self.btn_split.setChecked(norm != "single")
+        tokens = get_theme_tokens(self._current_theme)
+        icon_name = _LAYOUT_ICONS.get(norm, "layout_quad")
+        icon_col = tokens.accent if norm != "single" else tokens.text_secondary
+        self.btn_layout.setIcon(get_svg_icon(icon_name, icon_col, 14))
+        self.btn_layout.setIconSize(QSize(14, 14))
+        self.btn_layout.setToolTip(f"Spatial Layout: {LAYOUT_LABELS.get(norm, '1x1 Single')} (Click to switch or save scene)")
+
     def set_focus_active(self, active: bool) -> None:
         self.btn_focus.setChecked(bool(active))
 
@@ -455,6 +512,15 @@ class StudioTopBar(QFrame):
         )
         self.btn_palette.setIcon(get_svg_icon("search", tokens.text_secondary, 14))
         self.btn_split.setIcon(get_svg_icon("split", tokens.text_secondary, 14))
+        layout_icon = _LAYOUT_ICONS.get(self._layout_mode, "layout_quad")
+        layout_col = tokens.accent if self._layout_mode != "single" else tokens.text_secondary
+        self.btn_layout.setIcon(get_svg_icon(layout_icon, layout_col, 14))
+        for mode_key, _mode_label, icon_name in _LAYOUT_MENU_ITEMS:
+            act = self._layout_actions.get(mode_key)
+            if act is not None:
+                act.setIcon(get_svg_icon(icon_name, tokens.accent if mode_key == self._layout_mode else tokens.text_secondary, 14))
+        if self._save_scene_action is not None:
+            self._save_scene_action.setIcon(get_svg_icon("scene", tokens.accent, 14))
         self.btn_popout.setIcon(get_svg_icon("popout", tokens.text_secondary, 14))
         self.btn_focus.setIcon(get_svg_icon("focus", tokens.text_secondary, 14))
         self.btn_accent.setIcon(get_svg_icon("palette", tokens.accent, 14))
@@ -470,6 +536,7 @@ class StudioTopBar(QFrame):
         for btn in (
             self.btn_palette,
             self.btn_split,
+            self.btn_layout,
             self.btn_popout,
             self.btn_focus,
             self.btn_accent,
@@ -696,9 +763,11 @@ class StudioAppDock(QFrame):
         target_w = self.collapsed_width if collapsed else self.expanded_width
         self._anim_min.stop()
         self._anim_max.stop()
-        if animate:
+        dur = effective_anim_ms(160) if animate else 0
+        if dur > 0:
             start_w = self.width() or (self.expanded_width if collapsed else self.collapsed_width)
             for anim in (self._anim_min, self._anim_max):
+                anim.setDuration(dur)
                 anim.setStartValue(start_w)
                 anim.setEndValue(target_w)
                 anim.start()
@@ -759,11 +828,12 @@ class StudioAppDock(QFrame):
 
 
 class WorkspaceTabHost(QWidget):
-    """Singleton workspace lifecycle manager supporting single-tab and dual-pane Split View."""
+    """Singleton workspace lifecycle manager supporting 1x1, Split L|R, Split T|B, 1+2 Cockpit & 2x2 Quad."""
 
     active_changed = Signal(str)
     tabs_changed = Signal(list)
     split_changed = Signal(bool, tuple)
+    layout_changed = Signal(str, tuple)
 
     def __init__(self, hub_widget: QWidget, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -771,7 +841,8 @@ class WorkspaceTabHost(QWidget):
         self._mounted: Dict[str, QWidget] = {}
         self._open_order: List[str] = []
         self._active_key: str = "welcome"
-        self._split_pair: Tuple[str, ...] = ()
+        self._layout_mode: str = "single"
+        self._layout_keys: Tuple[str, ...] = ()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -781,12 +852,43 @@ class WorkspaceTabHost(QWidget):
         self._single_stack = QStackedWidget(self._mode_stack)
         self._single_stack.addWidget(self._hub_widget)
 
+        # Shared 2-pane splitter (orientation switches cleanly between split_h & split_v)
         self._splitter = QSplitter(Qt.Horizontal, self._mode_stack)
         self._splitter.setChildrenCollapsible(False)
         self._splitter.setHandleWidth(4)
 
+        # 1+2 Cockpit: outer horizontal [left_pane, right_vertical_splitter]
+        self._cockpit_outer = QSplitter(Qt.Horizontal, self._mode_stack)
+        self._cockpit_outer.setChildrenCollapsible(False)
+        self._cockpit_outer.setHandleWidth(4)
+        self._cockpit_right = QSplitter(Qt.Vertical, self._cockpit_outer)
+        self._cockpit_right.setChildrenCollapsible(False)
+        self._cockpit_right.setHandleWidth(4)
+
+        # 2x2 Quad: outer vertical [top_horizontal_splitter, bottom_horizontal_splitter]
+        self._quad_outer = QSplitter(Qt.Vertical, self._mode_stack)
+        self._quad_outer.setChildrenCollapsible(False)
+        self._quad_outer.setHandleWidth(4)
+        self._quad_top = QSplitter(Qt.Horizontal, self._quad_outer)
+        self._quad_top.setChildrenCollapsible(False)
+        self._quad_top.setHandleWidth(4)
+        self._quad_bottom = QSplitter(Qt.Horizontal, self._quad_outer)
+        self._quad_bottom.setChildrenCollapsible(False)
+        self._quad_bottom.setHandleWidth(4)
+
+        self._internal_splitters = {self._cockpit_right, self._quad_top, self._quad_bottom}
+        self._leaf_splitters = (
+            self._splitter,
+            self._cockpit_outer,
+            self._cockpit_right,
+            self._quad_top,
+            self._quad_bottom,
+        )
+
         self._mode_stack.addWidget(self._single_stack)
         self._mode_stack.addWidget(self._splitter)
+        self._mode_stack.addWidget(self._cockpit_outer)
+        self._mode_stack.addWidget(self._quad_outer)
         self._mode_stack.setCurrentWidget(self._single_stack)
         root.addWidget(self._mode_stack)
 
@@ -805,11 +907,19 @@ class WorkspaceTabHost(QWidget):
     def get_mounted(self, key: str) -> Optional[QWidget]:
         return self._mounted.get(resolve_workspace_key(key))
 
+    def layout_mode(self) -> str:
+        return self._layout_mode
+
+    def layout_keys(self) -> Tuple[str, ...]:
+        if self._layout_mode == "single":
+            return (self._active_key,)
+        return tuple(self._layout_keys)
+
     def is_split_active(self) -> bool:
-        return len(self._split_pair) == 2
+        return self._layout_mode != "single" and len(self._layout_keys) >= 2
 
     def split_keys(self) -> Tuple[str, ...]:
-        return tuple(self._split_pair)
+        return tuple(self._layout_keys) if self.is_split_active() else ()
 
     def mount_singleton(self, key: str, factory_fn: Callable[[], QWidget]) -> QWidget:
         """Return the singleton widget for ``key``, creating it lazily on first access."""
@@ -829,11 +939,13 @@ class WorkspaceTabHost(QWidget):
         return self.mount_singleton(key, factory_fn)
 
     def _restore_splitter_widgets_to_stack(self) -> None:
-        while self._splitter.count() > 0:
-            w = self._splitter.widget(0)
-            if w is None:
-                break
-            self._single_stack.addWidget(w)
+        """Return all workspace widgets back to _single_stack without moving internal sub-splitters."""
+        for sp in self._leaf_splitters:
+            for idx in range(sp.count() - 1, -1, -1):
+                w = sp.widget(idx)
+                if w is None or w in self._internal_splitters:
+                    continue
+                self._single_stack.addWidget(w)
 
     def _show_single_widget(self, key: str) -> Optional[QWidget]:
         if key == "welcome":
@@ -851,10 +963,148 @@ class WorkspaceTabHost(QWidget):
 
     def _visible_workspace_widgets(self) -> List[QWidget]:
         if self.is_split_active():
-            return [self._mounted[k] for k in self._split_pair if k in self._mounted]
+            return [self._mounted[k] for k in self._layout_keys if k in self._mounted]
         if self._active_key != "welcome" and self._active_key in self._mounted:
             return [self._mounted[self._active_key]]
         return []
+
+    def _resolve_layout_candidates(self, mode: str, keys: Optional[Sequence[str]]) -> List[str]:
+        chosen: List[str] = []
+        if keys is not None:
+            for raw in keys:
+                norm = resolve_workspace_key(str(raw))
+                if norm == "home":
+                    norm = "welcome"
+                if mode == "single" and norm == "welcome":
+                    if norm not in chosen:
+                        chosen.append(norm)
+                elif norm in self._mounted and norm not in chosen:
+                    chosen.append(norm)
+            return chosen
+
+        for seed in (self._active_key, *self._layout_keys, *reversed(self._open_order)):
+            if seed in self._mounted and seed not in chosen:
+                chosen.append(seed)
+        if mode == "single" and not chosen:
+            chosen.append("welcome")
+        return chosen
+
+    def set_layout_mode(self, mode: str, keys: Optional[Sequence[str]] = None) -> bool:
+        """Switch spatial layout between ``single``, ``split_h``, ``split_v``, ``cockpit_1_2``, and ``quad_2_2``."""
+        norm_mode = (mode or "single").strip().lower()
+        if norm_mode not in LAYOUT_PANE_COUNTS:
+            return False
+
+        needed = LAYOUT_PANE_COUNTS[norm_mode]
+        candidates = self._resolve_layout_candidates(norm_mode, keys)
+        if norm_mode == "single":
+            target_key = candidates[0] if candidates else (
+                self._active_key if self._active_key in self._mounted else "welcome"
+            )
+            was_split = self.is_split_active()
+            prev_visible = self._visible_workspace_widgets()
+            self._restore_splitter_widgets_to_stack()
+            self._layout_mode = "single"
+            self._layout_keys = ()
+            self._active_key = target_key
+            shown = self._show_single_widget(target_key)
+            for w in prev_visible:
+                if w is not shown and hasattr(w, "on_workspace_deactivated"):
+                    w.on_workspace_deactivated()
+            if target_key != "welcome" and shown is not None and hasattr(shown, "on_workspace_activated"):
+                shown.on_workspace_activated()
+            if was_split:
+                self.split_changed.emit(False, ())
+            self.layout_changed.emit(self._layout_mode, self.layout_keys())
+            self.active_changed.emit(self._active_key)
+            return True
+
+        if len(candidates) < needed:
+            return False
+        selected = tuple(candidates[:needed])
+        widgets = [self._mounted[k] for k in selected]
+        prev_visible = self._visible_workspace_widgets()
+
+        self._restore_splitter_widgets_to_stack()
+        for w in widgets:
+            self._single_stack.removeWidget(w)
+
+        width = max(640, self.width() or 1200)
+        height = max(480, self.height() or 800)
+
+        if norm_mode in ("split_h", "split_v"):
+            self._splitter.setOrientation(Qt.Horizontal if norm_mode == "split_h" else Qt.Vertical)
+            self._splitter.addWidget(widgets[0])
+            self._splitter.addWidget(widgets[1])
+            half = (width if norm_mode == "split_h" else height) // 2
+            self._splitter.setSizes([max(240, half), max(240, half)])
+            self._mode_stack.setCurrentWidget(self._splitter)
+        elif norm_mode == "cockpit_1_2":
+            self._cockpit_outer.insertWidget(0, widgets[0])
+            self._cockpit_right.addWidget(widgets[1])
+            self._cockpit_right.addWidget(widgets[2])
+            self._cockpit_right.show()
+            left_w = max(320, int(width * 0.56))
+            right_w = max(280, width - left_w)
+            self._cockpit_outer.setSizes([left_w, right_w])
+            self._cockpit_right.setSizes([max(200, height // 2), max(200, height // 2)])
+            self._mode_stack.setCurrentWidget(self._cockpit_outer)
+        elif norm_mode == "quad_2_2":
+            self._quad_top.addWidget(widgets[0])
+            self._quad_top.addWidget(widgets[1])
+            self._quad_bottom.addWidget(widgets[2])
+            self._quad_bottom.addWidget(widgets[3])
+            self._quad_top.show()
+            self._quad_bottom.show()
+            self._quad_top.setSizes([max(240, width // 2), max(240, width // 2)])
+            self._quad_bottom.setSizes([max(240, width // 2), max(240, width // 2)])
+            self._quad_outer.setSizes([max(200, height // 2), max(200, height // 2)])
+            self._mode_stack.setCurrentWidget(self._quad_outer)
+
+        for w in widgets:
+            w.show()
+
+        self._layout_mode = norm_mode
+        self._layout_keys = selected
+        if self._active_key not in selected:
+            self._active_key = selected[0]
+
+        for w in prev_visible:
+            if w not in widgets and hasattr(w, "on_workspace_deactivated"):
+                w.on_workspace_deactivated()
+        for w in widgets:
+            if hasattr(w, "on_workspace_activated"):
+                w.on_workspace_activated()
+
+        self.split_changed.emit(True, self.split_keys())
+        self.layout_changed.emit(self._layout_mode, self.layout_keys())
+        self.active_changed.emit(self._active_key)
+        return True
+
+    def export_scene(self, name: str = "", scene_id: Optional[str] = None) -> Dict[str, Any]:
+        """Export current spatial layout state as a serializable scene dict."""
+        return {
+            "id": str(scene_id or ""),
+            "name": (name or "").strip(),
+            "layout_mode": self._layout_mode,
+            "keys": list(self.layout_keys()),
+            "active_key": self._active_key,
+        }
+
+    def apply_scene(self, scene_dict: Dict[str, Any]) -> bool:
+        """Apply a saved spatial scene onto currently mounted workspaces."""
+        if not isinstance(scene_dict, dict):
+            return False
+        mode = str(scene_dict.get("layout_mode") or scene_dict.get("mode") or "single").strip().lower()
+        raw_keys = scene_dict.get("keys")
+        keys = [str(k) for k in raw_keys] if isinstance(raw_keys, (list, tuple)) else None
+        ok = self.set_layout_mode(mode, keys)
+        if ok:
+            desired_active = resolve_workspace_key(str(scene_dict.get("active_key") or ""))
+            if desired_active and desired_active in self.layout_keys() and desired_active != self._active_key:
+                self._active_key = desired_active
+                self.active_changed.emit(self._active_key)
+        return ok
 
     def activate(self, key: str) -> Optional[QWidget]:
         """Activate Hub ('welcome') or a mounted workspace key."""
@@ -865,16 +1115,15 @@ class WorkspaceTabHost(QWidget):
         if norm != "welcome" and norm not in self._mounted:
             return None
 
-        prev_key = self._active_key
-        prev_widget = self._mounted.get(prev_key)
-
         if self.is_split_active():
-            if norm in self._split_pair:
+            if norm in self._layout_keys:
                 self._active_key = norm
                 self.active_changed.emit(self._active_key)
                 return self._mounted.get(norm)
-            self.disable_split()
+            self.set_layout_mode("single", [norm])
+            return self._hub_widget if norm == "welcome" else self._mounted.get(norm)
 
+        prev_widget = self._mounted.get(self._active_key)
         target = self._show_single_widget(norm)
         if target is None:
             return None
@@ -884,72 +1133,47 @@ class WorkspaceTabHost(QWidget):
         self._active_key = norm
         if norm != "welcome" and hasattr(target, "on_workspace_activated"):
             target.on_workspace_activated()
+        self.layout_changed.emit(self._layout_mode, self.layout_keys())
         self.active_changed.emit(self._active_key)
         return target
 
     def enable_split(self, left_key: str, right_key: str) -> bool:
-        """Pair two distinct mounted workspaces side-by-side inside a QSplitter."""
+        """Pair two distinct mounted workspaces side-by-side inside a horizontal QSplitter."""
         l_key = resolve_workspace_key(left_key)
         r_key = resolve_workspace_key(right_key)
         if not l_key or not r_key or l_key == r_key:
             return False
-        left_w = self._mounted.get(l_key)
-        right_w = self._mounted.get(r_key)
-        if left_w is None or right_w is None:
-            return False
-
-        prev_visible = self._visible_workspace_widgets()
-
-        self._restore_splitter_widgets_to_stack()
-        self._single_stack.removeWidget(left_w)
-        self._single_stack.removeWidget(right_w)
-
-        self._splitter.addWidget(left_w)
-        self._splitter.addWidget(right_w)
-        left_w.show()
-        right_w.show()
-        half = max(320, self.width() // 2)
-        self._splitter.setSizes([half, half])
-
-        self._split_pair = (l_key, r_key)
-        self._mode_stack.setCurrentWidget(self._splitter)
-        if self._active_key not in self._split_pair:
-            self._active_key = l_key
-
-        for w in prev_visible:
-            if w is not left_w and w is not right_w and hasattr(w, "on_workspace_deactivated"):
-                w.on_workspace_deactivated()
-
-        for w in (left_w, right_w):
-            if hasattr(w, "on_workspace_activated"):
-                w.on_workspace_activated()
-
-        self.split_changed.emit(True, self._split_pair)
-        self.active_changed.emit(self._active_key)
-        return True
+        return self.set_layout_mode("split_h", (l_key, r_key))
 
     def disable_split(self) -> None:
-        """Exit Split View cleanly, returning all widgets to single-stack ownership."""
+        """Exit multi-pane layout cleanly, returning all widgets to single-stack ownership."""
         if not self.is_split_active():
             return
-        prev_visible = [self._mounted[k] for k in self._split_pair if k in self._mounted]
-        left_key = self._split_pair[0]
-        self._restore_splitter_widgets_to_stack()
-        self._split_pair = ()
-        if self._active_key not in self._mounted and self._active_key != "welcome":
-            self._active_key = left_key if left_key in self._mounted else "welcome"
-        shown = self._show_single_widget(self._active_key)
-        for w in prev_visible:
-            if w is not shown and hasattr(w, "on_workspace_deactivated"):
-                w.on_workspace_deactivated()
-        self.split_changed.emit(False, ())
+        fallback = self._active_key if self._active_key in self._mounted else self._layout_keys[0]
+        self.set_layout_mode("single", [fallback])
 
     def swap_split(self) -> bool:
-        """Swap left and right workspaces when Split View is active."""
-        if not self.is_split_active():
+        """Swap pane order when a 2-pane split layout is active."""
+        if self._layout_mode not in ("split_h", "split_v") or len(self._layout_keys) != 2:
             return False
-        left_key, right_key = self._split_pair
-        return self.enable_split(right_key, left_key)
+        first_key, second_key = self._layout_keys
+        return self.set_layout_mode(self._layout_mode, (second_key, first_key))
+
+    def _apply_downgraded_layout(self, prev_mode: str, remaining: List[str]) -> None:
+        """Promote surviving panes to the largest valid layout without leaving empty splitters."""
+        survivors = [k for k in remaining if k in self._mounted]
+        if len(survivors) >= 4:
+            self.set_layout_mode("quad_2_2", survivors[:4])
+        elif len(survivors) == 3:
+            self.set_layout_mode("cockpit_1_2", survivors[:3])
+        elif len(survivors) == 2:
+            target_mode = "split_v" if prev_mode == "split_v" else "split_h"
+            self.set_layout_mode(target_mode, survivors[:2])
+        elif len(survivors) == 1:
+            self.set_layout_mode("single", [survivors[0]])
+        else:
+            fallback = self._open_order[-1] if self._open_order else "welcome"
+            self.set_layout_mode("single", [fallback])
 
     def close_tab(self, key: str) -> bool:
         """Flush, dispose, unmount, and schedule deletion for ``key`` cleanly."""
@@ -957,10 +1181,13 @@ class WorkspaceTabHost(QWidget):
         if norm not in self._mounted:
             return False
 
-        surviving_split_key: Optional[str] = None
-        if self.is_split_active() and norm in self._split_pair:
-            surviving_split_key = self._split_pair[1] if self._split_pair[0] == norm else self._split_pair[0]
-            self.disable_split()
+        in_layout = self.is_split_active() and norm in self._layout_keys
+        prev_mode = self._layout_mode
+        remaining = [k for k in self._layout_keys if k != norm] if in_layout else []
+
+        # Rescue all surviving pane widgets back into _single_stack before removing/deleting norm
+        if in_layout:
+            self._restore_splitter_widgets_to_stack()
 
         widget = self._mounted.pop(norm)
         if norm in self._open_order:
@@ -979,16 +1206,16 @@ class WorkspaceTabHost(QWidget):
         widget.setParent(None)
         widget.deleteLater()
 
-        if surviving_split_key and surviving_split_key in self._mounted:
-            self._active_key = surviving_split_key
-            self._show_single_widget(surviving_split_key)
+        if in_layout:
+            self._apply_downgraded_layout(prev_mode, remaining)
         elif self._active_key == norm:
             next_key = self._open_order[-1] if self._open_order else "welcome"
             self._active_key = next_key
             self._show_single_widget(next_key)
+            self.layout_changed.emit(self._layout_mode, self.layout_keys())
+            self.active_changed.emit(self._active_key)
 
         self.tabs_changed.emit(list(self._open_order))
-        self.active_changed.emit(self._active_key)
         return True
 
     def detach_workspace(self, key: str) -> Optional[QWidget]:
@@ -996,8 +1223,13 @@ class WorkspaceTabHost(QWidget):
         norm = resolve_workspace_key(key)
         if norm not in self._mounted:
             return None
-        if self.is_split_active() and norm in self._split_pair:
-            self.disable_split()
+
+        in_layout = self.is_split_active() and norm in self._layout_keys
+        prev_mode = self._layout_mode
+        remaining = [k for k in self._layout_keys if k != norm] if in_layout else []
+
+        if in_layout:
+            self._restore_splitter_widgets_to_stack()
 
         widget = self._mounted.pop(norm)
         if norm in self._open_order:
@@ -1005,13 +1237,16 @@ class WorkspaceTabHost(QWidget):
         self._single_stack.removeWidget(widget)
         widget.setParent(None)
 
-        if self._active_key == norm:
+        if in_layout:
+            self._apply_downgraded_layout(prev_mode, remaining)
+        elif self._active_key == norm:
             next_key = self._open_order[-1] if self._open_order else "welcome"
             self._active_key = next_key
             self._show_single_widget(next_key)
+            self.layout_changed.emit(self._layout_mode, self.layout_keys())
+            self.active_changed.emit(self._active_key)
 
         self.tabs_changed.emit(list(self._open_order))
-        self.active_changed.emit(self._active_key)
         return widget
 
     def reattach_workspace(self, key: str, widget: QWidget) -> None:
@@ -1217,11 +1452,13 @@ class ToastOverlay(QWidget):
 
 
 class ActivityDrawer(QFrame):
-    """Slide-over right panel showing active queue items, recent notifications, and Cloud Backup."""
+    """Slide-over right panel showing active queue items, shared Asset Shelf, notifications, and Cloud Backup."""
 
     close_requested = Signal()
     cloud_backup_requested = Signal()
     job_selected = Signal(str)
+    pin_asset_requested = Signal(str)
+    open_asset_requested = Signal(str)
 
     def __init__(self, width: int = 320, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -1230,6 +1467,8 @@ class ActivityDrawer(QFrame):
         self._is_open = False
         self._notifications: List[QFrame] = []
         self._job_cards: List[QFrame] = []
+        self._shelf_cards: List[QFrame] = []
+        self._asset_items: List[Dict[str, Any]] = []
         self._max_notifications = 40
         self._current_theme: str = get_current_theme()
 
@@ -1281,6 +1520,39 @@ class ActivityDrawer(QFrame):
         self._queue_layout.addWidget(self.lbl_empty_queue)
         root.addWidget(self._queue_host)
 
+        # Shared Asset Shelf Section
+        shelf_hdr = QHBoxLayout()
+        shelf_hdr.setSpacing(6)
+        self._lbl_shelf_icon = _transparent_label()
+        self._lbl_shelf_icon.setFixedSize(16, 16)
+        shelf_hdr.addWidget(self._lbl_shelf_icon)
+        lbl_shelf = _transparent_label("ASSET SHELF", "ChipTitle")
+        shelf_hdr.addWidget(lbl_shelf, 1)
+        self.btn_pin_asset = QPushButton("Pin...")
+        self.btn_pin_asset.setObjectName("TableActionBtn")
+        self.btn_pin_asset.setCursor(Qt.PointingHandCursor)
+        self.btn_pin_asset.setToolTip("Pin a file to the shared Asset Shelf")
+        self.btn_pin_asset.clicked.connect(lambda: self.pin_asset_requested.emit(""))
+        shelf_hdr.addWidget(self.btn_pin_asset)
+        root.addLayout(shelf_hdr)
+
+        shelf_scroll = QScrollArea()
+        shelf_scroll.setWidgetResizable(True)
+        shelf_scroll.setFrameShape(QFrame.NoFrame)
+        shelf_scroll.setMaximumHeight(170)
+        shelf_scroll.setStyleSheet("background: transparent; border: none;")
+
+        self._shelf_host = QWidget()
+        self._shelf_host.setStyleSheet("background: transparent;")
+        self._shelf_layout = QVBoxLayout(self._shelf_host)
+        self._shelf_layout.setContentsMargins(0, 0, 0, 0)
+        self._shelf_layout.setSpacing(4)
+        self.lbl_empty_shelf = _transparent_label("No pinned or recent assets yet.", "CardSub")
+        self._shelf_layout.addWidget(self.lbl_empty_shelf)
+        self._shelf_layout.addStretch(1)
+        shelf_scroll.setWidget(self._shelf_host)
+        root.addWidget(shelf_scroll)
+
         # Notifications Section
         lbl_n = _transparent_label("RECENT NOTIFICATIONS", "ChipTitle")
         root.addWidget(lbl_n)
@@ -1331,9 +1603,11 @@ class ActivityDrawer(QFrame):
             self.raise_()
         self._anim_min.stop()
         self._anim_max.stop()
-        if animate:
+        dur = effective_anim_ms(180) if animate else 0
+        if dur > 0:
             start_w = self.width() if self.isVisible() else (0 if opened else self._drawer_width)
             for anim in (self._anim_min, self._anim_max):
+                anim.setDuration(dur)
                 anim.setStartValue(start_w)
                 anim.setEndValue(target_w)
                 anim.start()
@@ -1414,10 +1688,72 @@ class ActivityDrawer(QFrame):
         self._notifications.clear()
         self.lbl_empty_notif.setVisible(True)
 
+    def asset_shelf_count(self) -> int:
+        return len(self._shelf_cards)
+
+    def set_asset_shelf(self, items: Sequence[Dict[str, Any]]) -> None:
+        """Render pinned and recent cross-workspace assets inside the Asset Shelf."""
+        self._asset_items = [dict(it) for it in items if isinstance(it, dict) and str(it.get("path") or "").strip()]
+        for card in self._shelf_cards:
+            self._shelf_layout.removeWidget(card)
+            card.setParent(None)
+            card.deleteLater()
+        self._shelf_cards.clear()
+
+        if not self._asset_items:
+            self.lbl_empty_shelf.setVisible(True)
+            return
+        self.lbl_empty_shelf.setVisible(False)
+        tokens = get_theme_tokens(self._current_theme)
+
+        for entry in self._asset_items:
+            path = str(entry.get("path") or "").strip()
+            name = str(entry.get("name") or path)
+            app_key = str(entry.get("app_key") or "").strip()
+            is_pinned = bool(entry.get("pinned", False))
+            is_dir = bool(entry.get("is_dir", False))
+            spec = get_workspace_spec(app_key) if app_key else None
+            icon_name = spec.icon_name if spec is not None else ("folder" if is_dir else "shelf")
+
+            card = QFrame(self._shelf_host)
+            card.setObjectName("Card")
+            row = QHBoxLayout(card)
+            row.setContentsMargins(6, 4, 6, 4)
+            row.setSpacing(6)
+
+            open_btn = QPushButton(name, card)
+            open_btn.setObjectName("TableActionBtn")
+            open_btn.setCursor(Qt.PointingHandCursor)
+            open_btn.setToolTip(f"Open in {spec.short_title if spec else 'matching workspace'}\n{path}")
+            open_btn.setIcon(get_svg_icon(icon_name, tokens.accent if is_pinned else tokens.text_secondary, 13))
+            open_btn.setIconSize(QSize(13, 13))
+            open_btn.setStyleSheet("text-align: left; border: none; background: transparent; padding: 2px 4px;")
+            open_btn.clicked.connect(lambda _=False, p=path: self.open_asset_requested.emit(p))
+            row.addWidget(open_btn, 1)
+
+            pin_btn = QPushButton(card)
+            pin_btn.setObjectName("TableActionBtn")
+            pin_btn.setFixedSize(22, 22)
+            pin_btn.setCursor(Qt.PointingHandCursor)
+            pin_btn.setToolTip("Unpin asset" if is_pinned else "Pin asset to top")
+            pin_btn.setIcon(get_svg_icon("pin", tokens.accent if is_pinned else tokens.text_muted, 12))
+            pin_btn.setIconSize(QSize(12, 12))
+            pin_btn.setStyleSheet("border: none; background: transparent; padding: 0px;")
+            pin_btn.clicked.connect(lambda _=False, p=path: self.pin_asset_requested.emit(p))
+            row.addWidget(pin_btn)
+
+            insert_idx = max(0, self._shelf_layout.count() - 1)
+            self._shelf_layout.insertWidget(insert_idx, card)
+            self._shelf_cards.append(card)
+
     def update_theme_ui(self, theme_name: str) -> None:
         self._current_theme = theme_name or "dark"
+        tokens = get_theme_tokens(self._current_theme)
+        self._lbl_shelf_icon.setPixmap(render_svg_pixmap("shelf", tokens.accent, 14))
         self.btn_cloud_backup.setIcon(get_svg_icon("cloud", "#FFFFFF", 16))
         self.btn_cloud_backup.setIconSize(QSize(16, 16))
+        if self._asset_items:
+            self.set_asset_shelf(self._asset_items)
 
 
 class PopoutWorkspaceWindow(QMainWindow):

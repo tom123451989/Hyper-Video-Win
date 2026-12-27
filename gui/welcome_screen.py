@@ -238,6 +238,7 @@ class UniversalDropZone(QFrame):
     """Drag-and-drop landing zone that routes local files/folders via `route_path_to_workspaces`."""
 
     file_routed = Signal(str, str)
+    pin_to_shelf_requested = Signal(str)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -285,6 +286,14 @@ class UniversalDropZone(QFrame):
         self.btn_browse.setFixedHeight(30)
         self.btn_browse.clicked.connect(self._browse_file)
         row.addWidget(self.btn_browse)
+
+        self.btn_pin_shelf = QPushButton("Pin to Shelf")
+        self.btn_pin_shelf.setObjectName("HeaderPillBtn")
+        self.btn_pin_shelf.setCursor(Qt.PointingHandCursor)
+        self.btn_pin_shelf.setFixedHeight(30)
+        self.btn_pin_shelf.setToolTip("Pin a local file directly to the shared Asset Shelf")
+        self.btn_pin_shelf.clicked.connect(self._browse_pin_to_shelf)
+        row.addWidget(self.btn_pin_shelf)
 
         root.addLayout(row)
 
@@ -358,6 +367,16 @@ class UniversalDropZone(QFrame):
         if path:
             self.route_local_path(path)
 
+    def _browse_pin_to_shelf(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Pin File to Shared Asset Shelf",
+            "",
+            "All Files (*.*)",
+        )
+        if path:
+            self.pin_to_shelf_requested.emit(os.path.normpath(path))
+
     @staticmethod
     def _extract_local_paths(mime_data) -> List[str]:
         if mime_data is None or not mime_data.hasUrls():
@@ -403,6 +422,8 @@ class UniversalDropZone(QFrame):
         self.lbl_icon.setPixmap(render_svg_pixmap("folder", tokens.accent, 22))
         self.btn_browse.setIcon(get_svg_icon("folder", tokens.text_secondary, 14))
         self.btn_browse.setIconSize(QSize(14, 14))
+        self.btn_pin_shelf.setIcon(get_svg_icon("shelf", tokens.accent, 14))
+        self.btn_pin_shelf.setIconSize(QSize(14, 14))
 
 
 class WelcomeScreen(QWidget):
@@ -423,6 +444,9 @@ class WelcomeScreen(QWidget):
     accent_selected = Signal(str)
     popout_requested = Signal(str)
     global_search_requested = Signal()
+    scene_selected = Signal(dict)
+    save_scene_requested = Signal()
+    asset_pinned = Signal(str)
 
     def __init__(
         self,
@@ -443,11 +467,13 @@ class WelcomeScreen(QWidget):
         self._category_buttons: Dict[str, QPushButton] = {}
         self._accent_buttons: Dict[str, QPushButton] = {}
         self._recent_buttons: List[QPushButton] = []
+        self._scene_buttons: List[QPushButton] = []
 
         self._build_ui()
         self.update_theme_ui(self._current_theme)
         if db is not None:
             self.refresh_recent_strip(db)
+            self.refresh_scenes_strip(db)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -635,6 +661,37 @@ class WelcomeScreen(QWidget):
 
         root.addLayout(bento_hero)
 
+        # 2c. Saved Spatial Workspace Scenes Strip (1-click multi-pane scene launch)
+        self.scenes_strip = QFrame(self)
+        self.scenes_strip.setObjectName("Card")
+        scenes_lay = QHBoxLayout(self.scenes_strip)
+        scenes_lay.setContentsMargins(10, 6, 10, 6)
+        scenes_lay.setSpacing(6)
+        self.lbl_scene_icon = QLabel()
+        self.lbl_scene_icon.setFixedSize(16, 16)
+        self.lbl_scene_icon.setStyleSheet("background: transparent; border: none;")
+        scenes_lay.addWidget(self.lbl_scene_icon)
+        lbl_scenes = QLabel("Scenes:")
+        lbl_scenes.setObjectName("ChipTitle")
+        lbl_scenes.setStyleSheet("background: transparent; border: none;")
+        scenes_lay.addWidget(lbl_scenes)
+        self._scenes_items_layout = QHBoxLayout()
+        self._scenes_items_layout.setContentsMargins(0, 0, 0, 0)
+        self._scenes_items_layout.setSpacing(6)
+        scenes_lay.addLayout(self._scenes_items_layout)
+        self.lbl_scenes_empty = QLabel("Arrange Split / Cockpit / Quad panes and save a scene for 1-click launch.")
+        self.lbl_scenes_empty.setObjectName("CardSub")
+        self.lbl_scenes_empty.setStyleSheet("background: transparent; border: none;")
+        scenes_lay.addWidget(self.lbl_scenes_empty, 1)
+        scenes_lay.addStretch(1)
+        self.btn_save_scene = QPushButton("+ Save Scene")
+        self.btn_save_scene.setObjectName("CategoryPill")
+        self.btn_save_scene.setCursor(Qt.PointingHandCursor)
+        self.btn_save_scene.setToolTip("Save the current spatial layout as a reusable Workspace Scene")
+        self.btn_save_scene.clicked.connect(self.save_scene_requested.emit)
+        scenes_lay.addWidget(self.btn_save_scene)
+        root.addWidget(self.scenes_strip)
+
         # 3. Live Search + Category Filter Pills
         filter_row = QHBoxLayout()
         filter_row.setSpacing(8)
@@ -690,6 +747,7 @@ class WelcomeScreen(QWidget):
         # Universal Drag-and-Drop Zone
         self.drop_zone = UniversalDropZone(self._cards_host)
         self.drop_zone.file_routed.connect(self.file_routed.emit)
+        self.drop_zone.pin_to_shelf_requested.connect(self.asset_pinned.emit)
         host_vbox.addWidget(self.drop_zone)
         host_vbox.addStretch(1)
 
@@ -859,6 +917,45 @@ class WelcomeScreen(QWidget):
     def recent_item_count(self) -> int:
         return len(self._recent_buttons)
 
+    def scene_count(self) -> int:
+        return len(self._scene_buttons)
+
+    def refresh_scenes_strip(self, db=None) -> None:
+        """Populate 1-click Workspace Scenes buttons from SQLite app_settings."""
+        target_db = db or self._db
+        for btn in self._scene_buttons:
+            self._scenes_items_layout.removeWidget(btn)
+            btn.setParent(None)
+            btn.deleteLater()
+        self._scene_buttons.clear()
+
+        scenes = []
+        if target_db is not None and hasattr(target_db, "list_workspace_scenes"):
+            try:
+                scenes = target_db.list_workspace_scenes()
+            except Exception:
+                scenes = []
+
+        if not scenes:
+            self.lbl_scenes_empty.show()
+            return
+
+        self.lbl_scenes_empty.hide()
+        tokens = get_theme_tokens(self._current_theme)
+        for scene in scenes[:6]:
+            name = str(scene.get("name") or "Scene")
+            mode = str(scene.get("layout_mode") or "single")
+            keys = ", ".join(scene.get("keys") or [])
+            btn = QPushButton(name, self.scenes_strip)
+            btn.setObjectName("CategoryPill")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(f"Launch '{name}' ({mode}: {keys})")
+            btn.setIcon(get_svg_icon("scene", tokens.accent, 13))
+            btn.setIconSize(QSize(13, 13))
+            btn.clicked.connect(lambda _=False, s=dict(scene): self.scene_selected.emit(s))
+            self._scenes_items_layout.addWidget(btn)
+            self._scene_buttons.append(btn)
+
     def refresh_hardware_badge(self) -> None:
         best = self.hardware_mgr.select_best_device()
         hw_text = f"{best.vendor}: {best.name}" if best.vendor != "CPU" else best.name
@@ -969,6 +1066,11 @@ class WelcomeScreen(QWidget):
             sw.setStyleSheet(f"background-color: {hex_col}; border-radius: 7px; border: {border};")
 
         self.drop_zone.update_theme_ui(self._current_theme)
+        self.lbl_scene_icon.setPixmap(render_svg_pixmap("scene", tokens.accent, 14))
+        self.btn_save_scene.setIcon(get_svg_icon("scene", tokens.text_secondary, 13))
+        self.btn_save_scene.setIconSize(QSize(13, 13))
+        for btn in self._scene_buttons:
+            btn.setIcon(get_svg_icon("scene", tokens.accent, 13))
 
         for btn in self._recent_buttons:
             # Re-tint existing icon cleanly using current theme accent

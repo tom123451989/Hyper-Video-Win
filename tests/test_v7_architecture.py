@@ -230,3 +230,224 @@ def test_mica_and_reduce_motion_settings_persistence(qapp, tmp_path):
     finally:
         set_mica_enabled(prev_mica)
         set_reduced_motion(prev_motion)
+
+
+def test_spatial_layouts_scenes_and_close_safety(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+    from core.database import ASSET_SHELF_SETTING_KEY, MAX_ASSET_SHELF_ITEMS, WORKSPACE_SCENES_SETTING_KEY, JobDatabase
+    from gui import main_window as mw_mod
+    from gui.main_window import MainWindow
+    from gui.studio_chrome import ActivityDrawer, StudioAppDock, StudioTopBar, WorkspaceTabHost
+    from gui.theme import set_reduced_motion
+
+    # 1. Standalone WorkspaceTabHost spatial modes across 4 singleton widgets
+    flushed, disposed = [], []
+
+    class DummyPane(QLabel):
+        def flush_state_to_db(self):
+            flushed.append(self.text())
+
+        def dispose_workspace(self):
+            disposed.append(self.text())
+
+    hub = QLabel("Hub")
+    host = WorkspaceTabHost(hub)
+    host.resize(1200, 800)
+    host.show()
+
+    w_hv = host.mount_singleton("hypervideo", lambda: DummyPane("HV"))
+    w_tw = host.mount_singleton("textwriter", lambda: DummyPane("TW"))
+    w_mj = host.mount_singleton("mantrajaap", lambda: DummyPane("MJ"))
+    w_ss = host.mount_singleton("spreadsheet", lambda: DummyPane("SS"))
+    panes = (w_hv, w_tw, w_mj, w_ss)
+    all_keys = ("hypervideo", "textwriter", "mantrajaap", "spreadsheet")
+
+    layout_events = []
+    host.layout_changed.connect(lambda mode, keys: layout_events.append((mode, keys)))
+
+    expected = [
+        ("single", ("hypervideo",), 1, False),
+        ("split_h", ("hypervideo", "textwriter"), 2, True),
+        ("split_v", ("hypervideo", "textwriter"), 2, True),
+        ("cockpit_1_2", ("hypervideo", "textwriter", "mantrajaap"), 3, True),
+        ("quad_2_2", all_keys, 4, True),
+    ]
+    for mode, keys, exp_count, exp_split in expected:
+        assert host.set_layout_mode(mode, keys) is True
+        qapp.processEvents()
+        assert host.layout_mode() == mode
+        assert host.layout_keys() == keys
+        assert len(host.layout_keys()) == exp_count
+        visible = [w for w in panes if w.isVisible()]
+        assert len(visible) == exp_count, f"Expected {exp_count} visible panes in {mode}, got {len(visible)}"
+        assert host.is_split_active() is exp_split
+        if mode == "single":
+            assert host.split_keys() == ()
+        else:
+            assert host.split_keys() == keys
+
+    assert layout_events[-1] == ("quad_2_2", all_keys)
+    # Invalid / duplicate keys guard
+    assert host.set_layout_mode("split_h", ("hypervideo", "hypervideo")) is False
+    assert host.set_layout_mode("unknown_layout", all_keys) is False
+
+    # 2. Export & close safety from quad_2_2 -> cockpit_1_2 -> split_h -> single -> welcome
+    exported = host.export_scene(name="Quad Studio")
+    assert exported["layout_mode"] == "quad_2_2"
+    assert exported["keys"] == list(all_keys)
+
+    assert host.close_tab("textwriter") is True
+    qapp.processEvents()
+    assert flushed == ["TW"] and disposed == ["TW"]
+    assert "textwriter" not in host.mounted_keys()
+    assert host.layout_mode() == "cockpit_1_2"
+    assert len(host.layout_keys()) == 3
+    assert "textwriter" not in host.layout_keys()
+    assert len([w for w in (w_hv, w_mj, w_ss) if w.isVisible()]) == 3
+
+    # Detach (popout) from cockpit_1_2 -> 2 panes without disposing widget
+    detached = host.detach_workspace("mantrajaap")
+    qapp.processEvents()
+    assert detached is w_mj
+    assert "MJ" not in disposed
+    assert host.layout_mode() in ("split_h", "split_v")
+    assert len(host.layout_keys()) == 2
+    assert len([w for w in (w_hv, w_ss) if w.isVisible()]) == 2
+
+    # Reattach and close remaining cleanly
+    host.reattach_workspace("mantrajaap", w_mj)
+    assert host.close_tab("spreadsheet") is True
+    assert host.close_tab("mantrajaap") is True
+    assert host.layout_mode() == "single"
+    assert host.active_key() == "hypervideo"
+    assert host.close_tab("hypervideo") is True
+    assert host.layout_mode() == "single"
+    assert host.active_key() == "welcome"
+    host.close()
+
+    # 3. JobDatabase Scene CRUD & Asset Shelf dedup/max-20 persistence
+    db_path = str(tmp_path / "spatial.db")
+    db = JobDatabase(db_path)
+    try:
+        saved = db.save_workspace_scene(
+            name="Video Cockpit",
+            layout_mode="cockpit_1_2",
+            keys=["hypervideo", "textwriter", "spreadsheet"],
+            active_key="hypervideo",
+        )
+        assert saved["id"]
+        assert db.get_setting(WORKSPACE_SCENES_SETTING_KEY)
+        scenes = db.list_workspace_scenes()
+        assert len(scenes) == 1
+        assert scenes[0]["name"] == "Video Cockpit"
+        assert scenes[0]["layout_mode"] == "cockpit_1_2"
+        assert scenes[0]["keys"] == ["hypervideo", "textwriter", "spreadsheet"]
+
+        # Apply saved scene onto fresh host
+        host2 = WorkspaceTabHost(QLabel("Hub2"))
+        host2.resize(1000, 700)
+        host2.show()
+        for k in ("hypervideo", "textwriter", "spreadsheet"):
+            host2.mount_singleton(k, lambda key=k: QLabel(key))
+        assert host2.apply_scene(scenes[0]) is True
+        assert host2.layout_mode() == "cockpit_1_2"
+        assert host2.layout_keys() == ("hypervideo", "textwriter", "spreadsheet")
+        host2.close()
+
+        # Asset Shelf dedup + pin preservation + max 20 items
+        pinned_path = str(tmp_path / "pinned_clip.mp4")
+        db.add_asset_shelf_item(pinned_path, app_key="hypervideo", pinned=True)
+        db.add_asset_shelf_item(pinned_path, app_key="vl1", pinned=False)
+        shelf = db.list_asset_shelf()
+        assert len(shelf) == 1
+        assert shelf[0]["pinned"] is True
+        for i in range(25):
+            db.add_asset_shelf_item(str(tmp_path / f"recent_{i}.md"), app_key="textwriter", pinned=False)
+        shelf = db.list_asset_shelf()
+        assert len(shelf) == MAX_ASSET_SHELF_ITEMS
+        assert db.get_setting(ASSET_SHELF_SETTING_KEY)
+        assert any(os.path.normcase(it["path"]) == os.path.normcase(os.path.abspath(pinned_path)) for it in shelf)
+
+        # ActivityDrawer Asset Shelf offscreen rendering + signals
+        drawer = ActivityDrawer()
+        opened_paths, pinned_events = [], []
+        drawer.open_asset_requested.connect(opened_paths.append)
+        drawer.pin_asset_requested.connect(pinned_events.append)
+        drawer.set_asset_shelf(shelf[:4])
+        assert drawer.asset_shelf_count() == 4
+        drawer.update_theme_ui("dark")
+        drawer.close()
+
+        # StudioTopBar layout menu button & signals
+        bar = StudioTopBar()
+        requested_modes = []
+        save_hits = []
+        bar.layout_mode_requested.connect(requested_modes.append)
+        bar.save_scene_requested.connect(lambda: save_hits.append(True))
+        assert hasattr(bar, "btn_layout")
+        bar.set_layout_mode("quad_2_2")
+        bar.update_theme_ui("liquid_glass")
+        bar.close()
+
+        # StudioAppDock respects Reduce Motion
+        from gui.theme import is_reduced_motion
+        prev_motion = is_reduced_motion()
+        try:
+            set_reduced_motion(True)
+            dock = StudioAppDock(collapsed=True)
+            dock.set_collapsed(False, animate=True)
+            assert not dock.is_collapsed and dock.maximumWidth() == dock.expanded_width
+            dock.close()
+        finally:
+            set_reduced_motion(prev_motion)
+
+        assert db.delete_workspace_scene(saved["id"]) is True
+        assert db.list_workspace_scenes() == []
+    finally:
+        db.close()
+
+    # 4. MainWindow integration: scenes strip, Ctrl+K actions, auto-record shelf, popout DWM frame
+    dwm_calls = []
+    monkeypatch.setattr(
+        mw_mod,
+        "apply_dwm_window_frame",
+        lambda w, t=None, mica_enabled=None: dwm_calls.append((w, t)),
+    )
+    win = MainWindow(db_path=db_path)
+    try:
+        win.show()
+        qapp.processEvents()
+
+        saved_scene = win.save_workspace_scene(
+            "Writing Trio",
+            layout_mode="cockpit_1_2",
+            keys=["textwriter", "spreadsheet", "mantrajaap"],
+        )
+        assert win.welcome_screen.scene_count() >= 1
+        assert win.apply_workspace_scene(saved_scene) is True
+        assert win.tab_host.layout_mode() == "cockpit_1_2"
+        assert win.tab_host.layout_keys() == ("textwriter", "spreadsheet", "mantrajaap")
+
+        sample_note = tmp_path / "shelf_note.md"
+        sample_note.write_text("hello", encoding="utf-8")
+        win._handle_routed_file("textwriter", str(sample_note))
+        assert any(
+            os.path.normcase(it["path"]) == os.path.normcase(os.path.abspath(str(sample_note)))
+            for it in win.db.list_asset_shelf()
+        )
+        assert win.activity_drawer.asset_shelf_count() >= 1
+
+        dlg = win.build_command_palette()
+        labels = [dlg.list_actions.item(i).text() for i in range(dlg.list_actions.count())]
+        dlg.close()
+        assert any("Quad" in lbl for lbl in labels)
+        assert any("Cockpit" in lbl for lbl in labels)
+        assert any("Writing Trio" in lbl for lbl in labels)
+
+        pop = win.popout_workspace("textwriter")
+        assert pop is not None
+        assert any(w is pop for w, _t in dwm_calls), "Expected apply_dwm_window_frame(pop, theme) on popout"
+        pop.close()
+        qapp.processEvents()
+    finally:
+        win.close()

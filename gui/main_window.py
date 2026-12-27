@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -49,6 +50,8 @@ from gui.components import (
 )
 from gui.icons import get_svg_icon
 from gui.studio_chrome import (
+    LAYOUT_LABELS,
+    LAYOUT_PANE_COUNTS,
     ActivityDrawer,
     PopoutWorkspaceWindow,
     StudioAppDock,
@@ -285,6 +288,7 @@ class MainWindow(QMainWindow):
         self.set_theme(self.current_theme)
         self._sync_chrome_state()
         self._update_active_jobs_ui()
+        self.activity_drawer.set_asset_shelf(self.db.list_asset_shelf())
 
         # Async background hardware probe (50ms after boot) + telemetry + crash recovery
         self._hw_boot_timer = QTimer(self)
@@ -319,6 +323,8 @@ class MainWindow(QMainWindow):
         self.header_bar.tab_selected.connect(self.switch_app)
         self.header_bar.tab_closed.connect(self.close_workspace_tab)
         self.header_bar.split_toggled.connect(self.toggle_split_view)
+        self.header_bar.layout_mode_requested.connect(self.set_layout_mode)
+        self.header_bar.save_scene_requested.connect(self.save_current_scene_dialog)
         self.header_bar.popout_requested.connect(self.popout_workspace)
         self.header_bar.focus_toggled.connect(self.toggle_focus_mode)
         self.header_bar.command_palette_requested.connect(self.open_command_palette)
@@ -348,13 +354,19 @@ class MainWindow(QMainWindow):
         self.welcome_screen.workflows_requested.connect(self.open_workflow_pipelines_dialog)
         self.welcome_screen.accent_selected.connect(self.set_accent_color)
         self.welcome_screen.global_search_requested.connect(self.open_global_search_dialog)
+        self.welcome_screen.scene_selected.connect(self.apply_workspace_scene)
+        self.welcome_screen.save_scene_requested.connect(self.save_current_scene_dialog)
+        self.welcome_screen.asset_pinned.connect(lambda p: self._record_asset_shelf(p, pinned=True))
 
         self.tab_host.active_changed.connect(lambda _k: self._sync_chrome_state())
         self.tab_host.tabs_changed.connect(lambda _ks: self._sync_chrome_state())
         self.tab_host.split_changed.connect(lambda _on, _pair: self._sync_chrome_state())
+        self.tab_host.layout_changed.connect(lambda _m, _ks: self._sync_chrome_state())
 
         self.activity_drawer.close_requested.connect(lambda: self.header_bar.set_drawer_open(False))
         self.activity_drawer.cloud_backup_requested.connect(self.open_cloud_backup_dialog)
+        self.activity_drawer.pin_asset_requested.connect(self._on_pin_asset_requested)
+        self.activity_drawer.open_asset_requested.connect(self._on_open_asset_requested)
         self.worker_runner.active_count_changed.connect(self._update_active_jobs_ui)
 
         self.tray_controller.show_window_requested.connect(self.restore_from_tray)
@@ -386,17 +398,20 @@ class MainWindow(QMainWindow):
         ]
         active_key = self.tab_host.active_key()
         split_keys = self.tab_host.split_keys()
+        layout_mode = self.tab_host.layout_mode()
 
         self.header_bar.sync_open_tabs(open_specs, active_key=active_key, split_keys=split_keys)
-        self.header_bar.set_split_active(self.tab_host.is_split_active())
+        self.header_bar.set_layout_mode(layout_mode)
         self.dock.set_active_app(active_key)
 
-        if self.tab_host.is_split_active() and len(split_keys) == 2:
-            left_s = get_workspace_spec(split_keys[0])
-            right_s = get_workspace_spec(split_keys[1])
-            l_name = left_s.short_title if left_s else split_keys[0]
-            r_name = right_s.short_title if right_s else split_keys[1]
-            self.lbl_status_context.setText(f"Split View: {l_name}  |  {r_name}")
+        if self.tab_host.is_split_active() and len(split_keys) >= 2:
+            names = [
+                (get_workspace_spec(k).short_title if get_workspace_spec(k) else k)
+                for k in split_keys
+            ]
+            sep = "  /  " if layout_mode == "split_v" else "  |  "
+            lbl = LAYOUT_LABELS.get(layout_mode, "Split View")
+            self.lbl_status_context.setText(f"{lbl}: {sep.join(names)}")
         elif active_key == "welcome":
             self.lbl_status_context.setText("Aurora Studio Hub • Choose a workspace or drop a file")
         else:
@@ -700,6 +715,7 @@ class MainWindow(QMainWindow):
         if key in ("welcome", "home"):
             w = self.tab_host.activate("welcome")
             self.welcome_screen.refresh_recent_strip(self.db)
+            self.welcome_screen.refresh_scenes_strip(self.db)
             self._sync_chrome_state()
             return w
 
@@ -717,6 +733,8 @@ class MainWindow(QMainWindow):
     def _handle_routed_file(self, app_key: str, file_path: str) -> None:
         w = self.switch_app(app_key, initial_file=file_path)
         if w is not None:
+            if file_path:
+                self._record_asset_shelf(file_path, app_key=app_key, pinned=False)
             spec = get_workspace_spec(app_key)
             name = os.path.basename(file_path) if file_path else (spec.short_title if spec else app_key)
             self.toast_overlay.show_toast(
@@ -725,6 +743,44 @@ class MainWindow(QMainWindow):
                 level="info",
                 duration_ms=2600,
             )
+
+    def _record_asset_shelf(self, path: str, app_key: str = "", pinned: bool = False) -> None:
+        raw = str(path or "").strip()
+        if not raw:
+            return
+        resolved_key = resolve_workspace_key(app_key) if app_key else ""
+        if not resolved_key:
+            matches = route_path_to_workspaces(raw)
+            resolved_key = matches[0].key if matches else ""
+        items = self.db.add_asset_shelf_item(raw, app_key=resolved_key, pinned=pinned)
+        self.activity_drawer.set_asset_shelf(items)
+
+    def _on_pin_asset_requested(self, path: str) -> None:
+        raw = str(path or "").strip()
+        if not raw:
+            picked, _ = QFileDialog.getOpenFileName(
+                self,
+                "Pin File to Shared Asset Shelf",
+                "",
+                "All Files (*.*)",
+            )
+            if picked:
+                self._record_asset_shelf(picked, pinned=True)
+            return
+        norm = os.path.normcase(os.path.abspath(raw))
+        existing = next(
+            (it for it in self.db.list_asset_shelf() if os.path.normcase(os.path.abspath(it["path"])) == norm),
+            None,
+        )
+        if existing is not None and existing.get("pinned"):
+            items = self.db.pin_asset_shelf_item(raw, pinned=False)
+        else:
+            matches = route_path_to_workspaces(raw)
+            items = self.db.add_asset_shelf_item(raw, app_key=matches[0].key if matches else "", pinned=True)
+        self.activity_drawer.set_asset_shelf(items)
+
+    def _on_open_asset_requested(self, path: str) -> None:
+        self.open_local_path(path)
 
     def open_local_path(self, path: str, app_key: Optional[str] = None) -> bool:
         """Open a local file or directory in ``app_key`` or the best matching workspace."""
@@ -897,6 +953,94 @@ class MainWindow(QMainWindow):
         self._sync_chrome_state()
         return ok
 
+    def set_layout_mode(self, mode: str, keys: Optional[List[str]] = None) -> bool:
+        """Switch spatial layout (single, split_h, split_v, cockpit_1_2, quad_2_2), mounting requested keys lazily."""
+        norm = (mode or "single").strip().lower()
+        if norm not in LAYOUT_PANE_COUNTS:
+            return False
+
+        resolved_keys: Optional[List[str]] = None
+        if keys is not None:
+            resolved_keys = []
+            for raw in keys:
+                k = resolve_workspace_key(str(raw))
+                if k in ("welcome", "home"):
+                    if norm == "single" and "welcome" not in resolved_keys:
+                        resolved_keys.append("welcome")
+                elif get_workspace_spec(k) is not None and k not in resolved_keys:
+                    self._ensure_workspace(k)
+                    resolved_keys.append(k)
+
+        ok = self.tab_host.set_layout_mode(norm, resolved_keys)
+        if not ok:
+            needed = LAYOUT_PANE_COUNTS[norm]
+            self.toast_overlay.show_toast(
+                "Spatial Layout",
+                f"Open at least {needed} workspaces for {LAYOUT_LABELS[norm]}.",
+                level="info",
+                duration_ms=3000,
+            )
+        self._sync_chrome_state()
+        return ok
+
+    def save_workspace_scene(
+        self,
+        name: str,
+        layout_mode: Optional[str] = None,
+        keys: Optional[List[str]] = None,
+        scene_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Persist a named spatial layout scene into SQLite and refresh Hub Scenes strip."""
+        snap = self.tab_host.export_scene(name=name, scene_id=scene_id)
+        mode = layout_mode if layout_mode is not None else snap["layout_mode"]
+        scene_keys = list(keys) if keys is not None else snap["keys"]
+        saved = self.db.save_workspace_scene(
+            name=name,
+            layout_mode=mode,
+            keys=scene_keys,
+            scene_id=scene_id,
+            active_key=snap["active_key"],
+        )
+        self.welcome_screen.refresh_scenes_strip(self.db)
+        return saved
+
+    def save_current_scene_dialog(self) -> Optional[Dict[str, Any]]:
+        """Prompt user for a name and save the active spatial workspace layout as a Scene."""
+        default_name = f"Scene {len(self.db.list_workspace_scenes()) + 1}"
+        name, ok = QInputDialog.getText(self, "Save Workspace Scene", "Scene name:", text=default_name)
+        if not ok or not name.strip():
+            return None
+        saved = self.save_workspace_scene(name.strip())
+        self.toast_overlay.show_toast(
+            "Scene Saved",
+            f"Saved '{saved['name']}' ({saved['layout_mode']}).",
+            level="success",
+            duration_ms=2800,
+        )
+        return saved
+
+    def apply_workspace_scene(self, scene_dict: Dict[str, Any]) -> bool:
+        """Lazily mount scene workspaces and apply its saved spatial layout."""
+        if not isinstance(scene_dict, dict):
+            return False
+        mode = str(scene_dict.get("layout_mode") or scene_dict.get("mode") or "single").strip().lower()
+        raw_keys = scene_dict.get("keys")
+        scene_keys = [str(k) for k in raw_keys] if isinstance(raw_keys, (list, tuple)) else []
+        ok = self.set_layout_mode(mode, scene_keys)
+        if ok:
+            desired_active = resolve_workspace_key(str(scene_dict.get("active_key") or ""))
+            if desired_active and desired_active in self.tab_host.layout_keys():
+                self.tab_host.activate(desired_active)
+            self._sync_chrome_state()
+        return ok
+
+    def delete_workspace_scene(self, scene_id: str) -> bool:
+        """Delete a saved workspace scene and refresh the Hub strip."""
+        deleted = self.db.delete_workspace_scene(scene_id)
+        if deleted:
+            self.welcome_screen.refresh_scenes_strip(self.db)
+        return deleted
+
     def toggle_focus_mode(self) -> bool:
         self._focus_mode = not self._focus_mode
         if self._focus_mode:
@@ -967,6 +1111,8 @@ class MainWindow(QMainWindow):
             if w is not None and hasattr(w, "reload_from_db"):
                 w.reload_from_db()
         self.welcome_screen.refresh_recent_strip(self.db)
+        self.welcome_screen.refresh_scenes_strip(self.db)
+        self.activity_drawer.set_asset_shelf(self.db.list_asset_shelf())
         self._update_active_jobs_ui()
 
     def export_global_database_file(self, dest_path: str) -> dict:
@@ -1166,6 +1312,7 @@ class MainWindow(QMainWindow):
         pop.redock_requested.connect(self._redock_popout)
         self._popout_windows[target_key] = pop
         pop.show()
+        apply_dwm_window_frame(pop, self.current_theme)
         self._sync_chrome_state()
         return pop
 
@@ -1323,9 +1470,15 @@ class MainWindow(QMainWindow):
             ]
         )
 
-        # Split View pairs & Studio actions
+        # Spatial Layouts, Saved Workspace Scenes & Studio actions
         actions.extend(
             [
+                ("Layout: 1x1 Single View", "layout single 1x1 pane focus", lambda: self.set_layout_mode("single")),
+                ("Layout: Split L|R (Horizontal)", "layout split horizontal side by side", lambda: self.set_layout_mode("split_h")),
+                ("Layout: Split T|B (Vertical)", "layout split vertical stacked top bottom", lambda: self.set_layout_mode("split_v")),
+                ("Layout: 1+2 Cockpit", "layout cockpit 1+2 three pane multi", lambda: self.set_layout_mode("cockpit_1_2")),
+                ("Layout: 2x2 Quad Grid", "layout quad 2x2 four pane multi", lambda: self.set_layout_mode("quad_2_2")),
+                ("Save Current Workspace Scene...", "scene save layout snapshot preset", self.save_current_scene_dialog),
                 ("Toggle Split View (Active Tabs)", "split dual side by side", self.toggle_split_view),
                 (
                     "Split View: HyperSheets + Text Writer",
@@ -1361,6 +1514,19 @@ class MainWindow(QMainWindow):
                 ("About, Docs & Check Updates", "about help docs update", lambda: self.show_about_dialog("Hyper Set Tools")),
             ]
         )
+        try:
+            for scene in self.db.list_workspace_scenes()[:10]:
+                s_name = scene.get("name", "Scene")
+                s_mode = scene.get("layout_mode", "single")
+                actions.append(
+                    (
+                        f"Scene: {s_name} ({s_mode})",
+                        f"scene workspace layout {s_name} {s_mode} {' '.join(scene.get('keys') or [])}",
+                        lambda sc=dict(scene): self.apply_workspace_scene(sc),
+                    )
+                )
+        except Exception:
+            pass
         dlg = CommandPaletteDialog(actions, parent=self)
         dlg.setStyleSheet(self.styleSheet())
         return dlg
