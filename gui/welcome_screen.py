@@ -39,6 +39,7 @@ from core.hardware import HardwareManager
 from core.process_utils import open_path
 from gui.components import (
     SPACING,
+    StatusBadge,
     create_theme_selector,
     get_current_theme,
     sync_theme_selector,
@@ -489,12 +490,15 @@ class WelcomeScreen(QWidget):
         self._recent_row_widgets: List[QWidget] = []
         self._recent_pin_buttons: List[QPushButton] = []
         self._scene_buttons: List[QPushButton] = []
+        self._mp4auto_watch_enabled = False
+        self.badge_mp4auto_watch: Optional[StatusBadge] = None
 
         self._build_ui()
         self.update_theme_ui(self._current_theme)
         if db is not None:
             self.refresh_recent_strip(db)
             self.refresh_scenes_strip(db)
+            self.refresh_watch_status_pill(db)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -808,6 +812,11 @@ class WelcomeScreen(QWidget):
         lbl_tag.setStyleSheet("background: transparent; border: none;")
         hdr.addWidget(lbl_tag, 1)
 
+        if spec.key == "mp4auto":
+            self.badge_mp4auto_watch = StatusBadge("queued", card)
+            self.badge_mp4auto_watch.setFixedHeight(20)
+            hdr.addWidget(self.badge_mp4auto_watch)
+
         btn_pin = QPushButton("")
         btn_pin.setObjectName("HeaderPillBtn")
         btn_pin.setFixedSize(26, 24)
@@ -989,6 +998,28 @@ class WelcomeScreen(QWidget):
         if hasattr(self, "lbl_pulse_stats") and summary:
             self.lbl_pulse_stats.setText(summary)
 
+    def set_mp4auto_watch_status(self, enabled: bool) -> None:
+        """Sync the Hub MP4Auto card Watch status pill with Watch Auto-Pilot state."""
+        self._mp4auto_watch_enabled = bool(enabled)
+        if self.badge_mp4auto_watch is None:
+            return
+        self.badge_mp4auto_watch.set_status("completed" if self._mp4auto_watch_enabled else "queued")
+        self.badge_mp4auto_watch.setText("  WATCH: ON  " if self._mp4auto_watch_enabled else "  WATCH: OFF  ")
+        self.badge_mp4auto_watch.setToolTip(
+            "MP4Auto Watch Auto-Pilot is ON" if self._mp4auto_watch_enabled else "MP4Auto Watch Auto-Pilot is OFF"
+        )
+
+    def refresh_watch_status_pill(self, db=None) -> None:
+        """Refresh the Hub MP4Auto Watch pill directly from SQLite settings."""
+        target_db = db or self._db
+        enabled = False
+        if target_db is not None:
+            try:
+                enabled = str(target_db.get_setting("mp4auto_watch_enabled", "0") or "0") == "1"
+            except Exception:
+                enabled = False
+        self.set_mp4auto_watch_status(enabled)
+
     def refresh_recent_strip(self, db=None) -> None:
         """Populate the Continue Recent strip from recent workbooks, video presets, and jobs."""
         target_db = db or self._db
@@ -1128,6 +1159,7 @@ class WelcomeScreen(QWidget):
             btn.setIcon(get_svg_icon(spec.icon_name if spec else app_key, tokens.accent, 14))
         for pin_btn in self._recent_pin_buttons:
             pin_btn.setIcon(get_svg_icon("pin", tokens.text_secondary, 11))
+        self.set_mp4auto_watch_status(self._mp4auto_watch_enabled)
 
     def _open_source_dialog(self) -> None:
         dlg = SourceCodeDialog(parent=self)

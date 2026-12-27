@@ -947,3 +947,313 @@ def test_v7_task3_review_fixes(qapp, tmp_path):
     finally:
         win.close()
         qapp.processEvents()
+
+
+def test_hypervideo_storyboard_and_mp4auto_live_diff(qapp, tmp_path, monkeypatch):
+    import subprocess
+    import threading
+    import time
+    from pathlib import Path
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent, QPixmap
+    from core import ffmpeg_engine
+    from core.database import JobDatabase
+    from core.ffmpeg_engine import VideoEngine, cleanup_storyboard_dir, extract_storyboard_frames
+    from core.hardware import HardwareManager
+    from core.mp4auto_engine import MP4AutoEngine
+    from core.workflow_pipeline import WorkflowPipeline, WorkflowStep, WorkflowStore
+    from gui.main_window import MainWindow
+    from gui.tab_mp4auto import MP4AutoWorkspace
+    from gui.tab_queue import StoryboardStripWidget, TabQueue
+
+    # 1. VideoEngine.extract_storyboard_frames + module function command building & fallbacks
+    sample_vid = tmp_path / "source.mp4"
+    sample_vid.write_bytes(b"fake-video-bytes")
+    sb_dir = tmp_path / "sb_out"
+    recorded_cmds = []
+
+    def _make_dummy_png(out_file: str) -> None:
+        pm = QPixmap(32, 18)
+        pm.fill(Qt.cyan)
+        assert pm.save(out_file, "PNG") or pm.save(out_file, "JPG")
+
+    def _fake_run_ok(cmd, timeout=None, text=True, **kwargs):
+        recorded_cmds.append(list(cmd))
+        out_path = cmd[-1]
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        _make_dummy_png(out_path)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(ffmpeg_engine, "run_silent", _fake_run_ok)
+    engine = VideoEngine(ffmpeg_bin="ffmpeg_mock", ffprobe_bin="ffprobe_mock")
+    frames = engine.extract_storyboard_frames(
+        str(sample_vid),
+        count=4,
+        duration_sec=20.0,
+        output_dir=str(sb_dir),
+    )
+    assert len(frames) == 4
+    assert len(recorded_cmds) == 4
+    for idx, (entry, cmd) in enumerate(zip(frames, recorded_cmds)):
+        assert cmd[0] == "ffmpeg_mock"
+        assert "-ss" in cmd and "-i" in cmd and "-frames:v" in cmd
+        assert cmd.index("-ss") < cmd.index("-i")
+        assert entry["index"] == idx
+        assert os.path.isfile(entry["path"])
+        assert 0.0 <= entry["timestamp_sec"] < 20.0
+    timestamps = [f["timestamp_sec"] for f in frames]
+    assert timestamps == sorted(timestamps)
+    assert len(set(timestamps)) == 4
+
+    # Deterministic temp cache dir when output_dir is omitted + cleanup helper
+    det_frames_a = extract_storyboard_frames(str(sample_vid), count=2, duration_sec=10.0, ffmpeg_path="ffmpeg_mock")
+    det_frames_b = extract_storyboard_frames(str(sample_vid), count=2, duration_sec=10.0, ffmpeg_path="ffmpeg_mock")
+    assert len(det_frames_a) == 2
+    assert os.path.dirname(det_frames_a[0]["path"]) == os.path.dirname(det_frames_b[0]["path"])
+    det_dir = os.path.dirname(det_frames_a[0]["path"])
+    assert os.path.isdir(det_dir)
+    cleanup_storyboard_dir(det_dir)
+    assert not os.path.exists(det_dir)
+
+    # Graceful [] fallbacks: missing file, duration <= 0, missing binary, non-zero exit
+    assert engine.extract_storyboard_frames(str(tmp_path / "nope.mp4"), count=4, duration_sec=10.0) == []
+    assert engine.extract_storyboard_frames(str(sample_vid), count=4, duration_sec=0.0) == []
+    assert engine.extract_storyboard_frames(str(sample_vid), count=4, duration_sec=-5.0) == []
+
+    monkeypatch.setattr(
+        ffmpeg_engine,
+        "run_silent",
+        lambda *a, **kw: (_ for _ in ()).throw(FileNotFoundError("ffmpeg missing")),
+    )
+    assert engine.extract_storyboard_frames(str(sample_vid), count=4, duration_sec=10.0, output_dir=str(tmp_path / "sb_miss")) == []
+
+    monkeypatch.setattr(
+        ffmpeg_engine,
+        "run_silent",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="decode error"),
+    )
+    assert engine.extract_storyboard_frames(str(sample_vid), count=4, duration_sec=10.0, output_dir=str(tmp_path / "sb_fail")) == []
+
+    # Restore success runner for StoryboardStripWidget async check
+    monkeypatch.setattr(ffmpeg_engine, "run_silent", _fake_run_ok)
+
+    # 2. MP4AutoEngine.preview_next_batch — exact summed suffix plan with zero disk mutation
+    mp4_dir = tmp_path / "mp4_clips"
+    mp4_dir.mkdir()
+    c5 = mp4_dir / "clip_5.mp4"
+    c10 = mp4_dir / "clip_10.mp4"
+    c5.write_bytes(b"clip5")
+    c10.write_bytes(b"clip10")
+    before_listing = sorted(p.name for p in mp4_dir.iterdir())
+    before_stats = {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in mp4_dir.iterdir()}
+
+    mp4_eng = MP4AutoEngine(ffmpeg_bin="ffmpeg_mock", ffprobe_bin="ffprobe_mock")
+    dur_map = {"clip_5.mp4": 5.0, "clip_10.mp4": 10.0}
+    monkeypatch.setattr(
+        mp4_eng,
+        "probe_media",
+        lambda p: {"duration": dur_map[Path(p).name], "width": 1280, "height": 720, "has_audio": True}
+        if Path(p).name in dur_map
+        else None,
+    )
+    plan = mp4_eng.preview_next_batch(mp4_dir, prefix="clip_", target_duration="30", cycles=1)
+    assert len(plan) == 1
+    row = plan[0]
+    assert row["source_files"] == ["clip_5.mp4", "clip_10.mp4"]
+    assert row["planned_output_name"] == "clip_15.mp4"
+    assert row["planned_output_path"] == str(mp4_dir / "clip_15.mp4")
+    assert row["cumulative_seconds"] == pytest.approx(15.0)
+    assert row["status"] == "ready"
+    # Confirm zero disk mutations
+    assert sorted(p.name for p in mp4_dir.iterdir()) == before_listing
+    assert {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in mp4_dir.iterdir()} == before_stats
+    assert not (mp4_dir / "clip_15.mp4").exists()
+
+    # 3. TabQueue: StoryboardStripWidget click vs Shift+Click, async delivery, Batch Profile Matrix, Post-Job Workflow
+    db_path = str(tmp_path / "v7_task4.db")
+    db = JobDatabase(db_path)
+    hw = HardwareManager(db=db, defer_probe=True)
+    wf_store = WorkflowStore(db)
+    wf_store.upsert_pipeline(
+        WorkflowPipeline(
+            id="wf_post_render",
+            name="Post Render Hook",
+            steps=[WorkflowStep(kind="toast_notify", label="Done Toast", params={"title": "OK", "message": "done"})],
+        )
+    )
+
+    tq = TabQueue(db, hw)
+    try:
+        assert isinstance(tq.storyboard_strip, StoryboardStripWidget)
+        tq.storyboard_strip.set_frames(frames, cache_dir=str(sb_dir), owns_cache_dir=False)
+        assert tq.storyboard_strip.tile_count() == 4
+
+        tile_in = tq.storyboard_strip._frame_buttons[1]
+        tile_out = tq.storyboard_strip._frame_buttons[3]
+        ev_in = QMouseEvent(
+            QMouseEvent.Type.MouseButtonPress,
+            QPointF(4, 4),
+            QPointF(4, 4),
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        tile_in.mousePressEvent(ev_in)
+        ev_out = QMouseEvent(
+            QMouseEvent.Type.MouseButtonPress,
+            QPointF(4, 4),
+            QPointF(4, 4),
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.ShiftModifier,
+        )
+        tile_out.mousePressEvent(ev_out)
+        assert tq.spin_trim_start.value() == pytest.approx(frames[1]["timestamp_sec"], abs=0.01)
+        assert tq.spin_trim_end.value() == pytest.approx(frames[3]["timestamp_sec"], abs=0.01)
+
+        # Async load via QThreadPool refreshes strip cleanly & evicts previous owned temp dir
+        async_seen_main_thread = []
+        orig_apply = tq.storyboard_strip._apply_loaded_frames
+
+        def _spy_apply(gen, out_dir, loaded):
+            async_seen_main_thread.append(threading.current_thread() is threading.main_thread())
+            return orig_apply(gen, out_dir, loaded)
+
+        monkeypatch.setattr(tq.storyboard_strip, "_apply_loaded_frames", _spy_apply)
+        tq.storyboard_strip.load_video(str(sample_vid), duration_sec=16.0, count=3)
+        deadline = time.time() + 5.0
+        while time.time() < deadline and not async_seen_main_thread:
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert async_seen_main_thread == [True]
+        assert tq.storyboard_strip.tile_count() == 3
+        first_owned_dir = tq.storyboard_strip._cache_dir
+        assert os.path.isdir(first_owned_dir)
+
+        tq.storyboard_strip.cleanup()
+        assert not os.path.exists(first_owned_dir)
+
+        # Batch Profile Matrix updates queued jobs (and skips non-queued jobs)
+        j1 = db.create_job({"name": "BatchA", "input_file": str(sample_vid), "speed_factor": 2.0, "join_times": 2, "full_repeats": 1, "status": "queued"})
+        j2 = db.create_job({"name": "BatchB", "input_file": str(sample_vid), "speed_factor": 2.0, "join_times": 2, "full_repeats": 1, "status": "queued"})
+        j_done = db.create_job({"name": "DoneC", "input_file": str(sample_vid), "speed_factor": 2.0, "join_times": 2, "full_repeats": 1, "status": "completed"})
+        tq.refresh_queue()
+
+        tq.spin_batch_speed.setValue(4.5)
+        tq.spin_batch_join.setValue(5)
+        tq.spin_batch_repeats.setValue(2)
+        mute_idx = tq.combo_batch_audio.findData("mute")
+        assert mute_idx >= 0
+        tq.combo_batch_audio.setCurrentIndex(mute_idx)
+
+        # Apply to selected row only (find row for j1 via UserRole)
+        for r in range(tq.table.rowCount()):
+            if tq.table.item(r, 0).data(Qt.UserRole) == j1:
+                tq.table.selectRow(r)
+                break
+        assert tq.apply_batch_profile(scope="selected") == 1
+        assert db.get_job(j1)["speed_factor"] == pytest.approx(4.5)
+        assert db.get_job(j1)["join_times"] == 5
+        assert db.get_job(j1)["full_repeats"] == 2
+        assert db.get_job(j1)["include_audio"] == 0
+        assert db.get_job(j2)["speed_factor"] == pytest.approx(2.0)
+
+        # Apply to all queued updates j1 & j2, leaves completed job untouched
+        loud_idx = tq.combo_batch_audio.findData("loudnorm")
+        assert loud_idx >= 0
+        tq.combo_batch_audio.setCurrentIndex(loud_idx)
+        tq.spin_batch_speed.setValue(8.0)
+        assert tq.apply_batch_profile(scope="queued") == 2
+        assert db.get_job(j2)["speed_factor"] == pytest.approx(8.0)
+        assert db.get_job(j2)["audio_loudnorm"] == 1
+        assert db.get_job(j_done)["speed_factor"] == pytest.approx(2.0)
+
+        # Post-Job Workflow Trigger combo persists in settings, presets & job payload
+        wf_idx = tq.combo_post_workflow.findData("wf_post_render")
+        assert wf_idx >= 0
+        tq.combo_post_workflow.setCurrentIndex(wf_idx)
+        assert db.get_setting("post_job_workflow_id") == "wf_post_render"
+        payload = tq.build_job_payload(str(sample_vid), str(tmp_path))
+        assert payload["chain_config_json"]["post_workflow_pipeline_id"] == "wf_post_render"
+        pid = tq.save_current_preset("With WF")
+        tq.combo_post_workflow.setCurrentIndex(0)
+        assert tq.apply_preset_by_id(pid) is True
+        assert tq.combo_post_workflow.currentData() == "wf_post_render"
+    finally:
+        tq.close()
+        hw.close()
+        db.close()
+
+    # 4. MP4AutoWorkspace Live Folder Diff Preview + Watch status pill
+    db2 = JobDatabase(db_path)
+    hw2 = HardwareManager(db=db2, defer_probe=True)
+    ws = MP4AutoWorkspace(hw2, db=db2)
+    try:
+        ws.folder_edit.setText(str(mp4_dir))
+        ws.prefix_edit.setText("clip_")
+        monkeypatch.setattr(
+            ws.engine,
+            "probe_media",
+            lambda p: {"duration": dur_map[Path(p).name], "width": 1280, "height": 720, "has_audio": True}
+            if Path(p).name in dur_map
+            else None,
+        )
+        assert hasattr(ws, "badge_watch_status")
+        assert hasattr(ws, "btn_toggle_diff_preview")
+        assert hasattr(ws, "btn_preview_diff")
+        assert hasattr(ws, "table_diff_preview")
+        assert ws.diff_preview_panel.isHidden()
+
+        ws.btn_preview_diff.click()
+        qapp.processEvents()
+        assert not ws.diff_preview_panel.isHidden()
+        assert ws.table_diff_preview.rowCount() == 1
+        assert "clip_5.mp4" in ws.table_diff_preview.item(0, 0).text()
+        assert "clip_10.mp4" in ws.table_diff_preview.item(0, 0).text()
+        assert ws.table_diff_preview.item(0, 1).text() == "clip_15.mp4"
+        assert "15" in ws.table_diff_preview.item(0, 2).text()
+        assert ws.table_diff_preview.item(0, 3).text().lower() == "ready"
+
+        ws.chk_auto_watch.setChecked(True)
+        assert "ON" in ws.badge_watch_status.text().upper()
+        ws.chk_auto_watch.setChecked(False)
+        assert "OFF" in ws.badge_watch_status.text().upper()
+    finally:
+        ws.dispose_workspace()
+        ws.close()
+        hw2.close()
+        db2.close()
+
+    # 5. MainWindow post-job workflow trigger hook fires exactly once on job completion
+    win = MainWindow(db_path=db_path)
+    try:
+        fired = []
+        monkeypatch.setattr(
+            win,
+            "trigger_workflow_pipeline",
+            lambda wf_id, initial_context=None: (fired.append((wf_id, initial_context)), True)[1],
+        )
+        j_wf = win.db.create_job(
+            {
+                "name": "WF_Done",
+                "input_file": str(sample_vid),
+                "chain_config_json": {"post_workflow_pipeline_id": "wf_post_render"},
+                "status": "completed",
+            }
+        )
+        win._handle_job_done(j_wf, str(tmp_path / "rendered.mp4"))
+        assert len(fired) == 1
+        assert fired[0][0] == "wf_post_render"
+        assert fired[0][1]["last_output"] == str(tmp_path / "rendered.mp4")
+
+        # Hub-synced Watch status pill reflects MP4AutoWorkspace toggle cleanly
+        assert win.welcome_screen.badge_mp4auto_watch is not None
+        assert "OFF" in win.welcome_screen.badge_mp4auto_watch.text().upper()
+        mp4_ws = win.mp4auto_workspace
+        mp4_ws.chk_auto_watch.setChecked(True)
+        assert "ON" in win.welcome_screen.badge_mp4auto_watch.text().upper()
+        mp4_ws.chk_auto_watch.setChecked(False)
+        assert "OFF" in win.welcome_screen.badge_mp4auto_watch.text().upper()
+    finally:
+        win.close()
+        qapp.processEvents()

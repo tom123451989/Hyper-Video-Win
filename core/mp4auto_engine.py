@@ -68,6 +68,19 @@ def suffix_number(path: Path | str, prefix: str) -> int:
     return int(digits[-1])
 
 
+def compute_cumulative_output_target(
+    folder: str | Path,
+    prefix: str,
+    inputs: List[Path],
+) -> Tuple[int, str, Path]:
+    """Compute (summed_suffix, output_filename, output_path) for cumulative MP4Auto naming."""
+    folder_path = Path(str(folder).strip())
+    clean_prefix = str(prefix).strip()
+    output_suffix = sum(suffix_number(p, clean_prefix) for p in inputs)
+    output_name = f"{clean_prefix}{output_suffix}.mp4"
+    return output_suffix, output_name, folder_path / output_name
+
+
 def match_mp4_files(folder: str | Path, prefix: str) -> List[Path]:
     """Find naturally-sorted .mp4 files in folder matching prefix + suffix pattern."""
     folder_str = str(folder).strip()
@@ -297,6 +310,121 @@ class MP4AutoEngine:
             total_duration=total,
             status_message=status_msg,
         )
+
+    def preview_next_batch(
+        self,
+        folder: str | Path,
+        prefix: str,
+        target_duration: Any = 30,
+        cycles: int = 1,
+        max_keep_mp4s: Optional[int] = None,
+        exclude_names: Optional[set[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Dry-run planned cumulative batch outputs without modifying files or launching FFmpeg."""
+        folder_str = str(folder or "").strip()
+        clean_prefix = str(prefix or "").strip()
+        if not folder_str or not clean_prefix:
+            return []
+        folder_path = Path(folder_str)
+        if not folder_path.is_dir():
+            return []
+
+        try:
+            candidates = match_mp4_files(folder_path, clean_prefix)
+        except (ValueError, FileNotFoundError, OSError):
+            return []
+
+        excluded = {n.lower() for n in (exclude_names or set())}
+        keep_set: Optional[set[Path]] = None
+        keep_limit: Optional[int] = None
+        if max_keep_mp4s is not None:
+            keep_limit = int(max_keep_mp4s)
+            if 1 <= keep_limit <= 1000:
+                keep_set = set(
+                    self.plan_retention_prune(
+                        folder_path,
+                        keep_limit,
+                        ignore_names=exclude_names,
+                    )["keep"]
+                )
+            else:
+                keep_limit = None
+
+        cur_inputs: List[Path] = []
+        durations: Dict[Path, float] = {}
+        order_keys: Dict[Path, int] = {}
+        for p in candidates:
+            if p.name.lower() in excluded:
+                continue
+            if keep_set is not None and p not in keep_set:
+                continue
+            info = self.probe_media(p)
+            if info is None:
+                continue
+            cur_inputs.append(p)
+            durations[p] = float(info.get("duration") or 0.0)
+            try:
+                order_keys[p] = int(p.stat().st_mtime_ns)
+            except OSError:
+                order_keys[p] = 0
+
+        if not cur_inputs:
+            return []
+        if len(cur_inputs) < 2:
+            return [
+                {
+                    "cycle": 1,
+                    "source_files": [p.name for p in cur_inputs],
+                    "planned_output_name": "",
+                    "planned_output_path": "",
+                    "output_suffix": suffix_number(cur_inputs[0], clean_prefix),
+                    "cumulative_seconds": round(durations[cur_inputs[0]], 3),
+                    "status": "need_more_files",
+                }
+            ]
+
+        try:
+            target_seconds = parse_duration_seconds(target_duration)
+        except ValueError:
+            target_seconds = None
+
+        next_virtual_order = max(order_keys.values(), default=0) + 1
+        total_cycles = max(1, int(cycles or 1))
+        plan: List[Dict[str, Any]] = []
+        for cycle in range(1, total_cycles + 1):
+            output_suffix, output_name, output_path = compute_cumulative_output_target(
+                folder_path, clean_prefix, cur_inputs
+            )
+            if output_path in cur_inputs:
+                status = "collision_input"
+            elif output_path.exists():
+                status = "collision_exists"
+            else:
+                status = "ready"
+            cum_sec = round(sum(durations.get(p, 0.0) for p in cur_inputs), 3)
+            plan.append(
+                {
+                    "cycle": cycle,
+                    "source_files": [p.name for p in cur_inputs],
+                    "planned_output_name": output_name,
+                    "planned_output_path": str(output_path),
+                    "output_suffix": output_suffix,
+                    "cumulative_seconds": cum_sec,
+                    "status": status,
+                }
+            )
+            if status != "ready":
+                break
+            durations[output_path] = float(target_seconds if target_seconds is not None else cum_sec)
+            order_keys[output_path] = next_virtual_order
+            next_virtual_order += 1
+            cur_inputs = sorted(cur_inputs + [output_path], key=natural_key)
+            if keep_limit is not None and len(cur_inputs) > keep_limit:
+                by_recency = sorted(cur_inputs, key=lambda p: (order_keys.get(p, 0), natural_key(p)))
+                drop_set = set(by_recency[:-keep_limit])
+                cur_inputs = [p for p in cur_inputs if p not in drop_set]
+
+        return plan
 
     @staticmethod
     def plan_retention_prune(
@@ -662,16 +790,17 @@ class MP4AutoEngine:
                 if index % 10 == 0 or index == len(inputs):
                     log(f"Probed {index}/{len(inputs)} files.")
 
-            output_suffix = sum(suffix_number(p, prefix) for p in inputs)
-            output_path = folder_path / f"{prefix}{output_suffix}.mp4"
+            output_suffix, output_name, output_path = compute_cumulative_output_target(
+                folder_path, prefix, inputs
+            )
             if output_path in inputs:
                 raise FileExistsError(
-                    f"Calculated output `{output_path.name}` is already one of the inputs. "
+                    f"Calculated output `{output_name}` is already one of the inputs. "
                     "Check the file prefix and suffix scheme."
                 )
             if output_path.exists():
                 raise FileExistsError(
-                    f"Output already exists and is not in this cycle's input list: {output_path.name}. "
+                    f"Output already exists and is not in this cycle's input list: {output_name}. "
                     "Rename or move it before running to avoid overwriting."
                 )
 

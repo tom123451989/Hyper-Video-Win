@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import math
 import tempfile
+import threading
 from typing import Optional, List, Dict, Any, Tuple
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -11,21 +12,24 @@ from PySide6.QtWidgets import (
     QComboBox, QTableWidget, QTableWidgetItem, QHeaderView,
     QScrollArea, QFrame, QMessageBox, QInputDialog
 )
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap, QPainter, QColor, QPen
+from PySide6.QtCore import Qt, Signal, QObject, QSize
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap, QPainter, QColor, QPen, QIcon
 
 from core.database import JobDatabase
 from core.hardware import HardwareManager
 from core.forecaster import DiskForecaster
 from core.ffmpeg_engine import (
     VideoEngine,
+    cleanup_storyboard_dir,
     compute_target_video_bitrate_kbps,
     extract_preview_thumbnail,
+    extract_storyboard_frames,
     normalize_crop_preset,
 )
 from core.process_utils import open_path, find_ffmpeg_binary
 from core.renamer_engine import RenamerEngine
-from gui.components import FluentCard, StatusBadge, WorkerTaskRunner, format_number_human, get_current_theme
+from core.workflow_pipeline import WorkflowStore
+from gui.components import FluentCard, SPACING, StatusBadge, WorkerTaskRunner, format_number_human, get_current_theme
 
 CROP_PRESET_ITEMS = [
     ("None", "none"),
@@ -46,6 +50,225 @@ CHAIN_ACTIONS = [
     ("Auto-Rename Output (Renamer)", "renamer_preset"),
     ("Send to MP4Auto Folder", "mp4auto_drop"),
 ]
+
+BATCH_AUDIO_PRESETS: List[Tuple[str, str, Dict[str, Any]]] = [
+    ("Keep Audio (150% + Limiter)", "boost_150", {"include_audio": 1, "audio_boost_percent": 150.0, "audio_limiter": 1, "audio_loudnorm": 0}),
+    ("Original Audio (100% + Limiter)", "original_100", {"include_audio": 1, "audio_boost_percent": 100.0, "audio_limiter": 1, "audio_loudnorm": 0}),
+    ("Broadcast Loudnorm (100% + R128)", "loudnorm", {"include_audio": 1, "audio_boost_percent": 100.0, "audio_limiter": 1, "audio_loudnorm": 1}),
+    ("High Boost (300% + Limiter)", "boost_300", {"include_audio": 1, "audio_boost_percent": 300.0, "audio_limiter": 1, "audio_loudnorm": 0}),
+    ("Mute / Strip Audio", "mute", {"include_audio": 0, "audio_boost_percent": 0.0, "audio_limiter": 0, "audio_loudnorm": 0}),
+]
+
+_BATCH_AUDIO_MAP: Dict[str, Dict[str, Any]] = {key: cfg for _lbl, key, cfg in BATCH_AUDIO_PRESETS}
+
+
+def _compute_effective_repeats(join_times: int, full_repeats: int) -> float:
+    """Compute effective repetition multiplier safely without float overflow."""
+    try:
+        if join_times <= 1:
+            return float(max(0, join_times))
+        if full_repeats * math.log10(join_times) > 308:
+            return float("inf")
+        return float(join_times ** full_repeats)
+    except (OverflowError, ValueError):
+        return float("inf")
+
+
+class _StoryboardTile(QPushButton):
+    """Clickable storyboard keyframe tile (Click: Trim In, Shift+Click / Right-Click: Trim Out)."""
+
+    frame_picked = Signal(float, bool)
+
+    def __init__(self, timestamp_sec: float, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.timestamp_sec = float(timestamp_sec)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(96, 68)
+        self.setToolTip(f"{self.timestamp_sec:.2f}s — Click: Trim In • Shift+Click / Right-Click: Trim Out")
+        self.setText(f"{self.timestamp_sec:.1f}s")
+        self.setObjectName("TableActionBtn")
+
+    def mousePressEvent(self, event) -> None:
+        btn = event.button()
+        if btn in (Qt.LeftButton, Qt.RightButton):
+            is_end = (btn == Qt.RightButton) or bool(event.modifiers() & Qt.ShiftModifier)
+            self.frame_picked.emit(self.timestamp_sec, is_end)
+        super().mousePressEvent(event)
+
+
+class _StoryboardSignals(QObject):
+    """Queued Qt signal bridge delivering storyboard extraction results onto the GUI thread."""
+
+    frames_ready = Signal(int, str, list)
+
+
+class StoryboardStripWidget(QWidget):
+    """Asynchronous storyboard keyframe strip with Click=Trim In and Shift+Click=Trim Out."""
+
+    trim_in_selected = Signal(float)
+    trim_out_selected = Signal(float)
+    storyboard_loaded = Signal(int)
+
+    def __init__(self, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._db = db
+        self._runner = WorkerTaskRunner(self)
+        self._signals = _StoryboardSignals(self)
+        self._signals.frames_ready.connect(self._apply_loaded_frames, Qt.QueuedConnection)
+        self._generation = 0
+        self._cancel_event: Optional[threading.Event] = None
+        self._cache_dir = ""
+        self._owns_cache_dir = False
+        self._disposed = False
+        self._frame_buttons: List[_StoryboardTile] = []
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(SPACING["xs"])
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setSpacing(SPACING["sm"])
+        lbl_hdr = QLabel("Storyboard Strip")
+        lbl_hdr.setStyleSheet("font-weight: 600; font-size: 11px;")
+        self.lbl_status = QLabel("Click 'Storyboard' to extract keyframes (Click: In • Shift+Click: Out)")
+        self.lbl_status.setObjectName("CardSub")
+        hdr.addWidget(lbl_hdr)
+        hdr.addWidget(self.lbl_status, 1)
+        root.addLayout(hdr)
+
+        self._strip_frame = QFrame()
+        self._strip_frame.setMinimumHeight(76)
+        self._tiles_layout = QHBoxLayout(self._strip_frame)
+        self._tiles_layout.setContentsMargins(0, 0, 0, 0)
+        self._tiles_layout.setSpacing(SPACING["sm"])
+        self._tiles_layout.addStretch(1)
+        root.addWidget(self._strip_frame)
+
+    def tile_count(self) -> int:
+        return len(self._frame_buttons)
+
+    def _clear_tiles_and_evict_dir(self, keep_dir: str = "") -> None:
+        for btn in self._frame_buttons:
+            btn.setIcon(QIcon())
+            self._tiles_layout.removeWidget(btn)
+            btn.deleteLater()
+        self._frame_buttons.clear()
+
+        old_dir = self._cache_dir
+        old_owned = self._owns_cache_dir
+        self._cache_dir = ""
+        self._owns_cache_dir = False
+        if old_owned and old_dir and (not keep_dir or os.path.abspath(old_dir) != os.path.abspath(keep_dir)):
+            cleanup_storyboard_dir(old_dir)
+
+    def clear(self) -> None:
+        self._generation += 1
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+            self._cancel_event = None
+        self._clear_tiles_and_evict_dir()
+        if not self._disposed:
+            self.lbl_status.setText("Click 'Storyboard' to extract keyframes (Click: In • Shift+Click: Out)")
+
+    def cleanup(self) -> None:
+        self._disposed = True
+        self._signals.blockSignals(True)
+        self.clear()
+
+    def _on_tile_picked(self, ts: float, is_end: bool) -> None:
+        if is_end:
+            self.trim_out_selected.emit(float(ts))
+        else:
+            self.trim_in_selected.emit(float(ts))
+
+    def set_frames(
+        self,
+        frames: List[Dict[str, Any]],
+        cache_dir: str = "",
+        owns_cache_dir: bool = False,
+    ) -> None:
+        self._clear_tiles_and_evict_dir(keep_dir=cache_dir)
+        self._cache_dir = cache_dir
+        self._owns_cache_dir = bool(owns_cache_dir and cache_dir)
+
+        if not frames:
+            self.lbl_status.setText("Storyboard unavailable for this video.")
+            self.storyboard_loaded.emit(0)
+            return
+
+        insert_pos = 0
+        for entry in frames:
+            ts = float(entry.get("timestamp_sec") or 0.0)
+            path = str(entry.get("path") or "")
+            tile = _StoryboardTile(ts, self._strip_frame)
+            if path and os.path.isfile(path):
+                pm = QPixmap(path)
+                if not pm.isNull():
+                    scaled = pm.scaled(88, 44, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                    tile.setIcon(QIcon(scaled))
+                    tile.setIconSize(QSize(scaled.width(), scaled.height()))
+            tile.frame_picked.connect(self._on_tile_picked)
+            self._tiles_layout.insertWidget(insert_pos, tile)
+            self._frame_buttons.append(tile)
+            insert_pos += 1
+
+        self.lbl_status.setText(f"{len(self._frame_buttons)} keyframes — Click: Trim In • Shift+Click: Trim Out")
+        self.storyboard_loaded.emit(len(self._frame_buttons))
+
+    def _apply_loaded_frames(self, gen: int, out_dir: str, frames: list) -> None:
+        if self._disposed or gen != self._generation:
+            cleanup_storyboard_dir(out_dir)
+            return
+        self.set_frames(list(frames), cache_dir=out_dir, owns_cache_dir=True)
+
+    def load_video(self, video_path: str, duration_sec: float = 0.0, count: int = 8) -> None:
+        if self._disposed:
+            return
+        if not video_path or not os.path.isfile(video_path):
+            self.clear()
+            self.lbl_status.setText("Select a valid video file to load storyboard frames.")
+            return
+
+        self._generation += 1
+        gen = self._generation
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        cancel_ev = threading.Event()
+        self._cancel_event = cancel_ev
+        self._clear_tiles_and_evict_dir()
+        self.lbl_status.setText("Extracting storyboard keyframes...")
+
+        out_dir = tempfile.mkdtemp(prefix="hv_sb_")
+        ffmpeg_bin = find_ffmpeg_binary("ffmpeg")
+        signals = self._signals
+        db_ref = self._db
+        initial_dur = float(duration_sec or 0.0)
+
+        def _extract() -> None:
+            dur = initial_dur
+            if dur <= 0.0:
+                try:
+                    dur = float(VideoEngine(ffmpeg_bin=ffmpeg_bin, db=db_ref).probe_video_duration(video_path, db=db_ref) or 0.0)
+                except Exception:
+                    dur = 0.0
+            frames = extract_storyboard_frames(
+                input_path=video_path,
+                count=count,
+                duration_sec=dur,
+                output_dir=out_dir,
+                ffmpeg_path=ffmpeg_bin,
+                cancel_event=cancel_ev,
+            )
+            if cancel_ev.is_set():
+                cleanup_storyboard_dir(out_dir)
+                return
+            try:
+                signals.frames_ready.emit(gen, out_dir, frames)
+            except RuntimeError:
+                cleanup_storyboard_dir(out_dir)
+
+        self._runner.submit(_extract, track_activity=False)
 
 
 class _TrimTimelineWidget(QWidget):
@@ -168,6 +391,8 @@ class TabQueue(QWidget):
     retry_requested = Signal(str)
     delete_requested = Signal(str)
     inspect_requested = Signal(str)
+    batch_profile_applied = Signal(int)
+    workflow_trigger_requested = Signal(str, str)  # (pipeline_id, output_path)
 
     def __init__(
         self,
@@ -455,6 +680,11 @@ class TabQueue(QWidget):
         self.btn_preview_frame.clicked.connect(self._preview_frame_clicked)
         trim_crop_row.addWidget(self.btn_preview_frame)
 
+        self.btn_load_storyboard = QPushButton("🎞️ Storyboard")
+        self.btn_load_storyboard.setToolTip("Extract evenly spaced keyframe strip (Click: Trim In • Shift+Click: Trim Out)")
+        self.btn_load_storyboard.clicked.connect(self.load_storyboard_for_current)
+        trim_crop_row.addWidget(self.btn_load_storyboard)
+
         pre_controls_col.addLayout(trim_crop_row)
 
         self.trim_timeline = _TrimTimelineWidget()
@@ -462,6 +692,11 @@ class TabQueue(QWidget):
         self.spin_trim_start.valueChanged.connect(self._sync_timeline_from_spins)
         self.spin_trim_end.valueChanged.connect(self._sync_timeline_from_spins)
         pre_controls_col.addWidget(self.trim_timeline)
+
+        self.storyboard_strip = StoryboardStripWidget(db=self.db)
+        self.storyboard_strip.trim_in_selected.connect(self._on_storyboard_trim_in)
+        self.storyboard_strip.trim_out_selected.connect(self._on_storyboard_trim_out)
+        pre_controls_col.addWidget(self.storyboard_strip)
 
         smart_row = QHBoxLayout()
         smart_row.setSpacing(12)
@@ -550,8 +785,9 @@ class TabQueue(QWidget):
         card.add_layout(chain_row)
         self._on_chain_action_changed()
 
-        # 6. Completion Action & Action Buttons
+        # 6. Completion Action, Post-Job Workflow Trigger & Action Buttons
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(SPACING["sm"])
         lbl_post = QLabel("When Queue Finishes:")
         lbl_post.setStyleSheet("font-weight: 600;")
         self.combo_post_action = QComboBox()
@@ -560,6 +796,15 @@ class TabQueue(QWidget):
         self.combo_post_action.currentIndexChanged.connect(self._on_post_action_changed)
         btn_row.addWidget(lbl_post)
         btn_row.addWidget(self.combo_post_action)
+
+        lbl_wf = QLabel("Post-Job Workflow:")
+        lbl_wf.setStyleSheet("font-weight: 600;")
+        self.combo_post_workflow = QComboBox()
+        self.combo_post_workflow.setToolTip("Optional Workflow Pipeline to trigger safely when a job completes")
+        self.combo_post_workflow.currentIndexChanged.connect(self._on_post_workflow_changed)
+        btn_row.addWidget(lbl_wf)
+        btn_row.addWidget(self.combo_post_workflow)
+
         btn_row.addStretch()
 
         self.btn_queue_only = QPushButton("➕ Add to Queue")
@@ -595,6 +840,61 @@ class TabQueue(QWidget):
         tbl_ctrls.addWidget(btn_refresh_q)
         card.add_layout(tbl_ctrls)
 
+        # Batch Profile Matrix toolbar (apply Speed / Join / Repeats / Audio Preset to queued jobs)
+        self.batch_matrix_frame = QFrame()
+        self.batch_matrix_frame.setObjectName("NestedOptionsFrame")
+        bm_layout = QHBoxLayout(self.batch_matrix_frame)
+        bm_layout.setContentsMargins(SPACING["sm"], SPACING["sm"], SPACING["sm"], SPACING["sm"])
+        bm_layout.setSpacing(SPACING["sm"])
+
+        lbl_bm = QLabel("Batch Profile Matrix:")
+        lbl_bm.setStyleSheet("font-weight: 600;")
+        bm_layout.addWidget(lbl_bm)
+
+        self.spin_batch_speed = QDoubleSpinBox()
+        self.spin_batch_speed.setRange(0.001, 1000000000000.0)
+        self.spin_batch_speed.setDecimals(1)
+        self.spin_batch_speed.setValue(1000.0)
+        self.spin_batch_speed.setSuffix("x")
+        self.spin_batch_speed.setToolTip("Batch Speed-Up Factor")
+        bm_layout.addWidget(QLabel("Speed:"))
+        bm_layout.addWidget(self.spin_batch_speed)
+
+        self.spin_batch_join = QSpinBox()
+        self.spin_batch_join.setRange(1, 2147483647)
+        self.spin_batch_join.setValue(10)
+        self.spin_batch_join.setToolTip("Batch Join Times per round")
+        bm_layout.addWidget(QLabel("Join:"))
+        bm_layout.addWidget(self.spin_batch_join)
+
+        self.spin_batch_repeats = QSpinBox()
+        self.spin_batch_repeats.setRange(1, 2147483647)
+        self.spin_batch_repeats.setValue(2)
+        self.spin_batch_repeats.setToolTip("Batch Full Repeats (Rounds)")
+        bm_layout.addWidget(QLabel("Repeats:"))
+        bm_layout.addWidget(self.spin_batch_repeats)
+
+        self.combo_batch_audio = QComboBox()
+        for label, key, _cfg in BATCH_AUDIO_PRESETS:
+            self.combo_batch_audio.addItem(label, key)
+        self.combo_batch_audio.setToolTip("Audio Preset applied to queued jobs")
+        bm_layout.addWidget(self.combo_batch_audio)
+
+        self.btn_apply_batch_selected = QPushButton("Apply Selected")
+        self.btn_apply_batch_selected.setObjectName("TableActionBtn")
+        self.btn_apply_batch_selected.clicked.connect(lambda: self.apply_batch_profile(scope="selected"))
+        bm_layout.addWidget(self.btn_apply_batch_selected)
+
+        self.btn_apply_batch_queued = QPushButton("Apply All Queued")
+        self.btn_apply_batch_queued.setObjectName("TableActionBtnPrimary")
+        self.btn_apply_batch_queued.clicked.connect(lambda: self.apply_batch_profile(scope="queued"))
+        bm_layout.addWidget(self.btn_apply_batch_queued)
+
+        self.lbl_batch_status = QLabel("")
+        self.lbl_batch_status.setObjectName("CardSub")
+        bm_layout.addWidget(self.lbl_batch_status, 1)
+        card.add_widget(self.batch_matrix_frame)
+
         self.table = QTableWidget()
         self.table.setColumnCount(7)
         self.table.setHorizontalHeaderLabels([
@@ -616,9 +916,67 @@ class TabQueue(QWidget):
 
     def _on_table_double_clicked(self, item: QTableWidgetItem) -> None:
         row = item.row()
+        first_item = self.table.item(row, 0)
+        jid = first_item.data(Qt.UserRole) if first_item is not None else None
+        if jid:
+            self.inspect_requested.emit(str(jid))
+            return
         jobs = self.db.get_all_jobs()
         if 0 <= row < len(jobs):
             self.inspect_requested.emit(jobs[row]["id"])
+
+    def apply_batch_profile(
+        self,
+        scope: str = "selected",
+        speed_factor: Optional[float] = None,
+        join_times: Optional[int] = None,
+        full_repeats: Optional[int] = None,
+        audio_preset: Optional[str] = None,
+    ) -> int:
+        """Apply Speed / Join / Repeats / Audio Preset overrides to queued batch items."""
+        speed = float(self.spin_batch_speed.value() if speed_factor is None else speed_factor)
+        join_val = max(1, int(self.spin_batch_join.value() if join_times is None else join_times))
+        repeats_val = max(1, int(self.spin_batch_repeats.value() if full_repeats is None else full_repeats))
+        preset_key = str((self.combo_batch_audio.currentData() if audio_preset is None else audio_preset) or "boost_150")
+        audio_cfg = _BATCH_AUDIO_MAP.get(preset_key, _BATCH_AUDIO_MAP["boost_150"])
+        eff = _compute_effective_repeats(join_val, repeats_val)
+
+        if scope == "selected":
+            sel_rows = sorted({idx.row() for idx in self.table.selectedIndexes()})
+            target_ids = []
+            for r in sel_rows:
+                it = self.table.item(r, 0)
+                if it is not None and it.data(Qt.UserRole):
+                    target_ids.append(str(it.data(Qt.UserRole)))
+        else:
+            target_ids = [j["id"] for j in self.db.get_all_jobs(status="queued")]
+
+        updated = 0
+        for jid in target_ids:
+            job = self.db.get_job(jid)
+            if not job or job.get("status") != "queued":
+                continue
+            self.db.update_job(
+                jid,
+                speed_factor=speed,
+                join_times=join_val,
+                full_repeats=repeats_val,
+                total_rounds=repeats_val,
+                effective_repeats=eff,
+                include_audio=int(audio_cfg["include_audio"]),
+                audio_boost_percent=float(audio_cfg["audio_boost_percent"]),
+                audio_limiter=int(audio_cfg["audio_limiter"]),
+                audio_loudnorm=int(audio_cfg["audio_loudnorm"]),
+            )
+            updated += 1
+
+        if updated:
+            self.refresh_queue()
+            self.lbl_batch_status.setText(f"Updated {updated} queued job(s).")
+        else:
+            self.lbl_batch_status.setText("No queued jobs matched selection.")
+        self.batch_profile_applied.emit(updated)
+        return updated
 
     def _browse_file(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -755,9 +1113,27 @@ class TabQueue(QWidget):
             return action, cfg
         return "none", {}
 
+    def reload_workflow_pipelines(self) -> None:
+        if not hasattr(self, "combo_post_workflow"):
+            return
+        saved_wf_id = (self.db.get_setting("post_job_workflow_id", "") or "").strip()
+        self.combo_post_workflow.blockSignals(True)
+        self.combo_post_workflow.clear()
+        self.combo_post_workflow.addItem("-- None --", "")
+        try:
+            pipelines = WorkflowStore(self.db).load_pipelines()
+        except Exception:
+            pipelines = []
+        for p in pipelines:
+            self.combo_post_workflow.addItem(p.name, p.id)
+        idx = self.combo_post_workflow.findData(saved_wf_id)
+        self.combo_post_workflow.setCurrentIndex(idx if idx >= 0 else 0)
+        self.combo_post_workflow.blockSignals(False)
+
     def reload_from_db(self) -> None:
         self.reload_presets()
         self.reload_chain_presets()
+        self.reload_workflow_pipelines()
         post_act = (self.db.get_setting("post_queue_action", "none") or "none").lower()
         self.combo_post_action.blockSignals(True)
         idx = self.combo_post_action.findData(post_act)
@@ -768,6 +1144,10 @@ class TabQueue(QWidget):
     def _on_post_action_changed(self, index: int) -> None:
         act = (self.combo_post_action.itemData(index) or "none").lower()
         self.db.set_setting("post_queue_action", act)
+
+    def _on_post_workflow_changed(self, index: int) -> None:
+        wf_id = str(self.combo_post_workflow.itemData(index) or "").strip()
+        self.db.set_setting("post_job_workflow_id", wf_id)
 
     def save_current_preset(self, name: str, preset_id: Optional[str] = None) -> str:
         cfg = {
@@ -788,6 +1168,7 @@ class TabQueue(QWidget):
             "target_size_mb": float(self.spin_target_mb.value()),
             "lossless_cut": bool(self.chk_lossless_cut.isChecked()),
             "use_hwaccel": bool(self.chk_use_hwaccel.isChecked()),
+            "post_workflow_pipeline_id": str(self.combo_post_workflow.currentData() or "").strip(),
         }
         pid = self.db.save_video_preset(preset_id, name, cfg)
         self.reload_presets()
@@ -839,6 +1220,11 @@ class TabQueue(QWidget):
             self.chk_lossless_cut.setChecked(bool(cfg["lossless_cut"]))
         if "use_hwaccel" in cfg:
             self.chk_use_hwaccel.setChecked(bool(cfg["use_hwaccel"]))
+        if "post_workflow_pipeline_id" in cfg and hasattr(self, "combo_post_workflow"):
+            wf_id = str(cfg.get("post_workflow_pipeline_id") or "").strip()
+            widx = self.combo_post_workflow.findData(wf_id)
+            if widx >= 0:
+                self.combo_post_workflow.setCurrentIndex(widx)
         self._sync_timeline_from_spins()
         self._update_target_bitrate_hint()
 
@@ -911,6 +1297,8 @@ class TabQueue(QWidget):
             self._selected_files = []
             self._probed_input_duration = 0.0
             self._probed_input_path = ""
+            if hasattr(self, "storyboard_strip"):
+                self.storyboard_strip.clear()
             self._update_target_bitrate_hint()
 
     def _probe_duration_async(self, path: str) -> None:
@@ -928,6 +1316,7 @@ class TabQueue(QWidget):
             p, dur = res
             if p == self._probed_input_path:
                 self._probed_input_duration = float(dur or 0.0)
+                self._sync_timeline_from_spins()
                 self._update_target_bitrate_hint()
 
         self._preview_runner.submit(_probe, on_result=_on_ok, track_activity=False)
@@ -1002,8 +1391,37 @@ class TabQueue(QWidget):
 
         self._preview_runner.submit(_extract, on_result=_on_ok, on_error=_on_err, track_activity=False)
 
-    def closeEvent(self, event) -> None:
+    def load_storyboard_for_current(self) -> None:
+        files = self.get_selected_input_files()
+        if not files:
+            self.storyboard_strip.clear()
+            self.storyboard_strip.lbl_status.setText("Select a valid video file first.")
+            return
+        video_path = files[0]
+        dur = self._probed_input_duration if video_path == self._probed_input_path else 0.0
+        self.storyboard_strip.load_video(video_path, duration_sec=dur, count=8)
+
+    def _on_storyboard_trim_in(self, ts: float) -> None:
+        new_start = max(0.0, float(ts))
+        cur_end = float(self.spin_trim_end.value())
+        new_end = cur_end if (cur_end <= 0.0 or cur_end > new_start) else 0.0
+        self._on_timeline_trim_changed(new_start, new_end)
+
+    def _on_storyboard_trim_out(self, ts: float) -> None:
+        sec = max(0.0, float(ts))
+        cur_start = float(self.spin_trim_start.value())
+        new_start = min(cur_start, sec)
+        new_end = max(sec, new_start + 0.1)
+        self._on_timeline_trim_changed(new_start, new_end)
+
+    def dispose_workspace(self) -> None:
         self._disposed = True
+        self._raw_preview_pixmap = None
+        if hasattr(self, "storyboard_strip"):
+            self.storyboard_strip.cleanup()
+
+    def closeEvent(self, event) -> None:
+        self.dispose_workspace()
         super().closeEvent(event)
 
     def _update_effective_multiplier(self) -> None:
@@ -1082,6 +1500,10 @@ class TabQueue(QWidget):
         base_name = os.path.splitext(os.path.basename(path))[0]
         final_file = os.path.join(resolved_out, f"{base_name}_final_{repeats}x.mp4")
         chain_action, chain_cfg = self.get_chain_config()
+        wf_id = str(self.combo_post_workflow.currentData() or "").strip() if hasattr(self, "combo_post_workflow") else ""
+        if wf_id:
+            chain_cfg = dict(chain_cfg)
+            chain_cfg["post_workflow_pipeline_id"] = wf_id
         return {
             "name": base_name,
             "input_file": path,
@@ -1121,7 +1543,7 @@ class TabQueue(QWidget):
     def _sync_timeline_from_spins(self) -> None:
         if not hasattr(self, "trim_timeline"):
             return
-        dur = float(getattr(self, "_probe_duration_sec", 0.0) or 0.0)
+        dur = float(getattr(self, "_probed_input_duration", 0.0) or 0.0)
         total = max(dur if dur > 0 else 60.0, float(self.spin_trim_end.value()), 60.0)
         self.trim_timeline.set_range(float(self.spin_trim_start.value()), float(self.spin_trim_end.value()), total)
 
@@ -1168,7 +1590,9 @@ class TabQueue(QWidget):
 
         for row_idx, j in enumerate(jobs):
             jid = j["id"]
-            self.table.setItem(row_idx, 0, QTableWidgetItem(j["name"]))
+            name_item = QTableWidgetItem(j["name"])
+            name_item.setData(Qt.UserRole, jid)
+            self.table.setItem(row_idx, 0, name_item)
             self.table.setItem(row_idx, 1, QTableWidgetItem(f"{j['current_round']}/{j['total_rounds']}"))
             self.table.setItem(row_idx, 2, QTableWidgetItem(format_number_human(j["effective_repeats"])))
             self.table.setItem(row_idx, 3, QTableWidgetItem(j["assigned_gpu"].split(":")[0]))

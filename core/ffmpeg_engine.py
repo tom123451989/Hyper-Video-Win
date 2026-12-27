@@ -5,6 +5,7 @@ hardware encoder configuration, process pause/resume, and crash recovery.
 
 from __future__ import annotations
 import os
+import hashlib
 import signal
 import subprocess
 import shutil
@@ -102,6 +103,109 @@ def extract_preview_thumbnail(
         err = (res.stderr or "").strip()
         raise RuntimeError(f"Preview frame extraction failed (code {res.returncode}): {err}")
     return out_img_path
+
+
+def cleanup_storyboard_dir(dir_path: Optional[str]) -> None:
+    """Safely remove a temporary storyboard thumbnail directory if it exists."""
+    raw = str(dir_path or "").strip()
+    if not raw:
+        return
+    norm = os.path.abspath(raw)
+    if os.path.dirname(norm) == norm or not os.path.isdir(norm):
+        return
+    try:
+        shutil.rmtree(norm, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def extract_storyboard_frames(
+    input_path: str,
+    count: int = 8,
+    duration_sec: float = 0.0,
+    output_dir: Optional[str] = None,
+    ffmpeg_path: str = "",
+    cancel_event: Optional[threading.Event] = None,
+) -> List[Dict[str, Any]]:
+    """Extract evenly spaced storyboard keyframe thumbnails with graceful empty fallback."""
+    if not input_path or not os.path.isfile(input_path):
+        return []
+    try:
+        dur = float(duration_sec or 0.0)
+    except (TypeError, ValueError):
+        return []
+    if not math.isfinite(dur) or dur <= 0.0:
+        return []
+    try:
+        frame_count = int(count)
+    except (TypeError, ValueError):
+        return []
+    if frame_count <= 0:
+        return []
+    frame_count = min(32, frame_count)
+
+    bin_path = (ffmpeg_path or "").strip() or find_ffmpeg_binary("ffmpeg")
+    if not bin_path:
+        return []
+
+    if output_dir and str(output_dir).strip():
+        target_dir = os.path.abspath(str(output_dir).strip())
+    else:
+        try:
+            st = os.stat(input_path)
+            sig = f"{os.path.abspath(input_path)}|{st.st_size}|{st.st_mtime_ns}|{frame_count}|{dur:.3f}"
+        except OSError:
+            sig = f"{os.path.abspath(input_path)}|{frame_count}|{dur:.3f}"
+        digest = hashlib.sha1(sig.encode("utf-8", errors="ignore")).hexdigest()[:16]
+        target_dir = os.path.join(tempfile.gettempdir(), f"hv_storyboard_{digest}")
+
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError:
+        return []
+
+    frames: List[Dict[str, Any]] = []
+    step = dur / float(frame_count)
+    for idx in range(frame_count):
+        if cancel_event is not None and cancel_event.is_set():
+            return []
+        raw_ts = (idx + 0.5) * step
+        ts = round(min(max(0.0, dur - 0.001), max(0.0, raw_ts)), 3) if dur > 0.001 else 0.0
+        out_path = os.path.join(target_dir, f"frame_{idx:02d}.jpg")
+        cmd = [
+            bin_path,
+            "-y",
+            "-ss",
+            f"{ts:.3f}",
+            "-i",
+            input_path,
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=160:-2",
+            "-q:v",
+            "5",
+            out_path,
+        ]
+        try:
+            res = run_silent(cmd, timeout=15.0)
+        except (FileNotFoundError, OSError):
+            return []
+        except Exception:
+            continue
+        if cancel_event is not None and cancel_event.is_set():
+            return []
+        if res.returncode == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+            frames.append(
+                {
+                    "index": idx,
+                    "timestamp_sec": ts,
+                    "path": out_path,
+                }
+            )
+
+    frames.sort(key=lambda item: (item["timestamp_sec"], item["index"]))
+    return frames
 
 
 def _format_sec(val: float) -> str:
@@ -277,6 +381,24 @@ class VideoEngine:
             "has_audio": a_stream is not None,
             "fps": self._parse_fps(v_stream.get("r_frame_rate", "30/1")),
         }
+
+    def extract_storyboard_frames(
+        self,
+        input_path: str,
+        count: int = 8,
+        duration_sec: float = 0.0,
+        output_dir: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> List[Dict[str, Any]]:
+        """Extract storyboard thumbnails using this engine's configured ffmpeg binary."""
+        return extract_storyboard_frames(
+            input_path=input_path,
+            count=count,
+            duration_sec=duration_sec,
+            output_dir=output_dir,
+            ffmpeg_path=self.ffmpeg_bin,
+            cancel_event=cancel_event,
+        )
 
     @staticmethod
     def build_encoder_options(

@@ -479,6 +479,10 @@ class MainWindow(QMainWindow):
             widget.theme_selected.connect(self.set_theme)
         if hasattr(widget, "about_requested"):
             widget.about_requested.connect(lambda t=spec.title: self.show_about_dialog(t))
+        if _key == "mp4auto" and hasattr(widget, "watch_status_changed"):
+            widget.watch_status_changed.connect(self.welcome_screen.set_mp4auto_watch_status)
+            if hasattr(widget, "chk_auto_watch"):
+                self.welcome_screen.set_mp4auto_watch_status(bool(widget.chk_auto_watch.isChecked()))
 
         if hasattr(widget, "update_theme_ui"):
             widget.update_theme_ui(self.current_theme)
@@ -725,6 +729,7 @@ class MainWindow(QMainWindow):
             w = self.tab_host.activate("welcome")
             self.welcome_screen.refresh_recent_strip(self.db)
             self.welcome_screen.refresh_scenes_strip(self.db)
+            self.welcome_screen.refresh_watch_status_pill(self.db)
             self._sync_chrome_state()
             return w
 
@@ -930,6 +935,8 @@ class MainWindow(QMainWindow):
         widget = self.tab_host.get_mounted(key)
         if widget is None:
             return False
+        if key == "hypervideo" and self._hv_tab_queue is not None and hasattr(self._hv_tab_queue, "dispose_workspace"):
+            self._hv_tab_queue.dispose_workspace()
         closed = self.tab_host.close_tab(key)
         if closed and key == "hypervideo":
             self._reset_hypervideo_refs()
@@ -1844,6 +1851,72 @@ class MainWindow(QMainWindow):
     def open_workflow_pipelines_dialog(self) -> None:
         dlg = self.build_workflow_pipelines_dialog()
         dlg.exec()
+        if self._hv_tab_queue is not None and hasattr(self._hv_tab_queue, "reload_workflow_pipelines"):
+            self._hv_tab_queue.reload_workflow_pipelines()
+
+    def trigger_workflow_pipeline(
+        self,
+        pipeline_id: str,
+        initial_context: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Dispatch a saved WorkflowPipeline asynchronously via WorkerTaskRunner."""
+        if getattr(self, "_closing", False):
+            return False
+        pid = str(pipeline_id or "").strip()
+        if not pid:
+            return False
+        from core.workflow_pipeline import WorkflowRunner, WorkflowStore
+
+        pipeline = WorkflowStore(self.db).get_pipeline(pid)
+        if pipeline is None:
+            return False
+
+        handlers = self._build_workflow_handlers()
+        ctx = dict(initial_context or {})
+        self.activity_drawer.add_notification(
+            "Workflow Triggered",
+            f"Running post-job workflow '{pipeline.name}'...",
+            level="info",
+        )
+
+        def _run():
+            return WorkflowRunner.run_pipeline(
+                pipeline=pipeline,
+                handlers=handlers,
+                on_log=lambda ln: self._workflow_log_requested.emit(ln),
+                initial_context=ctx,
+            )
+
+        def _done(report) -> None:
+            if getattr(self, "_closing", False) or report is None:
+                return
+            if getattr(report, "success", False):
+                self.toast_overlay.show_toast(
+                    "Post-Job Workflow Completed",
+                    f"'{report.pipeline_name}' finished ({report.steps_completed}/{report.total_steps} steps).",
+                    level="success",
+                    duration_ms=3500,
+                )
+            else:
+                self.toast_overlay.show_toast(
+                    "Post-Job Workflow Failed",
+                    str(getattr(report, "error_message", "") or "Workflow step failed.")[:140],
+                    level="warning",
+                    duration_ms=4000,
+                )
+
+        def _err(err_msg: str) -> None:
+            if getattr(self, "_closing", False):
+                return
+            self.toast_overlay.show_toast(
+                "Post-Job Workflow Error",
+                str(err_msg or "Workflow execution error.")[:140],
+                level="warning",
+                duration_ms=4000,
+            )
+
+        self.worker_runner.submit(_run, on_result=_done, on_error=_err)
+        return True
 
     def _poll_auto_backup(self) -> None:
         if self._closing or self._auto_backup_busy:
@@ -2019,6 +2092,29 @@ class MainWindow(QMainWindow):
                 QApplication.beep()
             elif post_action == "open_folder" and out_file:
                 self._open_containing_folder(out_file)
+
+        post_wf_id = ""
+        try:
+            job = self.db.get_job(job_id) or {}
+            chain_cfg = job.get("chain_config_json")
+            if isinstance(chain_cfg, str):
+                import json as _json
+                chain_cfg = _json.loads(chain_cfg or "{}")
+            if isinstance(chain_cfg, dict):
+                post_wf_id = str(chain_cfg.get("post_workflow_pipeline_id") or "").strip()
+        except Exception:
+            post_wf_id = ""
+
+        if post_wf_id:
+            last_folder = os.path.dirname(out_file) if out_file else ""
+            self.trigger_workflow_pipeline(
+                post_wf_id,
+                initial_context={
+                    "last_output": out_file or "",
+                    "last_folder": last_folder,
+                    "job_count": len(self.db.get_all_jobs()),
+                },
+            )
 
     def _handle_chain_completed(self, job_id: str, metadata: Any) -> None:
         if self._closing or not isinstance(metadata, dict):
@@ -2597,6 +2693,8 @@ class MainWindow(QMainWindow):
             if hasattr(self, "hardware_mgr"):
                 self.hardware_mgr.close()
 
+            if self._hv_tab_queue is not None and hasattr(self._hv_tab_queue, "dispose_workspace"):
+                self._hv_tab_queue.dispose_workspace()
             self.tab_host.flush_all_mounted()
             self.tab_host.dispose_all_mounted()
             self._reset_hypervideo_refs()

@@ -27,7 +27,7 @@ from core.mp4auto_engine import (
     save_watch_profiles,
 )
 from core.process_utils import open_path
-from gui.components import FluentCard, StatusBadge, BannerAlert
+from gui.components import FluentCard, SPACING, StatusBadge, BannerAlert
 from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 
 
@@ -72,6 +72,7 @@ class MP4AutoWorkspace(QWidget):
     theme_toggle_requested = Signal()
     theme_selected = Signal(str)
     about_requested = Signal()
+    watch_status_changed = Signal(bool)
 
     def __init__(self, hardware_mgr: HardwareManager, db: Optional[JobDatabase] = None, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -148,6 +149,9 @@ class MP4AutoWorkspace(QWidget):
         hdr_l.addWidget(self.nav_logs)
 
         hdr_l.addStretch(1)
+
+        self.badge_watch_status = StatusBadge("queued")
+        hdr_l.addWidget(self.badge_watch_status)
 
         lbl_cores = QLabel(f"🧠 {self.engine.cpu_cores} Cores")
         lbl_cores.setStyleSheet("color: #60CDFF; font-size: 11px; font-weight: 600;")
@@ -260,6 +264,54 @@ class MP4AutoWorkspace(QWidget):
         shdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         shdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.card_source.add_widget(self.table_scan)
+
+        # Collapsible Live Folder Diff Preview toolbar + table
+        diff_hdr_row = QHBoxLayout()
+        diff_hdr_row.setSpacing(SPACING["sm"])
+        self.btn_toggle_diff_preview = QPushButton("▸ Live Folder Diff Preview")
+        self.btn_toggle_diff_preview.setObjectName("TableActionBtn")
+        self.btn_toggle_diff_preview.setCheckable(True)
+        self.btn_toggle_diff_preview.setChecked(False)
+        self.btn_toggle_diff_preview.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_diff_preview.clicked.connect(self._toggle_diff_preview)
+
+        self.btn_preview_diff = QPushButton("⚡ Preview Batch Diff")
+        self.btn_preview_diff.setObjectName("TableActionBtnPrimary")
+        self.btn_preview_diff.setCursor(Qt.PointingHandCursor)
+        self.btn_preview_diff.setToolTip("Dry-run next cumulative merge output without modifying files on disk")
+        self.btn_preview_diff.clicked.connect(self.refresh_diff_preview)
+
+        self.lbl_diff_summary = QLabel("Dry-run next cumulative merge target without modifying files.")
+        self.lbl_diff_summary.setObjectName("CardSub")
+
+        diff_hdr_row.addWidget(self.btn_toggle_diff_preview)
+        diff_hdr_row.addWidget(self.btn_preview_diff)
+        diff_hdr_row.addWidget(self.lbl_diff_summary, 1)
+        self.card_source.add_layout(diff_hdr_row)
+
+        self.diff_preview_panel = QFrame()
+        self.diff_preview_panel.setObjectName("NestedOptionsFrame")
+        diff_panel_l = QVBoxLayout(self.diff_preview_panel)
+        diff_panel_l.setContentsMargins(SPACING["sm"], SPACING["sm"], SPACING["sm"], SPACING["sm"])
+        diff_panel_l.setSpacing(SPACING["xs"])
+
+        self.table_diff_preview = QTableWidget(0, 4)
+        self.table_diff_preview.setHorizontalHeaderLabels(
+            ["Source Match", "Planned Output Name", "Cumulative Duration (s)", "Status"]
+        )
+        self.table_diff_preview.setMinimumHeight(105)
+        self.table_diff_preview.setMaximumHeight(175)
+        self.table_diff_preview.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table_diff_preview.setSelectionBehavior(QTableWidget.SelectRows)
+        dhdr = self.table_diff_preview.horizontalHeader()
+        dhdr.setSectionResizeMode(0, QHeaderView.Stretch)
+        dhdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        dhdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        dhdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        diff_panel_l.addWidget(self.table_diff_preview)
+
+        self.diff_preview_panel.setVisible(False)
+        self.card_source.add_widget(self.diff_preview_panel)
 
         layout.addWidget(self.card_source)
 
@@ -494,6 +546,7 @@ class MP4AutoWorkspace(QWidget):
 
         self.scroll.setWidget(content)
         r_layout.addWidget(self.scroll, 1)
+        self._sync_watch_status_badge(False)
 
     def _load_saved_settings(self) -> None:
         if not self.db:
@@ -542,6 +595,7 @@ class MP4AutoWorkspace(QWidget):
             pass
         finally:
             self._loading_settings = False
+        self._sync_watch_status_badge(self.chk_auto_watch.isChecked())
 
     def _refresh_watch_profiles_combo(self) -> None:
         if not hasattr(self, "combo_watch_profiles"):
@@ -636,12 +690,25 @@ class MP4AutoWorkspace(QWidget):
         except Exception:
             pass
 
+    def _sync_watch_status_badge(self, enabled: bool) -> None:
+        if not hasattr(self, "badge_watch_status"):
+            return
+        self.badge_watch_status.set_status("completed" if enabled else "queued")
+        self.badge_watch_status.setText("  WATCH: ON  " if enabled else "  WATCH: OFF  ")
+        interval = int(self.spin_watch_interval_sec.value()) if hasattr(self, "spin_watch_interval_sec") else 5
+        self.badge_watch_status.setToolTip(
+            f"Watch Auto-Pilot is ON (polling every {interval}s) — synced with Hub"
+            if enabled
+            else "Watch Auto-Pilot is OFF — synced with Hub"
+        )
+
     def set_watch_mode(self, enabled: bool) -> None:
         """Enable or disable Watch Auto-Pilot cleanly."""
         self.chk_auto_watch.setChecked(bool(enabled))
 
     def _on_watch_interval_changed(self, value: int) -> None:
         self._watch_timer.setInterval(max(1, int(value)) * 1000)
+        self._sync_watch_status_badge(self.chk_auto_watch.isChecked())
         if not self._loading_settings and self.db:
             self.db.set_setting("mp4auto_watch_interval", str(int(value)))
 
@@ -652,8 +719,10 @@ class MP4AutoWorkspace(QWidget):
             self._watch_timer.start()
         else:
             self._watch_timer.stop()
+        self._sync_watch_status_badge(bool(enabled))
         if not self._loading_settings:
             self._save_settings()
+        self.watch_status_changed.emit(bool(enabled))
 
     def _watch_tick(self) -> None:
         if getattr(self, "_disposed", False) or self._is_running:
@@ -737,6 +806,7 @@ class MP4AutoWorkspace(QWidget):
 
     def update_theme_ui(self, theme_name: str) -> None:
         sync_compat_theme_widgets(self.combo_theme, self.btn_theme_toggle, theme_name)
+        self._sync_watch_status_badge(self.chk_auto_watch.isChecked())
 
     def apply_theme(self, theme_name: str) -> None:
         self.update_theme_ui(theme_name)
@@ -804,6 +874,58 @@ class MP4AutoWorkspace(QWidget):
                 self.bridge.scan_failed.emit(str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _set_diff_preview_expanded(self, expanded: bool) -> None:
+        self.diff_preview_panel.setVisible(bool(expanded))
+        self.btn_toggle_diff_preview.blockSignals(True)
+        self.btn_toggle_diff_preview.setChecked(bool(expanded))
+        self.btn_toggle_diff_preview.setText("▾ Live Folder Diff Preview" if expanded else "▸ Live Folder Diff Preview")
+        self.btn_toggle_diff_preview.blockSignals(False)
+
+    def _toggle_diff_preview(self, checked: Optional[bool] = None) -> None:
+        show = self.diff_preview_panel.isHidden() if checked is None else bool(checked)
+        self._set_diff_preview_expanded(show)
+        if show and self.table_diff_preview.rowCount() == 0:
+            folder = self.folder_edit.text().strip()
+            prefix = self.prefix_edit.text().strip()
+            if folder and prefix and os.path.isdir(folder):
+                self.refresh_diff_preview()
+
+    def refresh_diff_preview(self) -> List[Dict[str, Any]]:
+        """Populate the Live Folder Diff Preview table via non-mutating engine dry-run."""
+        folder = self.folder_edit.text().strip()
+        prefix = self.prefix_edit.text().strip()
+        target_dur = self.target_edit.text().strip() or "30"
+        cycles = int(self.spin_cycles.value())
+        max_keep = self.spin_max_keep.value() if self.chk_max_keep.isChecked() else None
+
+        plan = self.engine.preview_next_batch(
+            folder=folder,
+            prefix=prefix,
+            target_duration=target_dur,
+            cycles=cycles,
+            max_keep_mp4s=max_keep,
+        )
+        self._set_diff_preview_expanded(True)
+        self.table_diff_preview.setRowCount(0)
+        for row_idx, item in enumerate(plan):
+            self.table_diff_preview.insertRow(row_idx)
+            sources = ", ".join(item.get("source_files") or [])
+            out_name = str(item.get("planned_output_name") or "--")
+            cum_sec = float(item.get("cumulative_seconds") or 0.0)
+            status = str(item.get("status") or "")
+            self.table_diff_preview.setItem(row_idx, 0, QTableWidgetItem(sources))
+            self.table_diff_preview.setItem(row_idx, 1, QTableWidgetItem(out_name))
+            self.table_diff_preview.setItem(row_idx, 2, QTableWidgetItem(f"{cum_sec:.3f}s"))
+            self.table_diff_preview.setItem(row_idx, 3, QTableWidgetItem(status))
+
+        if plan:
+            last = plan[-1]
+            target_lbl = last.get("planned_output_name") or last.get("status")
+            self.lbl_diff_summary.setText(f"Planned {len(plan)} cycle(s) -> {target_lbl}")
+        else:
+            self.lbl_diff_summary.setText("No matching MP4 batch ready in selected folder.")
+        return plan
 
     def _on_scan_finished(self, res: MP4ScanResult) -> None:
         if getattr(self, "_disposed", False):
