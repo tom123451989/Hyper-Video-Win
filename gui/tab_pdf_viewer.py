@@ -18,6 +18,7 @@ from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QPixmap, QPixmapCache, QShortcut
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -53,6 +54,7 @@ from core.pdf_thumbs_engine import (
     build_pdf_pixmap_cache_key,
     compute_thumb_size,
     export_pdf_page_subset,
+    extract_pdf_page_text,
     merge_pdfs_rendered,
     normalize_pdf_path,
     parse_page_range_expr,
@@ -566,6 +568,11 @@ class PdfViewerWorkspace(QWidget):
         self.btn_dual_page.toggled.connect(self._on_dual_page_toggled)
         cl.addWidget(self.btn_dual_page)
 
+        self.btn_copy_page_text = QPushButton("📋 Copy Page Text")
+        self.btn_copy_page_text.setToolTip("Copy all extracted text from the active PDF page to clipboard")
+        self.btn_copy_page_text.clicked.connect(self.copy_current_page_text)
+        cl.addWidget(self.btn_copy_page_text)
+
         btn_clear = QPushButton("Clear")
         btn_clear.clicked.connect(self._on_clear)
         cl.addWidget(btn_clear)
@@ -626,7 +633,18 @@ class PdfViewerWorkspace(QWidget):
         self.grid_layout.setContentsMargins(8, 8, 8, 8)
         self.grid_layout.setSpacing(10)
         self.scroll.setWidget(self.grid_host)
-        vl.addWidget(self.scroll)
+        vl.addWidget(self.scroll, 1)
+
+        self.page_jump_strip = QListWidget()
+        self.page_jump_strip.setFlow(QListWidget.LeftToRight)
+        self.page_jump_strip.setWrapping(False)
+        self.page_jump_strip.setUniformItemSizes(True)
+        self.page_jump_strip.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.page_jump_strip.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.page_jump_strip.setFixedHeight(40)
+        self.page_jump_strip.setToolTip("Quick page jump strip")
+        self.page_jump_strip.itemClicked.connect(self._on_jump_strip_clicked)
+        vl.addWidget(self.page_jump_strip)
         splitter.addWidget(view_card)
 
         # Collapsible Bookmarks & Notes side panel
@@ -721,6 +739,8 @@ class PdfViewerWorkspace(QWidget):
         self._search_timer.stop()
         self._pump_timer.stop()
         self._render_queue.clear()
+        self._search_matches.clear()
+        self._search_match_idx = -1
         self._current_pdf_path = ""
         try:
             self.doc.close()
@@ -816,6 +836,8 @@ class PdfViewerWorkspace(QWidget):
     def _clear_grid(self) -> None:
         self._tiles.clear()
         self._render_queue.clear()
+        if hasattr(self, "page_jump_strip"):
+            self.page_jump_strip.clear()
         while self.grid_layout.count():
             it = self.grid_layout.takeAt(0)
             if it.widget():
@@ -895,18 +917,30 @@ class PdfViewerWorkspace(QWidget):
 
         pdf_path = self._current_pdf_path
         tokens = get_theme_tokens(self._theme_name)
+        if hasattr(self, "page_jump_strip"):
+            self.page_jump_strip.blockSignals(True)
+            self.page_jump_strip.clear()
         for idx in range(total):
             pt = self.doc.pagePointSize(idx)
             tw, th = compute_thumb_size(pt.width(), pt.height(), render_w)
             tile = PdfPageTile(idx, tw, th, parent=self.grid_host)
             tile.apply_theme(tokens)
             tile.clicked.connect(self._open_page_inspector)
-            tile.set_bookmarked(bool(pdf_path and self.bookmarks_store.has_bookmark(pdf_path, idx)))
+            is_bm = bool(pdf_path and self.bookmarks_store.has_bookmark(pdf_path, idx))
+            tile.set_bookmarked(is_bm)
             cached = self.cache.get(idx)
             if cached is not None:
                 tile.set_thumbnail(cached)
             self._tiles[idx] = tile
             self.grid_layout.addWidget(tile, idx // cols, idx % cols, Qt.AlignTop | Qt.AlignHCenter)
+            if hasattr(self, "page_jump_strip"):
+                jp_item = QListWidgetItem(f"p.{idx + 1}{' 🔖' if is_bm else ''}")
+                jp_item.setData(Qt.UserRole, idx)
+                self.page_jump_strip.addItem(jp_item)
+        if hasattr(self, "page_jump_strip"):
+            if total > 0:
+                self.page_jump_strip.setCurrentRow(max(0, min(total - 1, self._current_page_idx)))
+            self.page_jump_strip.blockSignals(False)
 
         self._update_tile_highlights()
         # Render eager initial batch immediately, then lazy visible queue
@@ -1075,6 +1109,13 @@ class PdfViewerWorkspace(QWidget):
         self.spin_bm_page.blockSignals(False)
         self._sync_bookmark_editor_for_page(clamped)
         self._update_tile_highlights()
+        if hasattr(self, "page_jump_strip") and self.page_jump_strip.count() > clamped:
+            self.page_jump_strip.blockSignals(True)
+            self.page_jump_strip.setCurrentRow(clamped)
+            item = self.page_jump_strip.item(clamped)
+            if item is not None:
+                self.page_jump_strip.scrollToItem(item)
+            self.page_jump_strip.blockSignals(False)
         tile = self._tiles.get(clamped)
         if tile is not None:
             self.scroll.ensureWidgetVisible(tile, 20, 40)
@@ -1088,6 +1129,29 @@ class PdfViewerWorkspace(QWidget):
                 is_active=(idx == self._current_page_idx and self.doc.pageCount() > 0),
                 is_match=(idx in match_pages),
             )
+
+    def _on_jump_strip_clicked(self, item: QListWidgetItem) -> None:
+        if item is None:
+            return
+        page_idx = item.data(Qt.UserRole)
+        if page_idx is not None:
+            self._jump_to_page(int(page_idx))
+
+    def copy_current_page_text(self) -> str:
+        """Copy extracted text from the active PDF page to clipboard safely."""
+        if self.doc.pageCount() <= 0:
+            self.lbl_meta.setText("Open a PDF document before copying page text.")
+            return ""
+        page_idx = max(0, min(self.doc.pageCount() - 1, self._current_page_idx))
+        text = extract_pdf_page_text(self.doc, page_idx)
+        if not text:
+            self.lbl_meta.setText(f"Page {page_idx + 1} has no extractable text.")
+            return ""
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
+        self.lbl_meta.setText(f"Copied {len(text)} chars from Page {page_idx + 1}.")
+        return text
 
     # ------------------------------------------------------------------
     # Bookmarks & Notes Sidebar
@@ -1121,7 +1185,18 @@ class PdfViewerWorkspace(QWidget):
             self.list_bookmarks.addItem(item)
         for idx, tile in self._tiles.items():
             tile.set_bookmarked(idx in bm_pages)
+        if hasattr(self, "page_jump_strip"):
+            for i in range(self.page_jump_strip.count()):
+                it = self.page_jump_strip.item(i)
+                if it is not None:
+                    it.setText(f"p.{i + 1}{' 🔖' if i in bm_pages else ''}")
         self._sync_bookmark_editor_for_page(self._current_page_idx)
+
+    def _rebuild_global_bookmark_index(self) -> None:
+        try:
+            self.db.rebuild_global_search_index()
+        except Exception:
+            pass
 
     def _on_save_bookmark(self) -> None:
         pdf_path = self._current_pdf_path
@@ -1130,6 +1205,7 @@ class PdfViewerWorkspace(QWidget):
         page_idx = max(0, min(self.doc.pageCount() - 1, self.spin_bm_page.value() - 1))
         note = self.edit_bm_note.toPlainText().strip()
         self.bookmarks_store.add_or_update(pdf_path, page_idx, note)
+        self._rebuild_global_bookmark_index()
         self._current_page_idx = page_idx
         self._refresh_bookmarks_ui()
         self._update_tile_highlights()
@@ -1140,6 +1216,7 @@ class PdfViewerWorkspace(QWidget):
             return
         page_idx = max(0, min(self.doc.pageCount() - 1, self.spin_bm_page.value() - 1))
         self.bookmarks_store.remove(pdf_path, page_idx)
+        self._rebuild_global_bookmark_index()
         self._refresh_bookmarks_ui()
         self._update_tile_highlights()
 

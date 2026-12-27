@@ -7,15 +7,146 @@ smart audio mute defaults, and SQLite state persistence.
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 import html
 import json
+import math
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlparse
 
 ACTIVE_POOL_CAP = 48
 MAX_PLAYER_COUNT = 10000
 MAX_RECENT_SOURCES = 15
+MIN_PLAYBACK_RATE = 0.25
+MAX_PLAYBACK_RATE = 4.0
+VL1_SPEED_PRESETS: Tuple[float, ...] = (0.25, 0.5, 1.0, 1.25, 1.5, 2.0, 4.0)
+VL1_SCENES_SETTING_KEY = "vl1_scenes_json"
+
+
+def clamp_playback_rate(rate: Any) -> float:
+    """Clamp global VL1 playback speed safely into [0.25, 4.0]."""
+    try:
+        val = float(rate)
+        if not math.isfinite(val):
+            return 1.0
+    except Exception:
+        return 1.0
+    return round(max(MIN_PLAYBACK_RATE, min(MAX_PLAYBACK_RATE, val)), 2)
+
+
+def clamp_sync_position_pct(pct: Any) -> float:
+    """Clamp synchronized scrub target percentage safely into [0.0, 100.0]."""
+    try:
+        val = float(pct)
+        if not math.isfinite(val):
+            return 0.0
+    except Exception:
+        return 0.0
+    return round(max(0.0, min(100.0, val)), 2)
+
+
+@dataclass
+class Vl1Scene:
+    """Multi-tile synced scene preset for VL1 Grid Player."""
+
+    name: str
+    source_type: str = "none"
+    source_value: str = ""
+    player_count: int = 4
+    playback_rate: float = 1.0
+    sync_position_pct: float = 0.0
+    repeat_all: bool = False
+    muted_all: bool = False
+    ab_enabled: bool = False
+    ab_a: float = 0.0
+    ab_b: float = 0.0
+    updated_at: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["name"] = str(self.name or "").strip() or "VL1 Scene"
+        d["player_count"] = max(1, min(MAX_PLAYER_COUNT, int(self.player_count or 4)))
+        d["playback_rate"] = clamp_playback_rate(self.playback_rate)
+        d["sync_position_pct"] = clamp_sync_position_pct(self.sync_position_pct)
+        d["ab_a"] = max(0.0, float(self.ab_a or 0.0))
+        d["ab_b"] = max(0.0, float(self.ab_b or 0.0))
+        if not d["updated_at"]:
+            d["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        return d
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Vl1Scene":
+        return cls(
+            name=str(data.get("name") or "").strip() or "VL1 Scene",
+            source_type=str(data.get("source_type") or "none"),
+            source_value=str(data.get("source_value") or ""),
+            player_count=max(1, min(MAX_PLAYER_COUNT, int(data.get("player_count") or 4))),
+            playback_rate=clamp_playback_rate(data.get("playback_rate", 1.0)),
+            sync_position_pct=clamp_sync_position_pct(data.get("sync_position_pct", 0.0)),
+            repeat_all=bool(data.get("repeat_all", False)),
+            muted_all=bool(data.get("muted_all", False)),
+            ab_enabled=bool(data.get("ab_enabled", False)),
+            ab_a=float(data.get("ab_a") or 0.0),
+            ab_b=float(data.get("ab_b") or 0.0),
+            updated_at=str(data.get("updated_at") or ""),
+        )
+
+
+def _read_scenes_raw(db: Any, key: str) -> List[Dict[str, Any]]:
+    if db is None:
+        return []
+    if hasattr(db, "read_json_list_setting"):
+        return db.read_json_list_setting(key)
+    raw = db.get_setting(key, "") or ""
+    try:
+        parsed = json.loads(raw)
+        return [dict(item) for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
+def _write_scenes_raw(db: Any, key: str, items: List[Dict[str, Any]]) -> None:
+    if db is None:
+        return
+    if hasattr(db, "write_json_list_setting"):
+        db.write_json_list_setting(key, items)
+    else:
+        db.set_setting(key, json.dumps(items, ensure_ascii=False))
+
+
+def load_vl1_scenes(db: Any) -> List[Dict[str, Any]]:
+    """Load saved VL1 multi-tile synced scene presets from SQLite app_settings."""
+    out: List[Dict[str, Any]] = []
+    for row in _read_scenes_raw(db, VL1_SCENES_SETTING_KEY):
+        if str(row.get("name") or "").strip():
+            out.append(Vl1Scene.from_dict(row).to_dict())
+    return out
+
+
+def save_vl1_scene(db: Any, scene: Union[Vl1Scene, Dict[str, Any]]) -> Dict[str, Any]:
+    """Upsert a named VL1 scene preset into ``vl1_scenes_json`` and return the saved dict."""
+    model = scene if isinstance(scene, Vl1Scene) else Vl1Scene.from_dict(dict(scene or {}))
+    record = model.to_dict()
+    record["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    existing = [s for s in load_vl1_scenes(db) if s.get("name") != record["name"]]
+    existing.insert(0, record)
+    _write_scenes_raw(db, VL1_SCENES_SETTING_KEY, existing)
+    return dict(record)
+
+
+def delete_vl1_scene(db: Any, name: str) -> bool:
+    """Delete a saved VL1 scene preset by name; returns True if removed."""
+    target = str(name or "").strip()
+    if not target:
+        return False
+    scenes = load_vl1_scenes(db)
+    kept = [s for s in scenes if s.get("name") != target]
+    if len(kept) == len(scenes):
+        return False
+    _write_scenes_raw(db, VL1_SCENES_SETTING_KEY, kept)
+    return True
 
 _YT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{11}$")
 _YT_TIME_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?", re.IGNORECASE)
@@ -96,11 +227,15 @@ def build_vl1_grid_html(
     youtube_id: str = "",
     start_seconds: int = 0,
     dark_mode: bool = True,
+    playback_rate: float = 1.0,
+    sync_position_pct: float = 0.0,
 ) -> str:
     """Generate virtualized Chromium grid HTML supporting 1..10,000 video tiles cleanly."""
     count = max(1, min(MAX_PLAYER_COUNT, int(player_count)))
     if muted_all is None:
         muted_all = count > 4
+    rate = clamp_playback_rate(playback_rate)
+    scrub_pct = clamp_sync_position_pct(sync_position_pct)
 
     bg = "#0d121d" if dark_mode else "#f4f6fa"
     card_bg = "#161e2e" if dark_mode else "#ffffff"
@@ -118,6 +253,8 @@ def build_vl1_grid_html(
             "youtubeId": youtube_id,
             "startSeconds": int(start_seconds),
             "poolCap": ACTIVE_POOL_CAP,
+            "playbackRate": rate,
+            "syncPositionPct": scrub_pct,
         }
     )
 
@@ -189,6 +326,8 @@ const CFG = {cfg_json};
 let globalPlay = false;
 let globalRepeat = !!CFG.repeatAll;
 let globalMuted = !!CFG.mutedAll;
+let globalPlaybackRate = CFG.playbackRate || 1.0;
+let globalSyncPct = CFG.syncPositionPct || 0.0;
 const activeSlots = new Set();
 const hydratedOrder = [];
 const tileSlots = new Map();
@@ -270,6 +409,7 @@ function hydrateSlot(idx) {{
           onReady: (ev) => {{
             if (globalMuted) ev.target.mute();
             else ev.target.unMute();
+            try {{ ev.target.setPlaybackRate(globalPlaybackRate); }} catch (e) {{}}
             if (globalPlay) ev.target.playVideo();
           }},
           onStateChange: (ev) => {{
@@ -290,7 +430,16 @@ function hydrateSlot(idx) {{
     v.playsInline = true;
     v.loop = globalRepeat;
     v.muted = globalMuted;
+    v.playbackRate = globalPlaybackRate;
     v.src = CFG.mediaUrl;
+    v.addEventListener('loadedmetadata', () => {{
+      try {{
+        v.playbackRate = globalPlaybackRate;
+        if (globalSyncPct > 0 && v.duration && isFinite(v.duration)) {{
+          v.currentTime = (globalSyncPct / 100.0) * v.duration;
+        }}
+      }} catch (e) {{}}
+    }});
     v.onerror = () => {{
       window.__vl1LastMediaError = 'Media decode failed — remote link may require local FFmpeg cache.';
     }};
@@ -393,6 +542,33 @@ window.vl1SetMutedAll = function(on) {{
     try {{ if (globalMuted) p.mute(); else p.unMute(); }} catch (e) {{}}
   }});
 }};
+
+window.vl1SetPlaybackRate = function(rate) {{
+  globalPlaybackRate = Math.max(0.25, Math.min(4.0, Number(rate) || 1.0));
+  document.querySelectorAll('video').forEach((v) => {{
+    try {{ v.playbackRate = globalPlaybackRate; }} catch (e) {{}}
+  }});
+  ytPlayers.forEach((p) => {{
+    try {{ p.setPlaybackRate(globalPlaybackRate); }} catch (e) {{}}
+  }});
+}};
+
+window.vl1SyncScrub = function(pct) {{
+  globalSyncPct = Math.max(0, Math.min(100, Number(pct) || 0));
+  document.querySelectorAll('video').forEach((v) => {{
+    try {{
+      if (v.duration && isFinite(v.duration)) {{
+        v.currentTime = (globalSyncPct / 100.0) * v.duration;
+      }}
+    }} catch (e) {{}}
+  }});
+  ytPlayers.forEach((p) => {{
+    try {{
+      const d = p.getDuration && p.getDuration();
+      if (d && isFinite(d)) p.seekTo((globalSyncPct / 100.0) * d, true);
+    }} catch (e) {{}}
+  }});
+}};
 </script>
 </body>
 </html>
@@ -408,6 +584,8 @@ class Vl1Engine:
         self.player_count: int = 4
         self.repeat_all: bool = False
         self.muted_all: bool = False
+        self.playback_rate: float = 1.0
+        self.sync_position_pct: float = 0.0
         self.recent_sources: List[Dict[str, str]] = []
         if state_dict:
             self.load_dict(state_dict)
@@ -423,6 +601,8 @@ class Vl1Engine:
             self.player_count = 4
         self.repeat_all = bool(data.get("repeat_all", False))
         self.muted_all = bool(data.get("muted_all", self.player_count > 4))
+        self.playback_rate = clamp_playback_rate(data.get("playback_rate", 1.0))
+        self.sync_position_pct = clamp_sync_position_pct(data.get("sync_position_pct", 0.0))
         self.recent_sources = [
             {"type": str(r.get("type", "local")), "value": str(r.get("value", ""))}
             for r in (data.get("recent_sources") or [])
@@ -436,6 +616,8 @@ class Vl1Engine:
             "player_count": int(self.player_count),
             "repeat_all": bool(self.repeat_all),
             "muted_all": bool(self.muted_all),
+            "playback_rate": float(self.playback_rate),
+            "sync_position_pct": float(self.sync_position_pct),
             "recent_sources": list(self.recent_sources[:MAX_RECENT_SOURCES]),
         }
 

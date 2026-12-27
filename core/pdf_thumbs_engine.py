@@ -250,6 +250,30 @@ class PdfBookmarksStore:
         return bool(bucket and int(page) in bucket)
 
 
+def extract_pdf_page_text(doc: Any, page_idx: int) -> str:
+    """Safely extract normalized text from a single 0-based page of a QPdfDocument."""
+    if doc is None:
+        return ""
+    try:
+        page_count = int(doc.pageCount())
+        idx = int(page_idx)
+    except Exception:
+        return ""
+    if idx < 0 or idx >= page_count:
+        return ""
+    get_all_text = getattr(doc, "getAllText", None)
+    if not callable(get_all_text):
+        return ""
+    try:
+        sel = get_all_text(idx)
+        if sel is None:
+            return ""
+        raw_text = sel.text() if callable(getattr(sel, "text", None)) else getattr(sel, "text", sel)
+        return " ".join(str(raw_text or "").split())
+    except Exception:
+        return ""
+
+
 def search_pdf_text_pages(doc: Any, query: str) -> List[Tuple[int, str]]:
     """Case-insensitively search all pages of a QPdfDocument, returning [(page_idx, snippet), ...]."""
     q = str(query or "").strip()
@@ -261,20 +285,12 @@ def search_pdf_text_pages(doc: Any, query: str) -> List[Tuple[int, str]]:
         return []
     if page_count <= 0:
         return []
-    get_all_text = getattr(doc, "getAllText", None)
-    if not callable(get_all_text):
-        return []
 
     q_lower = q.lower()
     matches: List[Tuple[int, str]] = []
     for page_idx in range(page_count):
-        try:
-            sel = get_all_text(page_idx)
-            if sel is None:
-                continue
-            raw_text = sel.text() if callable(getattr(sel, "text", None)) else getattr(sel, "text", sel)
-            clean_text = " ".join(str(raw_text or "").split())
-        except Exception:
+        clean_text = extract_pdf_page_text(doc, page_idx)
+        if not clean_text:
             continue
         pos = clean_text.lower().find(q_lower)
         if pos < 0:

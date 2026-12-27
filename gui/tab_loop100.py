@@ -13,7 +13,7 @@ import json
 import os
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -43,7 +43,12 @@ from core.loop100_engine import (
     DEFAULT_AUDIO_COUNT,
     MAX_AUDIO_COUNT,
     Loop100Engine,
+    Loop100Scene,
     build_loop100_html,
+    compute_effective_gain,
+    delete_loop100_scene,
+    load_loop100_scenes,
+    save_loop100_scene,
 )
 from core.native_media_backend import NativeAudioGridPanel, NativeAudioPool
 from gui.components import FluentCard, WorkerTaskRunner
@@ -84,6 +89,13 @@ class Loop100Workspace(QWidget):
         self._transcoding = False
         self._disposed = False
         self._runner = WorkerTaskRunner(self)
+        self._fade_factor: float = 1.0
+        self._fade_target: float = 1.0
+        self._fade_step: float = 0.08
+        self._fade_timer = QTimer(self)
+        self._fade_timer.setInterval(40)
+        self._fade_timer.timeout.connect(self._on_fade_tick)
+        self._scenes: list = []
 
         self._build_ui()
         self.reload_from_db()
@@ -201,6 +213,36 @@ class Loop100Workspace(QWidget):
         cl.addLayout(r_ab)
         self._playlists: list = []
 
+        # Row 4: Master Fade In/Out, Auto-Duck & Soundscape Scenes
+        r_fx = QHBoxLayout()
+        self.btn_fade_in = QPushButton("🌅 Fade In")
+        self.btn_fade_in.clicked.connect(self.start_fade_in)
+        r_fx.addWidget(self.btn_fade_in)
+
+        self.btn_fade_out = QPushButton("🌙 Fade Out")
+        self.btn_fade_out.clicked.connect(self.start_fade_out)
+        r_fx.addWidget(self.btn_fade_out)
+
+        self.chk_auto_duck = QCheckBox("Auto-Duck (35%)")
+        self.chk_auto_duck.toggled.connect(self._on_auto_duck_toggled)
+        r_fx.addWidget(self.chk_auto_duck)
+
+        r_fx.addWidget(QLabel("Soundscape:"))
+        self.combo_scenes = QComboBox()
+        self.combo_scenes.setMinimumWidth(150)
+        self.combo_scenes.addItem("-- Soundscape Scenes --", "")
+        self.combo_scenes.currentIndexChanged.connect(self._on_scene_selected)
+        r_fx.addWidget(self.combo_scenes, 1)
+
+        self.btn_save_scene = QPushButton("💾 Save Scene")
+        self.btn_save_scene.clicked.connect(self._save_scene_dialog)
+        r_fx.addWidget(self.btn_save_scene)
+
+        self.btn_delete_scene = QPushButton("Del Scene")
+        self.btn_delete_scene.clicked.connect(self._on_delete_scene)
+        r_fx.addWidget(self.btn_delete_scene)
+        cl.addLayout(r_fx)
+
         # 10 Batch-of-10 Range Buttons (Play X-Y / Pause X-Y)
         batch_grid = QGridLayout()
         batch_grid.setSpacing(6)
@@ -262,12 +304,17 @@ class Loop100Workspace(QWidget):
             self._load_audio(allow_transcode=False, autoplay=False)
 
     def play_all(self) -> None:
+        if not self._fade_timer.isActive() and self._fade_factor <= 0.0:
+            self._fade_factor = 1.0
+            self._apply_effective_volume()
         if self.is_native_audio_active():
             self.native_pool.play_all()
         else:
             self.viewport.run_js("window.loop100PlayAll && window.loop100PlayAll();")
 
     def pause_all(self) -> None:
+        if self._fade_timer.isActive():
+            self._fade_timer.stop()
         if self.is_native_audio_active():
             self.native_pool.pause_all()
         else:
@@ -381,6 +428,7 @@ class Loop100Workspace(QWidget):
 
     def dispose_workspace(self) -> None:
         self._disposed = True
+        self._fade_timer.stop()
         try:
             self.native_pool.dispose()
         except Exception:
@@ -420,12 +468,16 @@ class Loop100Workspace(QWidget):
         self.btn_loop.setChecked(self.engine.loop_enabled)
         self.btn_loop.setText("🔁 Loop: ON" if self.engine.loop_enabled else "🔁 Loop: OFF")
         self.btn_loop.blockSignals(False)
+        self.chk_auto_duck.blockSignals(True)
+        self.chk_auto_duck.setChecked(self.engine.auto_duck)
+        self.chk_auto_duck.blockSignals(False)
         self.native_pool.set_count(self.engine.player_count)
-        self.native_pool.set_volume(self.engine.volume_pct)
+        self._apply_effective_volume()
         self.native_pool.set_loop(self.engine.loop_enabled)
         self._sync_backend_view()
         self._refresh_recent()
         self._load_ab_and_playlists()
+        self._refresh_scenes_combo()
         self._dirty_audio = bool(self.engine.last_audio_path)
         self.btn_reload_audio.setVisible(False)
         if self.engine.last_audio_path:
@@ -447,6 +499,7 @@ class Loop100Workspace(QWidget):
             self._load_audio(allow_transcode=False, autoplay=False)
 
     def on_workspace_deactivated(self) -> None:
+        self._fade_timer.stop()
         self.native_pool.pause_all()
         self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();")
         self.flush_to_db()
@@ -483,13 +536,135 @@ class Loop100Workspace(QWidget):
         if self._activated and self.engine.last_audio_path and not self.is_native_audio_active():
             self._load_audio(allow_transcode=False, autoplay=False)
 
+    def _apply_effective_volume(self) -> int:
+        eff = compute_effective_gain(
+            self.engine.volume_pct,
+            fade_factor=self._fade_factor,
+            duck_active=self.engine.auto_duck,
+        )
+        self.native_pool.set_volume(eff)
+        if not self.is_native_audio_active():
+            self.viewport.run_js(f"window.loop100SetVolume && window.loop100SetVolume({eff});")
+        if eff != self.engine.volume_pct:
+            self.lbl_vol.setText(f"{self.engine.volume_pct}% → {eff}%")
+        else:
+            self.lbl_vol.setText(f"{self.engine.volume_pct}%")
+        return eff
+
     def _on_volume_changed(self, val: int) -> None:
         self.engine.volume_pct = int(val)
-        self.lbl_vol.setText(f"{val}%")
-        self.native_pool.set_volume(int(val))
-        if not self.is_native_audio_active():
-            self.viewport.run_js(f"window.loop100SetVolume && window.loop100SetVolume({int(val)});")
+        self._apply_effective_volume()
         self.flush_to_db()
+
+    def _on_auto_duck_toggled(self, checked: bool) -> None:
+        self.engine.auto_duck = bool(checked)
+        self._apply_effective_volume()
+        self.flush_to_db()
+
+    def start_fade_in(self) -> None:
+        """Ramp master output smoothly from 0% up to current volume setting."""
+        if self._disposed:
+            return
+        self._fade_factor = 0.0
+        self._fade_target = 1.0
+        self._apply_effective_volume()
+        if self.is_native_audio_active():
+            self.native_pool.play_all()
+        else:
+            self.viewport.run_js("window.loop100PlayAll && window.loop100PlayAll();")
+        self._fade_timer.start()
+
+    def start_fade_out(self) -> None:
+        """Ramp master output smoothly down to 0% and pause on completion."""
+        if self._disposed:
+            return
+        self._fade_target = 0.0
+        self._fade_timer.start()
+
+    def _on_fade_tick(self) -> None:
+        if self._disposed:
+            self._fade_timer.stop()
+            return
+        if self._fade_target > self._fade_factor:
+            self._fade_factor = min(1.0, self._fade_factor + self._fade_step)
+            self._apply_effective_volume()
+            if self._fade_factor >= 1.0:
+                self._fade_timer.stop()
+        else:
+            self._fade_factor = max(0.0, self._fade_factor - self._fade_step)
+            self._apply_effective_volume()
+            if self._fade_factor <= 0.0:
+                self._fade_timer.stop()
+                if self.is_native_audio_active():
+                    self.native_pool.pause_all()
+                else:
+                    self.viewport.run_js("window.loop100PauseAll && window.loop100PauseAll();")
+
+    def _refresh_scenes_combo(self) -> None:
+        self._scenes = load_loop100_scenes(self.db)
+        if not hasattr(self, "combo_scenes"):
+            return
+        self.combo_scenes.blockSignals(True)
+        self.combo_scenes.clear()
+        self.combo_scenes.addItem("-- Soundscape Scenes --", "")
+        for sc in self._scenes:
+            self.combo_scenes.addItem(
+                f"{sc['name']} ({sc['player_count']}x • {sc['volume_pct']}%)",
+                sc["name"],
+            )
+        self.combo_scenes.blockSignals(False)
+
+    def save_scene_preset(self, name: str) -> dict:
+        scene = Loop100Scene(
+            name=(name or "").strip() or "Soundscape Scene",
+            audio_path=self.engine.last_audio_path,
+            player_count=int(self.spin_count.value()),
+            volume_pct=int(self.slider_vol.value()),
+            loop_enabled=bool(self.btn_loop.isChecked()),
+            auto_duck=bool(self.chk_auto_duck.isChecked()),
+            ab_enabled=bool(self.chk_ab_loop.isChecked()),
+            ab_a=float(self.spin_ab_start.value()),
+            ab_b=float(self.spin_ab_end.value()),
+        )
+        saved = save_loop100_scene(self.db, scene)
+        self._refresh_scenes_combo()
+        idx = self.combo_scenes.findData(saved["name"])
+        if idx >= 0:
+            self.combo_scenes.blockSignals(True)
+            self.combo_scenes.setCurrentIndex(idx)
+            self.combo_scenes.blockSignals(False)
+        return saved
+
+    def apply_scene_preset(self, name: str) -> bool:
+        target = next((s for s in self._scenes if s.get("name") == name), None)
+        if target is None:
+            return False
+        self.spin_count.setValue(int(target.get("player_count") or DEFAULT_AUDIO_COUNT))
+        self.slider_vol.setValue(int(target.get("volume_pct", 100)))
+        self.btn_loop.setChecked(bool(target.get("loop_enabled", True)))
+        self.chk_auto_duck.setChecked(bool(target.get("auto_duck", False)))
+        self.chk_ab_loop.setChecked(bool(target.get("ab_enabled", False)))
+        self.spin_ab_start.setValue(float(target.get("ab_a") or 0.0))
+        self.spin_ab_end.setValue(float(target.get("ab_b") or 0.0))
+        audio_p = str(target.get("audio_path") or "")
+        if audio_p and os.path.isfile(audio_p):
+            self.open_file(audio_p)
+        return True
+
+    def _save_scene_dialog(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save Soundscape Scene", "Scene name:")
+        if ok and name.strip():
+            self.save_scene_preset(name.strip())
+
+    def _on_scene_selected(self, idx: int) -> None:
+        name = str(self.combo_scenes.itemData(idx) or "")
+        if name:
+            self.apply_scene_preset(name)
+
+    def _on_delete_scene(self) -> None:
+        name = str(self.combo_scenes.currentData() or "")
+        if name and delete_loop100_scene(self.db, name):
+            self._refresh_scenes_combo()
 
     def _on_loop_toggled(self, on: bool) -> None:
         self.engine.loop_enabled = bool(on)
@@ -511,7 +686,7 @@ class Loop100Workspace(QWidget):
 
         if self.is_native_audio_active():
             self.native_pool.set_count(self.engine.player_count)
-            self.native_pool.set_volume(self.engine.volume_pct)
+            self._apply_effective_volume()
             self.native_pool.set_loop(self.engine.loop_enabled)
             self.native_pool.set_source(src)
             if autoplay:
@@ -565,11 +740,16 @@ class Loop100Workspace(QWidget):
 
     def _render_audio(self, playable_path: str, orig_path: str, autoplay: bool) -> None:
         media_url = self.media_server.register_media(playable_path)
+        eff_vol = compute_effective_gain(
+            self.engine.volume_pct,
+            fade_factor=self._fade_factor,
+            duck_active=self.engine.auto_duck,
+        )
         html_doc = build_loop100_html(
             media_url=media_url,
             player_count=self.engine.player_count,
             loop_enabled=self.engine.loop_enabled,
-            volume_pct=self.engine.volume_pct,
+            volume_pct=eff_vol,
             autoplay_on_load=autoplay,
             dark_mode=self._dark,
         )

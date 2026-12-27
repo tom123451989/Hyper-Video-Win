@@ -6,6 +6,7 @@ import os
 import urllib.error
 import urllib.request
 
+import pytest
 from PIL import Image
 from PySide6.QtWidgets import QApplication
 
@@ -21,6 +22,11 @@ from gui.tab_settings import STARTUP_CHOICES
 
 def _app():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def qapp():
+    return _app()
 
 
 def test_vl1_url_parser_and_virtualized_html():
@@ -493,4 +499,234 @@ def test_pdfviewer4_workspace_search_bookmarks_ui(tmp_path, monkeypatch):
     finally:
         ws.dispose_workspace()
         ws.close()
+        db.close()
+
+
+def test_v7_viewer_and_grid_enhancements(qapp, tmp_path):
+    import json as _json
+    from PySide6.QtGui import QColor, QImage
+    from core.database import LOOP100_SCENES_SETTING_KEY, VL1_SCENES_SETTING_KEY, JobDatabase
+    from core.image_grid_engine import (
+        TILE_FILTER_PRESETS,
+        apply_tile_filter_image,
+        build_image_pixmap_cache_key,
+        resolve_tile_source_index,
+    )
+    from core.local_media_server import LocalMediaServer
+    from core.loop100_engine import (
+        compute_effective_gain,
+        delete_loop100_scene,
+        load_loop100_scenes,
+        save_loop100_scene,
+    )
+    from core.pdf_thumbs_engine import PdfBookmarksStore, normalize_pdf_path
+    from core.vl1_engine import (
+        Vl1Scene,
+        build_vl1_grid_html,
+        clamp_playback_rate,
+        clamp_sync_position_pct,
+        delete_vl1_scene,
+        load_vl1_scenes,
+        save_vl1_scene,
+    )
+    from core.workflow_pipeline import WorkflowPipeline, WorkflowRunner, WorkflowStep, build_default_db_handlers
+    from gui.tab_image_grid import ImageGridWorkspace
+    from gui.tab_loop100 import Loop100Workspace
+    from gui.tab_pdf_viewer import PdfViewerWorkspace
+    from gui.tab_vl1_grid import Vl1GridWorkspace
+
+    # 1. FTS5 PDF Bookmarks indexing per PDF + page
+    db = JobDatabase(str(tmp_path / "v7_viewers.db"))
+    srv = LocalMediaServer(db=db)
+    try:
+        pdf_a = tmp_path / "v7_manual.pdf"
+        _write_minimal_text_pdf(pdf_a, ["Chapter One Intro", "Quantum Flux Calibration", "Appendix Notes"])
+        bm_store = PdfBookmarksStore(db=db)
+        bm_store.add_or_update(str(pdf_a), 1, "Quantum calibration target")
+        bm_store.add_or_update(str(pdf_a), 2, "Final appendix checklist")
+        assert db.rebuild_global_search_index() >= 2
+
+        hits = db.search_global("Quantum")
+        norm_a = normalize_pdf_path(str(pdf_a))
+        bm_hits = [h for h in hits if h["app_key"] == "pdfviewer4" and h["kind"] == "PDF Bookmark"]
+        assert any(
+            h["target_id"] == f"{norm_a}#page=1"
+            and h["title"] == "v7_manual.pdf (p.2)"
+            and "Quantum calibration target" in h["snippet"]
+            for h in bm_hits
+        )
+
+        # 2. 500i Filters, Cache Keys, Multi-Source Strip & Bounded Cache
+        k_none = build_image_pixmap_cache_key(1, "a.png", 30)
+        k_warm = build_image_pixmap_cache_key(1, "a.png", 30, filter_mode="Warm")
+        k_mono = build_image_pixmap_cache_key(1, "a.png", 30, filter_mode="Mono")
+        assert k_none != k_warm != k_mono
+        assert [resolve_tile_source_index(i, 4) for i in range(6)] == [0, 1, 2, 3, 0, 1]
+        assert [resolve_tile_source_index(i, 9) for i in range(5)] == [0, 1, 2, 3, 0]
+
+        pil_src = Image.new("RGBA", (32, 32), (200, 100, 50, 255))
+        qimg_src = QImage(32, 32, QImage.Format_ARGB32)
+        qimg_src.fill(QColor(200, 100, 50, 255))
+        for mode in TILE_FILTER_PRESETS:
+            out_pil = apply_tile_filter_image(pil_src, mode)
+            out_qt = apply_tile_filter_image(qimg_src, mode)
+            assert out_pil is not None and out_pil.size == (32, 32)
+            assert isinstance(out_qt, QImage) and not out_qt.isNull()
+
+        img_files = []
+        for idx, col in enumerate(((220, 40, 40, 255), (40, 220, 40, 255), (40, 40, 220, 255), (220, 220, 40, 255), (220, 40, 220, 255))):
+            p = tmp_path / f"src_{idx}.png"
+            Image.new("RGBA", (48, 48), col).save(p)
+            img_files.append(str(p))
+
+        g500 = ImageGridWorkspace(db=db)
+        try:
+            g500.open_file(img_files[0])
+            g500.set_comparison_paths(img_files[:5])  # capped at 4
+            assert len(g500.engine.comparison_paths) == 4
+            for mode in TILE_FILTER_PRESETS:
+                idx = g500.combo_filter.findText(mode)
+                assert idx >= 0
+                g500.combo_filter.setCurrentIndex(idx)
+                qapp.processEvents()
+                assert len(g500.pixmap_cache) <= g500.pixmap_cache.max_items
+            collage_v7 = tmp_path / "collage_v7_multi.png"
+            g500.export_collage_image(str(collage_v7), target_width=640)
+            assert collage_v7.is_file() and collage_v7.stat().st_size > 200
+        finally:
+            g500.dispose_workspace()
+            g500.close()
+
+        # 3. VL1 Speed, Sync-Scrub & Scene Presets
+        assert clamp_playback_rate(0.05) == pytest.approx(0.25)
+        assert clamp_playback_rate(8.0) == pytest.approx(4.0)
+        assert clamp_playback_rate(1.5) == pytest.approx(1.5)
+        assert clamp_sync_position_pct(-5) == pytest.approx(0.0)
+        assert clamp_sync_position_pct(150) == pytest.approx(100.0)
+
+        vl1_html = build_vl1_grid_html("local", "/media/v", player_count=4, playback_rate=2.0, sync_position_pct=42.5)
+        assert '"playbackRate": 2.0' in vl1_html
+        assert '"syncPositionPct": 42.5' in vl1_html
+
+        scene_a = Vl1Scene(
+            name="Studio 9x Fast",
+            source_type="url",
+            source_value="https://example.com/demo.mp4",
+            player_count=9,
+            playback_rate=1.5,
+            sync_position_pct=25.0,
+            repeat_all=True,
+            muted_all=True,
+        )
+        save_vl1_scene(db, scene_a)
+        loaded_vl1 = load_vl1_scenes(db)
+        assert len(loaded_vl1) == 1 and loaded_vl1[0]["name"] == "Studio 9x Fast"
+        assert db.get_setting(VL1_SCENES_SETTING_KEY)
+
+        vl1 = Vl1GridWorkspace(db=db, media_server=srv)
+        try:
+            vl1.spin_count.setValue(9)
+            speed_idx = vl1.combo_speed.findData(2.0)
+            assert speed_idx >= 0
+            vl1.combo_speed.setCurrentIndex(speed_idx)
+            vl1.slider_sync_scrub.setValue(40)
+            assert vl1.engine.playback_rate == pytest.approx(2.0)
+            assert vl1.engine.sync_position_pct == pytest.approx(40.0)
+            vl1.save_scene_preset("My VL1 Scene")
+            assert any(s["name"] == "My VL1 Scene" for s in load_vl1_scenes(db))
+            assert vl1.apply_scene_preset("Studio 9x Fast") is True
+            assert vl1.engine.player_count == 9
+            assert vl1.engine.playback_rate == pytest.approx(1.5)
+            assert delete_vl1_scene(db, "My VL1 Scene") is True
+        finally:
+            vl1.dispose_workspace()
+            vl1.close()
+
+        # 4. Loop100 Fade/Duck Math, Soundscape Scenes & WorkflowPipeline Alignment
+        assert compute_effective_gain(100) == 100
+        assert compute_effective_gain(100, fade_factor=0.5) == 50
+        assert compute_effective_gain(100, fade_factor=1.0, duck_active=True, duck_ratio=0.35) == 35
+        assert compute_effective_gain(80, fade_factor=0.5, duck_active=True, duck_ratio=0.5) == 20
+        assert compute_effective_gain(150, fade_factor=2.0) == 100
+
+        save_loop100_scene(
+            db,
+            {
+                "name": "Deep Drone",
+                "audio_path": "",
+                "player_count": 24,
+                "volume_pct": 70,
+                "loop_enabled": True,
+                "auto_duck": True,
+            },
+        )
+        l100_scenes = load_loop100_scenes(db)
+        assert len(l100_scenes) == 1 and l100_scenes[0]["player_count"] == 24
+        assert db.get_setting(LOOP100_SCENES_SETTING_KEY)
+
+        wf = WorkflowPipeline(
+            id="wf_loop_v7",
+            name="Apply Loop Scene",
+            steps=[
+                WorkflowStep(
+                    kind="loop100_scene",
+                    params={"player_count": 18, "volume_pct": 65, "loop_enabled": False},
+                )
+            ],
+        )
+        res = WorkflowRunner.run_pipeline(wf, handlers=build_default_db_handlers(db))
+        assert res.success is True
+        l100_state = _json.loads(db.get_setting("loop100_state"))
+        assert l100_state["player_count"] == 18 and l100_state["volume_pct"] == 65
+
+        l100 = Loop100Workspace(db=db, media_server=srv)
+        try:
+            l100.slider_vol.setValue(80)
+            l100.chk_auto_duck.setChecked(True)
+            assert l100.native_pool.volume_pct == compute_effective_gain(80, 1.0, duck_active=True)
+            l100.start_fade_in()
+            for _ in range(15):
+                l100._on_fade_tick()
+            assert l100.native_pool.volume_pct == compute_effective_gain(80, 1.0, duck_active=True)
+            l100.start_fade_out()
+            for _ in range(15):
+                l100._on_fade_tick()
+            assert l100.native_pool.volume_pct == 0
+            l100.save_scene_preset("Evening Ambient")
+            assert any(s["name"] == "Evening Ambient" for s in load_loop100_scenes(db))
+            assert l100.apply_scene_preset("Deep Drone") is True
+            assert l100.engine.player_count == 24
+            assert delete_loop100_scene(db, "Evening Ambient") is True
+        finally:
+            l100.dispose_workspace()
+            l100.close()
+
+        # 5. PDFViewer4 Copy Page Text, Bottom Jump Strip & Bookmark FTS5 Sync
+        pdf_ws = PdfViewerWorkspace(db=db)
+        try:
+            # Empty doc copy is safe and returns ""
+            assert pdf_ws.copy_current_page_text() == ""
+            pdf_ws.open_file(str(pdf_a))
+            assert pdf_ws.page_jump_strip.count() == 3
+            pdf_ws._jump_to_page(1)
+            assert pdf_ws.page_jump_strip.currentRow() == 1
+            pdf_ws._on_jump_strip_clicked(pdf_ws.page_jump_strip.item(2))
+            assert pdf_ws._current_page_idx == 2
+            pdf_ws._jump_to_page(1)
+            copied = pdf_ws.copy_current_page_text()
+            assert "Quantum" in copied
+            assert "Quantum" in (qapp.clipboard().text() or "")
+
+            pdf_ws.spin_bm_page.setValue(3)
+            pdf_ws.edit_bm_note.setPlainText("UniqueZetaBookmarkToken")
+            pdf_ws.btn_bm_save.click()
+            zeta_hits = db.search_global("UniqueZetaBookmarkToken")
+            assert any(h["target_id"] == f"{norm_a}#page=2" for h in zeta_hits)
+        finally:
+            pdf_ws.dispose_workspace()
+            assert len(pdf_ws.cache) == 0
+            assert pdf_ws.page_jump_strip.count() == 0
+            pdf_ws.close()
+    finally:
+        srv.shutdown()
         db.close()

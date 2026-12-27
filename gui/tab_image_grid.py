@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Optional
+from typing import List, Optional, Sequence
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPixmapCache
@@ -35,11 +35,15 @@ from core.image_grid_engine import (
     ImageGridEngine,
     ImagePixmapLruCache,
     MAX_CACHED_IMAGES,
+    MAX_COMPARISON_SOURCES,
     MAX_COPY_COUNT,
     MAX_PIXMAP_CACHE_KB,
+    TILE_FILTER_PRESETS,
+    apply_tile_filter_image,
     build_image_pixmap_cache_key,
     compute_cover_crop_rect,
     compute_grid_geometry,
+    resolve_tile_source_index,
 )
 from gui.components import FluentCard
 from gui.theme import is_dark_theme
@@ -48,18 +52,68 @@ from gui.web_host import create_compat_chrome_proxies, sync_compat_theme_widgets
 SETTINGS_KEY = "imagegrid500_state"
 
 
+def _paint_tile_grid(
+    painter: QPainter,
+    tile_pixmaps: Sequence[QPixmap],
+    copy_count: int,
+    cols: int,
+    tile_px: int,
+    gap: int,
+    pad: int,
+    show_border: bool,
+    filter_mode: str,
+    visible_top: Optional[int] = None,
+    visible_bottom: Optional[int] = None,
+) -> None:
+    """Paint ``copy_count`` tiles evenly cycling across ``tile_pixmaps`` with optional border."""
+    step = tile_px + gap
+    num_sources = len(tile_pixmaps)
+    rounded = filter_mode == "Rounded Card"
+    radius = max(3, tile_px // 6)
+    for i in range(copy_count):
+        row = i // cols
+        col = i % cols
+        x = pad + col * step
+        y = pad + row * step
+        if visible_top is not None and y + tile_px < visible_top:
+            continue
+        if visible_bottom is not None and y > visible_bottom:
+            continue
+        pm = tile_pixmaps[resolve_tile_source_index(i, num_sources)]
+        painter.drawPixmap(x, y, pm)
+        if show_border:
+            if rounded:
+                painter.drawRoundedRect(x, y, tile_px - 1, tile_px - 1, radius, radius)
+            else:
+                painter.drawRect(x, y, tile_px - 1, tile_px - 1)
+
+
 class ImageGridCanvas(QWidget):
-    """High-speed canvas painting up to 2,000 copies of a single cached tile pixmap."""
+    """High-speed canvas painting up to 2,000 copies of 1..4 cached filtered tile pixmaps."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._tile_pixmap: Optional[QPixmap] = None
+        self._tile_pixmaps: List[QPixmap] = []
         self._copy_count: int = DEFAULT_COPY_COUNT
         self._tile_size: int = DEFAULT_TILE_SIZE
         self._show_border: bool = True
+        self._filter_mode: str = "None"
         self._dark: bool = True
         self._gap: int = 5
         self._padding: int = 10
+
+    @staticmethod
+    def _prep_tile_pixmap(src_pixmap: QPixmap, tile_size: int, filter_mode: str) -> QPixmap:
+        cx, cy, cs, _ = compute_cover_crop_rect(src_pixmap.width(), src_pixmap.height())
+        cropped = src_pixmap.copy(cx, cy, cs, cs).scaled(
+            tile_size, tile_size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation
+        )
+        if filter_mode and filter_mode != "None":
+            filtered = apply_tile_filter_image(cropped, filter_mode)
+            if isinstance(filtered, QPixmap) and not filtered.isNull():
+                return filtered
+        return cropped
 
     def configure(
         self,
@@ -68,17 +122,29 @@ class ImageGridCanvas(QWidget):
         tile_size: int,
         show_border: bool,
         dark: bool,
+        extra_pixmaps: Sequence[QPixmap] = (),
+        filter_mode: str = "None",
+        tile_pixmaps: Optional[Sequence[QPixmap]] = None,
     ) -> None:
         self._copy_count = copy_count
         self._tile_size = tile_size
         self._show_border = show_border
+        self._filter_mode = str(filter_mode or "None")
         self._dark = dark
-        if src_pixmap is not None and not src_pixmap.isNull():
-            cx, cy, cs, _ = compute_cover_crop_rect(src_pixmap.width(), src_pixmap.height())
-            cropped = src_pixmap.copy(cx, cy, cs, cs)
-            self._tile_pixmap = cropped.scaled(tile_size, tile_size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        baked: List[QPixmap] = []
+        if tile_pixmaps is not None:
+            baked = [pm for pm in tile_pixmaps if pm is not None and not pm.isNull()][:MAX_COMPARISON_SOURCES]
         else:
-            self._tile_pixmap = None
+            candidates: List[QPixmap] = []
+            if src_pixmap is not None and not src_pixmap.isNull():
+                candidates.append(src_pixmap)
+            for pm in extra_pixmaps:
+                if pm is not None and not pm.isNull():
+                    candidates.append(pm)
+            for pm in candidates[:MAX_COMPARISON_SOURCES]:
+                baked.append(self._prep_tile_pixmap(pm, tile_size, self._filter_mode))
+        self._tile_pixmaps = baked
+        self._tile_pixmap = baked[0] if baked else None
         self.recompute_height()
         self.update()
 
@@ -93,28 +159,29 @@ class ImageGridCanvas(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        if self._tile_pixmap is None:
+        if not self._tile_pixmaps:
             painter.setPen(QColor("#94a3b8" if self._dark else "#475569"))
             painter.drawText(self.rect(), Qt.AlignCenter, "Upload an image above to generate 500 copies.")
             return
 
         w = max(200, self.width())
         cols, _, _ = compute_grid_geometry(w, self._copy_count, self._tile_size, gap=self._gap, padding=self._padding)
-        step = self._tile_size + self._gap
         border_col = QColor("#475569" if self._dark else "#333333")
         painter.setPen(QPen(border_col, 1))
         visible_rect = event.rect()
-
-        for i in range(self._copy_count):
-            row = i // cols
-            col = i % cols
-            x = self._padding + col * step
-            y = self._padding + row * step
-            if y + self._tile_size < visible_rect.top() or y > visible_rect.bottom():
-                continue
-            painter.drawPixmap(x, y, self._tile_pixmap)
-            if self._show_border:
-                painter.drawRect(x, y, self._tile_size - 1, self._tile_size - 1)
+        _paint_tile_grid(
+            painter,
+            self._tile_pixmaps,
+            self._copy_count,
+            cols,
+            self._tile_size,
+            self._gap,
+            self._padding,
+            self._show_border,
+            self._filter_mode,
+            visible_top=visible_rect.top(),
+            visible_bottom=visible_rect.bottom(),
+        )
 
 
 class ImageGridWorkspace(QWidget):
@@ -202,6 +269,31 @@ class ImageGridWorkspace(QWidget):
         btn_clear.clicked.connect(self._on_clear)
         cl.addWidget(btn_clear)
         ctrl_card.add_layout(cl)
+
+        # Row 2: Live Tile Filter Preset & Multi-Source Comparison Strip (up to 4 sources)
+        r2 = QHBoxLayout()
+        r2.setSpacing(10)
+        r2.addWidget(QLabel("Tile Filter:"))
+        self.combo_filter = QComboBox()
+        for preset in TILE_FILTER_PRESETS:
+            self.combo_filter.addItem(preset, preset)
+        self.combo_filter.currentIndexChanged.connect(self._on_filter_changed)
+        r2.addWidget(self.combo_filter)
+
+        self.btn_add_compare = QPushButton("➕ Compare Images (0/4)")
+        self.btn_add_compare.setToolTip("Mix up to 4 source images evenly across grid tiles")
+        self.btn_add_compare.clicked.connect(self._on_add_comparison_images)
+        r2.addWidget(self.btn_add_compare)
+
+        self.btn_clear_compare = QPushButton("Clear Compare")
+        self.btn_clear_compare.clicked.connect(self.clear_comparison_images)
+        r2.addWidget(self.btn_clear_compare)
+
+        self.lbl_compare = QLabel("Single source")
+        self.lbl_compare.setStyleSheet("font-size: 11px; color: #94a3b8;")
+        r2.addWidget(self.lbl_compare, 1)
+        ctrl_card.add_layout(r2)
+
         lay.addWidget(ctrl_card)
 
         self.lbl_meta = QLabel("No image loaded.")
@@ -281,6 +373,11 @@ class ImageGridWorkspace(QWidget):
         self.chk_border.blockSignals(True)
         self.chk_border.setChecked(self.engine.show_border)
         self.chk_border.blockSignals(False)
+        self.combo_filter.blockSignals(True)
+        f_idx = self.combo_filter.findText(self.engine.filter_mode)
+        self.combo_filter.setCurrentIndex(f_idx if f_idx >= 0 else 0)
+        self.combo_filter.blockSignals(False)
+        self._refresh_compare_status()
         self._refresh_recent_combo()
         if self.engine.last_image_path:
             self._load_image_file(self.engine.last_image_path, persist=False)
@@ -308,28 +405,138 @@ class ImageGridWorkspace(QWidget):
         if p:
             self._load_image_file(p, persist=True)
 
+    def _load_source_pixmap(self, path: str) -> Optional[QPixmap]:
+        if not path or not os.path.isfile(path):
+            return None
+        raw_key = build_image_pixmap_cache_key(id(self), path, 0, "None")
+        pm = self.pixmap_cache.get(raw_key)
+        if pm is None:
+            qpm = QPixmapCache.find(raw_key)
+            if qpm is not None and not qpm.isNull():
+                pm = qpm
+        if pm is None:
+            pm = QPixmap(path)
+        if pm.isNull():
+            return None
+        self.pixmap_cache.put(raw_key, pm)
+        QPixmapCache.insert(raw_key, pm)
+        self._qpixmap_cache_keys.add(raw_key)
+        return pm
+
+    def _get_or_build_tile_pixmap(self, path: str, tile_size: int, filter_mode: str) -> Optional[QPixmap]:
+        cache_key = build_image_pixmap_cache_key(id(self), path, tile_size, filter_mode)
+        cached = self.pixmap_cache.get(cache_key)
+        if cached is not None and not cached.isNull():
+            return cached
+        qpm = QPixmapCache.find(cache_key)
+        if qpm is not None and not qpm.isNull():
+            self.pixmap_cache.put(cache_key, qpm)
+            return qpm
+        src_pm = self._load_source_pixmap(path)
+        if src_pm is None:
+            return None
+        baked = ImageGridCanvas._prep_tile_pixmap(src_pm, tile_size, filter_mode)
+        self.pixmap_cache.put(cache_key, baked)
+        QPixmapCache.insert(cache_key, baked)
+        self._qpixmap_cache_keys.add(cache_key)
+        return baked
+
+    def _active_source_paths(self) -> List[str]:
+        paths: List[str] = []
+        for p in self.engine.comparison_paths:
+            if p and os.path.isfile(p) and p not in paths:
+                paths.append(p)
+        if self.engine.last_image_path and os.path.isfile(self.engine.last_image_path):
+            if not paths:
+                paths.append(self.engine.last_image_path)
+            elif self.engine.last_image_path not in paths and len(paths) < MAX_COMPARISON_SOURCES:
+                paths.insert(0, self.engine.last_image_path)
+        return paths[:MAX_COMPARISON_SOURCES]
+
+    def _refresh_compare_status(self) -> None:
+        cnt = len(self.engine.comparison_paths)
+        self.btn_add_compare.setText(f"➕ Compare Images ({cnt}/{MAX_COMPARISON_SOURCES})")
+        if cnt <= 1:
+            self.lbl_compare.setText("Single source" if cnt == 0 else f"Compare: {os.path.basename(self.engine.comparison_paths[0])}")
+        else:
+            names = ", ".join(os.path.basename(p) for p in self.engine.comparison_paths)
+            self.lbl_compare.setText(f"Strip ({cnt}): {names}")
+
+    def set_comparison_paths(self, paths: Sequence[str]) -> None:
+        """Set up to 4 comparison image paths evenly mixed across grid tiles."""
+        clean: List[str] = []
+        for p in paths or ():
+            ps = str(p or "").strip()
+            if ps and os.path.isfile(ps) and ps not in clean:
+                clean.append(ps)
+            if len(clean) >= MAX_COMPARISON_SOURCES:
+                break
+        self.engine.comparison_paths = clean
+        if clean and not self.engine.last_image_path:
+            self.engine.last_image_path = clean[0]
+            self._src_pixmap = self._load_source_pixmap(clean[0])
+        self._refresh_compare_status()
+        self.flush_to_db()
+        self._repaint_canvas()
+
+    def add_comparison_image(self, path: str) -> None:
+        """Append one image to the Multi-Source Comparison Strip (max 4)."""
+        if not path or not os.path.isfile(path):
+            return
+        current = list(self.engine.comparison_paths)
+        if not current and self.engine.last_image_path and os.path.isfile(self.engine.last_image_path):
+            current.append(self.engine.last_image_path)
+        if path not in current and len(current) < MAX_COMPARISON_SOURCES:
+            current.append(path)
+        self.set_comparison_paths(current)
+
+    def clear_comparison_images(self) -> None:
+        """Reset comparison strip back to single active source."""
+        self.engine.comparison_paths = []
+        self._refresh_compare_status()
+        self.flush_to_db()
+        self._repaint_canvas()
+
+    def _on_add_comparison_images(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select up to 4 Comparison Images",
+            "",
+            "Images (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.ico)",
+        )
+        if not paths:
+            return
+        merged = list(self.engine.comparison_paths)
+        if not merged and self.engine.last_image_path and os.path.isfile(self.engine.last_image_path):
+            merged.append(self.engine.last_image_path)
+        for p in paths:
+            if p and p not in merged and len(merged) < MAX_COMPARISON_SOURCES:
+                merged.append(p)
+        self.set_comparison_paths(merged)
+
+    def _on_filter_changed(self) -> None:
+        new_mode = str(self.combo_filter.currentText() or "None")
+        if new_mode not in TILE_FILTER_PRESETS:
+            new_mode = "None"
+        self.engine.filter_mode = new_mode
+        self._clear_pixmap_caches()
+        if self.engine.last_image_path and os.path.isfile(self.engine.last_image_path):
+            self._src_pixmap = self._load_source_pixmap(self.engine.last_image_path)
+        self.flush_to_db()
+        self._repaint_canvas()
+
     def _load_image_file(self, path: str, persist: bool, show_error_dialog: bool = True) -> None:
         if not os.path.isfile(path):
             self._src_pixmap = None
             self.lbl_meta.setText(f"Saved file not found: {path}")
             self._repaint_canvas()
             return
-        cache_key = build_image_pixmap_cache_key(id(self), path, 0)
-        pm = self.pixmap_cache.get(cache_key)
+        pm = self._load_source_pixmap(path)
         if pm is None:
-            qpm = QPixmapCache.find(cache_key)
-            if qpm is not None and not qpm.isNull():
-                pm = qpm
-        if pm is None:
-            pm = QPixmap(path)
-        if pm.isNull():
             self.lbl_meta.setText(f"Could not decode image: {os.path.basename(path)}")
             if show_error_dialog:
                 QMessageBox.warning(self, "Invalid Image", f"Could not decode image:\n{path}")
             return
-        self.pixmap_cache.put(cache_key, pm)
-        QPixmapCache.insert(cache_key, pm)
-        self._qpixmap_cache_keys.add(cache_key)
         self._src_pixmap = pm
         self.lbl_meta.setText(
             f"Loaded: {os.path.basename(path)} ({pm.width()}×{pm.height()}px) — showing {self.engine.copy_count} copies ({self.engine.tile_size}×{self.engine.tile_size}px)"
@@ -354,19 +561,33 @@ class ImageGridWorkspace(QWidget):
 
     def _on_clear(self) -> None:
         self.engine.last_image_path = ""
+        self.engine.comparison_paths = []
         self._src_pixmap = None
         self._clear_pixmap_caches()
+        self._refresh_compare_status()
         self.lbl_meta.setText("Cleared.")
         self._repaint_canvas()
         self.flush_to_db()
 
     def _repaint_canvas(self) -> None:
+        paths = self._active_source_paths()
+        baked: List[QPixmap] = []
+        for p in paths:
+            tile_pm = self._get_or_build_tile_pixmap(p, self.engine.tile_size, self.engine.filter_mode)
+            if tile_pm is not None:
+                baked.append(tile_pm)
+        if not baked and self._src_pixmap is not None and not self._src_pixmap.isNull():
+            baked.append(
+                ImageGridCanvas._prep_tile_pixmap(self._src_pixmap, self.engine.tile_size, self.engine.filter_mode)
+            )
         self.canvas.configure(
             self._src_pixmap,
             copy_count=self.engine.copy_count,
             tile_size=self.engine.tile_size,
             show_border=self.engine.show_border,
             dark=self._dark,
+            filter_mode=self.engine.filter_mode,
+            tile_pixmaps=baked,
         )
 
     def export_collage_image(self, output_path: str, target_width: int = 3840) -> str:
@@ -394,22 +615,31 @@ class ImageGridWorkspace(QWidget):
             img_w = pad * 2 + cols * tile_px + max(0, cols - 1) * gap
             img_h = pad * 2 + rows * tile_px + max(0, rows - 1) * gap
 
-        cx, cy, cs, _ = compute_cover_crop_rect(self._src_pixmap.width(), self._src_pixmap.height())
-        cropped = self._src_pixmap.copy(cx, cy, cs, cs).scaled(tile_px, tile_px, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        paths = self._active_source_paths()
+        baked_tiles: List[QPixmap] = []
+        for p in paths:
+            src_pm = self._load_source_pixmap(p)
+            if src_pm is not None and not src_pm.isNull():
+                baked_tiles.append(ImageGridCanvas._prep_tile_pixmap(src_pm, tile_px, self.engine.filter_mode))
+        if not baked_tiles:
+            baked_tiles.append(ImageGridCanvas._prep_tile_pixmap(self._src_pixmap, tile_px, self.engine.filter_mode))
+
         canvas = QImage(img_w, img_h, QImage.Format_ARGB32)
         canvas.fill(QColor("#0F1219" if self._dark else "#F8FAFC"))
         p = QPainter(canvas)
         if self.engine.show_border:
             p.setPen(QPen(QColor("#475569" if self._dark else "#333333"), 1))
-        step = tile_px + gap
-        for i in range(self.engine.copy_count):
-            r = i // cols
-            c = i % cols
-            x = pad + c * step
-            y = pad + r * step
-            p.drawPixmap(x, y, cropped)
-            if self.engine.show_border:
-                p.drawRect(x, y, tile_px - 1, tile_px - 1)
+        _paint_tile_grid(
+            p,
+            baked_tiles,
+            self.engine.copy_count,
+            cols,
+            tile_px,
+            gap,
+            pad,
+            self.engine.show_border,
+            self.engine.filter_mode,
+        )
         p.end()
         if not canvas.save(output_path):
             raise RuntimeError(f"Failed to save collage image to {output_path}")

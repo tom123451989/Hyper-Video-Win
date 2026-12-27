@@ -12,7 +12,7 @@ import json
 import os
 from typing import Optional
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSlider,
     QSpinBox,
     QStackedWidget,
     QVBoxLayout,
@@ -33,7 +34,19 @@ from PySide6.QtWidgets import (
 from core.database import JobDatabase
 from core.local_media_server import LocalMediaServer, ensure_webengine_playable_file, needs_webengine_transcode
 from core.native_media_backend import NativeVideoTilePanel
-from core.vl1_engine import MAX_PLAYER_COUNT, Vl1Engine, build_vl1_grid_html, classify_video_url
+from core.vl1_engine import (
+    MAX_PLAYER_COUNT,
+    VL1_SPEED_PRESETS,
+    Vl1Engine,
+    Vl1Scene,
+    build_vl1_grid_html,
+    clamp_playback_rate,
+    clamp_sync_position_pct,
+    classify_video_url,
+    delete_vl1_scene,
+    load_vl1_scenes,
+    save_vl1_scene,
+)
 from gui.components import FluentCard, WorkerTaskRunner
 from gui.theme import is_dark_theme
 from gui.web_host import (
@@ -207,6 +220,46 @@ class Vl1GridWorkspace(QWidget):
         cl.addLayout(row3)
         self._playlists: list = []
 
+        # Row 4: Global Playback Speed, Synchronized Scrub & Multi-Tile Synced Scenes
+        row4 = QHBoxLayout()
+        row4.addWidget(QLabel("Speed:"))
+        self.combo_speed = QComboBox()
+        for rate in VL1_SPEED_PRESETS:
+            self.combo_speed.addItem(f"{rate:g}x", float(rate))
+        default_speed_idx = self.combo_speed.findData(1.0)
+        if default_speed_idx >= 0:
+            self.combo_speed.setCurrentIndex(default_speed_idx)
+        self.combo_speed.currentIndexChanged.connect(self._on_speed_changed)
+        row4.addWidget(self.combo_speed)
+
+        row4.addWidget(QLabel("Sync Scrub:"))
+        self.slider_sync_scrub = QSlider(Qt.Horizontal)
+        self.slider_sync_scrub.setRange(0, 100)
+        self.slider_sync_scrub.setValue(0)
+        self.slider_sync_scrub.setMaximumWidth(160)
+        self.slider_sync_scrub.valueChanged.connect(self._on_sync_scrub_changed)
+        row4.addWidget(self.slider_sync_scrub)
+        self.lbl_sync_scrub = QLabel("0%")
+        self.lbl_sync_scrub.setMinimumWidth(34)
+        row4.addWidget(self.lbl_sync_scrub)
+
+        row4.addWidget(QLabel("Scenes:"))
+        self.combo_scenes = QComboBox()
+        self.combo_scenes.setMinimumWidth(150)
+        self.combo_scenes.addItem("-- Synced Scenes --", "")
+        self.combo_scenes.currentIndexChanged.connect(self._on_scene_selected)
+        row4.addWidget(self.combo_scenes, 1)
+
+        self.btn_save_scene = QPushButton("💾 Save Scene")
+        self.btn_save_scene.clicked.connect(self._save_scene_dialog)
+        row4.addWidget(self.btn_save_scene)
+
+        self.btn_delete_scene = QPushButton("Del Scene")
+        self.btn_delete_scene.clicked.connect(self._on_delete_scene)
+        row4.addWidget(self.btn_delete_scene)
+        cl.addLayout(row4)
+        self._scenes: list = []
+
         self.banner_row = QHBoxLayout()
         self.lbl_status = QLabel("Pick a local video file or paste a YouTube/video URL to build a grid.")
         self.lbl_status.setStyleSheet("font-size: 12px; color: #94a3b8;")
@@ -348,11 +401,23 @@ class Vl1GridWorkspace(QWidget):
         self.btn_mute.setText("🔇 Muted: ON" if self.engine.muted_all else "🔊 Muted: OFF")
         self.btn_mute.blockSignals(False)
         self.edit_url.setText(self.engine.source_value if self.engine.source_type == "url" else "")
+        self.combo_speed.blockSignals(True)
+        sp_idx = self.combo_speed.findData(clamp_playback_rate(self.engine.playback_rate))
+        self.combo_speed.setCurrentIndex(sp_idx if sp_idx >= 0 else max(0, self.combo_speed.findData(1.0)))
+        self.combo_speed.blockSignals(False)
+        scrub_int = int(round(clamp_sync_position_pct(self.engine.sync_position_pct)))
+        self.slider_sync_scrub.blockSignals(True)
+        self.slider_sync_scrub.setValue(scrub_int)
+        self.slider_sync_scrub.blockSignals(False)
+        self.lbl_sync_scrub.setText(f"{scrub_int}%")
         self.native_panel.set_repeat_all(self.engine.repeat_all)
         self.native_panel.set_muted_all(self.engine.muted_all)
+        self.native_panel.set_playback_rate(self.engine.playback_rate)
+        self.native_panel.set_position_pct(self.engine.sync_position_pct)
         self._sync_backend_view()
         self._refresh_recent()
         self._load_ab_and_playlists()
+        self._refresh_scenes_combo()
         self._dirty_grid = self.engine.source_type != "none"
         self.btn_reload_media.setVisible(False)
         if self.engine.source_type != "none":
@@ -451,6 +516,95 @@ class Vl1GridWorkspace(QWidget):
         elif pl.get("source_type") == "local" and pl.get("source_value"):
             self.open_file(str(pl["source_value"]))
 
+    def _on_speed_changed(self) -> None:
+        rate = clamp_playback_rate(self.combo_speed.currentData() or 1.0)
+        self.engine.playback_rate = rate
+        self.native_panel.set_playback_rate(rate)
+        if not self.is_native_grid_active():
+            self.viewport.run_js(f"window.vl1SetPlaybackRate && window.vl1SetPlaybackRate({rate});")
+        self.flush_to_db()
+
+    def _on_sync_scrub_changed(self, value: int) -> None:
+        pct = clamp_sync_position_pct(value)
+        self.engine.sync_position_pct = pct
+        self.lbl_sync_scrub.setText(f"{int(round(pct))}%")
+        self.native_panel.set_position_pct(pct)
+        if not self.is_native_grid_active():
+            self.viewport.run_js(f"window.vl1SyncScrub && window.vl1SyncScrub({pct});")
+        self.flush_to_db()
+
+    def _refresh_scenes_combo(self) -> None:
+        self._scenes = load_vl1_scenes(self.db)
+        if not hasattr(self, "combo_scenes"):
+            return
+        self.combo_scenes.blockSignals(True)
+        self.combo_scenes.clear()
+        self.combo_scenes.addItem("-- Synced Scenes --", "")
+        for sc in self._scenes:
+            self.combo_scenes.addItem(
+                f"{sc['name']} ({sc['player_count']}x @ {sc['playback_rate']:g}x)",
+                sc["name"],
+            )
+        self.combo_scenes.blockSignals(False)
+
+    def save_scene_preset(self, name: str) -> dict:
+        scene = Vl1Scene(
+            name=(name or "").strip() or "VL1 Scene",
+            source_type=self.engine.source_type,
+            source_value=self.engine.source_value,
+            player_count=int(self.spin_count.value()),
+            playback_rate=clamp_playback_rate(self.engine.playback_rate),
+            sync_position_pct=clamp_sync_position_pct(self.engine.sync_position_pct),
+            repeat_all=bool(self.btn_repeat.isChecked()),
+            muted_all=bool(self.btn_mute.isChecked()),
+            ab_enabled=bool(self.chk_ab_loop.isChecked()),
+            ab_a=float(self.spin_ab_start.value()),
+            ab_b=float(self.spin_ab_end.value()),
+        )
+        saved = save_vl1_scene(self.db, scene)
+        self._refresh_scenes_combo()
+        idx = self.combo_scenes.findData(saved["name"])
+        if idx >= 0:
+            self.combo_scenes.blockSignals(True)
+            self.combo_scenes.setCurrentIndex(idx)
+            self.combo_scenes.blockSignals(False)
+        return saved
+
+    def apply_scene_preset(self, name: str) -> bool:
+        target = next((s for s in self._scenes if s.get("name") == name), None)
+        if target is None:
+            return False
+        self.spin_count.setValue(int(target.get("player_count") or 4))
+        rate = clamp_playback_rate(target.get("playback_rate", 1.0))
+        sp_idx = self.combo_speed.findData(rate)
+        if sp_idx >= 0:
+            self.combo_speed.setCurrentIndex(sp_idx)
+        self.slider_sync_scrub.setValue(int(round(clamp_sync_position_pct(target.get("sync_position_pct", 0.0)))))
+        self.btn_repeat.setChecked(bool(target.get("repeat_all", False)))
+        self.btn_mute.setChecked(bool(target.get("muted_all", False)))
+        self.chk_ab_loop.setChecked(bool(target.get("ab_enabled", False)))
+        self.spin_ab_start.setValue(float(target.get("ab_a") or 0.0))
+        self.spin_ab_end.setValue(float(target.get("ab_b") or 0.0))
+        sval = str(target.get("source_value") or "")
+        if sval:
+            self.open_file(sval)
+        return True
+
+    def _save_scene_dialog(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save VL1 Synced Scene", "Scene name:")
+        if ok and name.strip():
+            self.save_scene_preset(name.strip())
+
+    def _on_scene_selected(self, idx: int) -> None:
+        name = str(self.combo_scenes.itemData(idx) or "")
+        if name:
+            self.apply_scene_preset(name)
+
+    def _on_delete_scene(self) -> None:
+        name = str(self.combo_scenes.currentData() or "")
+        if name and delete_vl1_scene(self.db, name):
+            self._refresh_scenes_combo()
+
     def _on_count_changed(self, n: int) -> None:
         prev = self.engine.player_count
         self.engine.player_count = int(n)
@@ -539,6 +693,8 @@ class Vl1GridWorkspace(QWidget):
                 )
                 self.native_panel.set_repeat_all(self.engine.repeat_all)
                 self.native_panel.set_muted_all(self.engine.muted_all)
+                self.native_panel.set_playback_rate(self.engine.playback_rate)
+                self.native_panel.set_position_pct(self.engine.sync_position_pct)
                 self.lbl_status.setText(
                     f"Native Grid: {self.engine.player_count} tiles ({info['kind'].upper()} — Open in Browser available)"
                 )
@@ -557,6 +713,8 @@ class Vl1GridWorkspace(QWidget):
                 )
                 self.native_panel.set_repeat_all(self.engine.repeat_all)
                 self.native_panel.set_muted_all(self.engine.muted_all)
+                self.native_panel.set_playback_rate(self.engine.playback_rate)
+                self.native_panel.set_position_pct(self.engine.sync_position_pct)
                 self.lbl_status.setText(
                     f"Native Grid loaded {os.path.basename(src_path)} • {self.engine.player_count} tiles (Paused — click Play All)"
                 )
@@ -576,6 +734,8 @@ class Vl1GridWorkspace(QWidget):
                     youtube_id=info["id"],
                     start_seconds=info["start_seconds"],
                     dark_mode=self._dark,
+                    playback_rate=self.engine.playback_rate,
+                    sync_position_pct=self.engine.sync_position_pct,
                 )
             else:
                 page_html = build_vl1_grid_html(
@@ -585,6 +745,8 @@ class Vl1GridWorkspace(QWidget):
                     repeat_all=self.engine.repeat_all,
                     muted_all=self.engine.muted_all,
                     dark_mode=self._dark,
+                    playback_rate=self.engine.playback_rate,
+                    sync_position_pct=self.engine.sync_position_pct,
                 )
             url = self.media_server.register_html("vl1_grid.html", page_html)
             self.viewport.load_url(url)
@@ -654,6 +816,8 @@ class Vl1GridWorkspace(QWidget):
             repeat_all=self.engine.repeat_all,
             muted_all=self.engine.muted_all,
             dark_mode=self._dark,
+            playback_rate=self.engine.playback_rate,
+            sync_position_pct=self.engine.sync_position_pct,
         )
         page_url = self.media_server.register_html("vl1_grid.html", page_html)
         self.viewport.load_url(page_url)

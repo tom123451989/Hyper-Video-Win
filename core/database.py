@@ -41,6 +41,8 @@ _DELETE_ORDER_TABLES: Tuple[str, ...] = (
 
 WORKSPACE_SCENES_SETTING_KEY = "workspace_scenes_json"
 ASSET_SHELF_SETTING_KEY = "asset_shelf_json"
+VL1_SCENES_SETTING_KEY = "vl1_scenes_json"
+LOOP100_SCENES_SETTING_KEY = "loop100_scenes_json"
 MAX_ASSET_SHELF_ITEMS = 20
 VALID_LAYOUT_MODES: Tuple[str, ...] = (
     "single",
@@ -683,6 +685,33 @@ class JobDatabase:
     def _write_json_list_setting(self, key: str, items: List[Dict[str, Any]]) -> None:
         self.set_setting(key, json.dumps(items, ensure_ascii=False))
 
+    def read_json_list_setting(self, key: str) -> List[Dict[str, Any]]:
+        """Read a JSON-encoded list of dicts from app_settings safely."""
+        with self._lock:
+            return self._read_json_list_setting(key)
+
+    def write_json_list_setting(self, key: str, items: List[Dict[str, Any]]) -> None:
+        """Persist a list of dicts as JSON inside app_settings."""
+        with self._lock:
+            self._write_json_list_setting(key, items)
+
+    def read_json_dict_setting(self, key: str) -> Dict[str, Any]:
+        """Read a JSON-encoded dict from app_settings safely."""
+        with self._lock:
+            raw = self.get_setting(key, "") or ""
+            if not raw.strip():
+                return {}
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                return {}
+            return dict(parsed) if isinstance(parsed, dict) else {}
+
+    def write_json_dict_setting(self, key: str, data: Dict[str, Any]) -> None:
+        """Persist a dict as JSON inside app_settings."""
+        with self._lock:
+            self.set_setting(key, json.dumps(data, ensure_ascii=False))
+
     def list_workspace_scenes(self) -> List[Dict[str, Any]]:
         """Return saved spatial workspace scenes ordered most recently updated first."""
         with self._lock:
@@ -1280,10 +1309,38 @@ class JobDatabase:
             except Exception:
                 pass
 
+        if setting_rows.get("pdf_bookmarks_json"):
+            try:
+                bm_map = json.loads(setting_rows["pdf_bookmarks_json"])
+                if isinstance(bm_map, dict):
+                    for raw_pdf_path, entries in bm_map.items():
+                        pdf_path = str(raw_pdf_path or "").strip()
+                        if not pdf_path or not isinstance(entries, list):
+                            continue
+                        basename = os.path.basename(pdf_path) or pdf_path
+                        for entry in entries[:150]:
+                            if not isinstance(entry, dict):
+                                continue
+                            try:
+                                page = int(entry.get("page", -1))
+                            except Exception:
+                                continue
+                            if page < 0:
+                                continue
+                            note = str(entry.get("note") or "")
+                            docs.append((
+                                "pdfviewer4",
+                                "PDF Bookmark",
+                                f"{pdf_path}#page={page}",
+                                f"{basename} (p.{page + 1})",
+                                note[:3000],
+                            ))
+            except Exception:
+                pass
+
         for s_key, app_k, kind_lbl in (
             ("mantra_jaap_state", "mantrajaap", "Mantra"),
             ("mc6_counter_state", "mc6", "MC6 Mantra"),
-            ("pdf_bookmarks_json", "pdfviewer4", "PDF Bookmark"),
             ("workflow_pipelines_json", "welcome", "Workflow Pipeline"),
         ):
             raw = setting_rows.get(s_key, "")

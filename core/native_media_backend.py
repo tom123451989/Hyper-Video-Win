@@ -539,6 +539,8 @@ class NativeVideoTilePanel(QWidget):
         self._is_playing = False
         self._repeat_all = False
         self._muted_all = False
+        self._playback_rate = 1.0
+        self._sync_position_pct = 0.0
         self._tile_count = 0
         self._show_urls = True
         self._tiles: List[QFrame] = []
@@ -763,6 +765,8 @@ class NativeVideoTilePanel(QWidget):
                     player.setVideoOutput(vw)
                     loops = QMediaPlayer.Loops.Infinite if self._repeat_all else QMediaPlayer.Loops.Once
                     player.setLoops(loops)
+                    if hasattr(player, "setPlaybackRate"):
+                        player.setPlaybackRate(self._playback_rate)
                     player.setSource(QUrl.fromLocalFile(entry["source"]))
                     player_tuple = (player, audio_out, vw)
                     self._players.append(player_tuple)
@@ -894,6 +898,30 @@ class NativeVideoTilePanel(QWidget):
         for _, audio_out, _ in self._players:
             try:
                 audio_out.setMuted(self._muted_all)
+            except Exception:
+                pass
+
+    def set_playback_rate(self, rate: float) -> None:
+        from core.vl1_engine import clamp_playback_rate
+
+        self._playback_rate = clamp_playback_rate(rate)
+        for player, _, _ in self._players:
+            try:
+                if hasattr(player, "setPlaybackRate"):
+                    player.setPlaybackRate(self._playback_rate)
+            except Exception:
+                pass
+
+    def set_position_pct(self, pct: float) -> None:
+        from core.vl1_engine import clamp_sync_position_pct
+
+        self._sync_position_pct = clamp_sync_position_pct(pct)
+        for player, _, _ in self._players:
+            try:
+                if hasattr(player, "duration") and hasattr(player, "setPosition"):
+                    dur = int(player.duration() or 0)
+                    if dur > 0:
+                        player.setPosition(int(dur * self._sync_position_pct / 100.0))
             except Exception:
                 pass
 
