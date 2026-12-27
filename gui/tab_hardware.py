@@ -294,6 +294,7 @@ class TabHardware(QWidget):
         self.hardware_mgr = hardware_mgr
         self.db = db
         self._worker_runner: Optional[WorkerTaskRunner] = None
+        self._last_policy_status: Dict[str, Any] = {"enabled": False, "throttled": False}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACING["md"], SPACING["md"], SPACING["md"], SPACING["md"])
@@ -431,7 +432,13 @@ class TabHardware(QWidget):
         self.spin_thermal_pause.blockSignals(False)
 
         self._update_resume_readout(temp_val)
-        self.update_thermal_policy_status({"enabled": enabled, "throttled": False})
+        self._refresh_policy_badge_for_enabled(enabled)
+
+    def _refresh_policy_badge_for_enabled(self, enabled: bool) -> None:
+        if not enabled:
+            self.update_thermal_policy_status({"enabled": False, "throttled": False})
+        else:
+            self.update_thermal_policy_status({**self._last_policy_status, "enabled": True})
 
     def reload_thermal_guard_from_db(self) -> None:
         """Reload Thermal Guard controls from SQLite without emitting redundant saves."""
@@ -447,7 +454,7 @@ class TabHardware(QWidget):
         self.db.set_setting("thermal_pause_temp_c", str(clamped))
         self.db.set_setting("thermal_guard_temp_c", str(clamped))
         self._update_resume_readout(clamped)
-        self.update_thermal_policy_status({"enabled": enabled, "throttled": False})
+        self._refresh_policy_badge_for_enabled(enabled)
         self.thermal_guard_changed.emit(bool(enabled), clamped)
 
     def _on_thermal_guard_toggled(self, checked: bool) -> None:
@@ -469,6 +476,9 @@ class TabHardware(QWidget):
         """Update the live Thermal Guard badge and tooltip from scheduler policy output."""
         enabled = bool(policy.get("enabled", self.chk_thermal_guard.isChecked()))
         throttled = bool(policy.get("throttled", policy.get("paused", False)))
+        self._last_policy_status = dict(policy)
+        self._last_policy_status["enabled"] = enabled
+        self._last_policy_status["throttled"] = throttled
         temp_c = policy.get("temp_c")
         src = str(policy.get("source") or "").strip()
         reason = str(policy.get("reason") or "").strip()

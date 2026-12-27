@@ -349,48 +349,74 @@ class JobScheduler:
         self,
         requested_device: Optional[str] = None,
         requested_codec: str = "auto",
+        reserve: bool = False,
     ) -> Dict[str, Any]:
-        """Select a GPU/CPU encoder balancing active load across heterogeneous distinct GPUs."""
+        """Select a GPU/CPU encoder balancing active load across heterogeneous distinct GPUs.
+
+        Queries ``nvidia-smi`` outside ``self._lock`` so slow telemetry subprocesses never
+        block pause/resume/cancel or thermal policy checks.
+        """
         pref = str(requested_device or "Auto").strip() or "Auto"
         req_codec = str(requested_codec or "auto").strip() or "auto"
+        pref_l = pref.lower()
 
+        def _match_explicit(dev_list: List[GPUDevice]) -> Optional[GPUDevice]:
+            if pref_l == "auto":
+                return None
+            for d in dev_list:
+                dev_tag = f"{d.vendor}:{d.index}".lower()
+                gpu_tag = f"gpu {d.index}".lower()
+                if (
+                    pref_l == dev_tag
+                    or pref_l == gpu_tag
+                    or pref_l in d.display_name.lower()
+                    or pref_l in d.name.lower()
+                    or pref_l in d.vendor.lower()
+                ):
+                    return d
+            return None
+
+        # 1. Take a quick snapshot under lock to decide if subprocess probes are needed outside lock
+        with self._lock:
+            devices_snap = list(getattr(self.hardware_mgr, "devices", None) or ())
+        need_cpu_fallback = not devices_snap
+        explicit_snap = _match_explicit(devices_snap) if devices_snap else None
+        hw_snap = [d for d in devices_snap if d.vendor != "CPU" and d.is_available]
+        need_nv_query = (
+            not need_cpu_fallback
+            and explicit_snap is None
+            and any(d.vendor == "NVIDIA" for d in hw_snap)
+        )
+
+        # 2. Run potentially slow subprocess queries strictly outside self._lock
+        fallback_cpu: Optional[GPUDevice] = None
+        if need_cpu_fallback:
+            fallback_cpu = self.hardware_mgr.get_cpu_device()
+
+        nv_util: Dict[str, float] = {}
+        if need_nv_query:
+            try:
+                nv_metrics = self.hardware_mgr.query_nvidia_telemetry() or []
+                nv_util = {
+                    str(m.get("device_id")): float(m.get("enc_util", 0.0) or 0.0)
+                    for m in nv_metrics
+                    if isinstance(m, dict)
+                }
+            except Exception:
+                nv_util = {}
+
+        # 3. Select device, advance round-robin tracker, and optionally reserve slot atomically
         with self._lock:
             devices = list(getattr(self.hardware_mgr, "devices", None) or ())
             if not devices:
-                device = self.hardware_mgr.get_cpu_device()
+                device = fallback_cpu or self.hardware_mgr.get_cpu_device()
             else:
-                selected: Optional[GPUDevice] = None
-                if pref.lower() != "auto":
-                    pref_l = pref.lower()
-                    for d in devices:
-                        dev_tag = f"{d.vendor}:{d.index}".lower()
-                        gpu_tag = f"gpu {d.index}".lower()
-                        if (
-                            pref_l == dev_tag
-                            or pref_l == gpu_tag
-                            or pref_l in d.display_name.lower()
-                            or pref_l in d.name.lower()
-                            or pref_l in d.vendor.lower()
-                        ):
-                            selected = d
-                            break
-
+                selected = _match_explicit(devices)
                 if selected is not None:
                     device = selected
                 else:
                     hw_gpus = [d for d in devices if d.vendor != "CPU" and d.is_available]
                     if hw_gpus:
-                        nv_util: Dict[str, float] = {}
-                        try:
-                            nv_metrics = self.hardware_mgr.query_nvidia_telemetry() or []
-                            nv_util = {
-                                str(m.get("device_id")): float(m.get("enc_util", 0.0) or 0.0)
-                                for m in nv_metrics
-                                if isinstance(m, dict)
-                            }
-                        except Exception:
-                            nv_util = {}
-
                         def _sort_key(d: GPUDevice) -> Tuple[int, float, int]:
                             dev_key = (d.vendor, d.index, d.name)
                             enc_load = nv_util.get(str(d.index), 0.0) if d.vendor == "NVIDIA" else 0.0
@@ -403,6 +429,9 @@ class JobScheduler:
                     else:
                         cpu_devs = [d for d in devices if d.vendor == "CPU"]
                         device = cpu_devs[0] if cpu_devs else devices[-1]
+
+            if reserve:
+                device.active_jobs += 1
 
             codec = device.preferred_codec if req_codec == "auto" else req_codec
             return {
@@ -495,10 +524,8 @@ class JobScheduler:
         # 1. Device assignment & heterogeneous Multi-GPU load-balanced scheduling
         assigned_pref = job.get("assigned_gpu", "Auto")
         req_codec = job.get("codec", "auto")
-        with self._lock:
-            selection = self.select_balanced_encoder(assigned_pref, requested_codec=req_codec)
-            device = selection["device"]
-            device.active_jobs += 1
+        selection = self.select_balanced_encoder(assigned_pref, requested_codec=req_codec, reserve=True)
+        device = selection["device"]
         gpu_idx = selection["gpu_index"]
         codec = selection["codec"]
 

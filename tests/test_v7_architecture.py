@@ -831,3 +831,119 @@ def test_thermal_guard_hysteresis_and_workflow_tokens(qapp, tmp_path):
         sched.shutdown()
         hw.close()
         db.close()
+
+
+def test_v7_task3_review_fixes(qapp, tmp_path):
+    import threading
+    import time
+    from PySide6.QtCore import QRunnable, QThreadPool
+    from PySide6.QtWidgets import QLabel
+    from core.database import JobDatabase
+    from core.hardware import GPUDevice, HardwareManager, HardwareTelemetry
+    from core.scheduler import JobScheduler
+    from core.workflow_pipeline import WorkflowStep
+    from gui.main_window import MainWindow
+
+    # 1. JobScheduler._lock MUST NOT be held during query_nvidia_telemetry() subprocess call
+    db = JobDatabase(str(tmp_path / "v7_r1_lock.db"))
+    hw = HardwareManager(db=db, defer_probe=True)
+    hw.devices = [
+        GPUDevice(index=0, name="RTX A", vendor="NVIDIA", preferred_codec="h264_nvenc", is_available=True),
+        GPUDevice(index=1, name="RTX B", vendor="NVIDIA", preferred_codec="h264_nvenc", is_available=True),
+    ]
+    sched = JobScheduler(db, hw, max_concurrent_jobs=1)
+    lock_free_in_probe = []
+    try:
+        def _fake_nv_query():
+            # Probe lock acquisition from another thread to verify scheduler lock is not held
+            acquired = []
+
+            def _try_lock():
+                ok = sched._lock.acquire(blocking=False)
+                acquired.append(ok)
+                if ok:
+                    sched._lock.release()
+
+            t = threading.Thread(target=_try_lock)
+            t.start()
+            t.join(timeout=2.0)
+            lock_free_in_probe.append(acquired == [True])
+            return [{"device_id": "0", "enc_util": 50.0}, {"device_id": "1", "enc_util": 10.0}]
+
+        hw.query_nvidia_telemetry = _fake_nv_query
+        pick = sched.select_balanced_encoder("Auto", reserve=True)
+        assert lock_free_in_probe == [True], "JobScheduler._lock must not be held across query_nvidia_telemetry()"
+        assert pick["index"] == 1
+        assert pick["device"].active_jobs == 1
+    finally:
+        sched.shutdown()
+        hw.close()
+        db.close()
+
+    # 2, 3, 4. Cross-thread QThreadPool reload signal, THROTTLED badge preservation, unsaved TabSettings preservation
+    win = MainWindow(db_path=str(tmp_path / "v7_r1_mw.db"))
+    try:
+        reloaded_hits = []
+
+        class _MockWorkspace(QLabel):
+            def reload_from_db(self):
+                reloaded_hits.append(threading.current_thread() is threading.main_thread())
+
+        mock_tw = _MockWorkspace("mock_tw")
+        win.tab_host.mount_singleton("textwriter", lambda: mock_tw)
+        handlers = win._build_workflow_handlers()
+        step = WorkflowStep(kind="textwriter_append", params={"tab_title": "BG", "text": "from worker"})
+        done_evt = threading.Event()
+
+        class _PoolJob(QRunnable):
+            def run(self):
+                try:
+                    handlers["textwriter_append"](step, lambda _m: None)
+                    handlers["toast_notify"](
+                        WorkflowStep(kind="toast_notify", params={"title": "BG Toast", "message": "ok"}),
+                        lambda _m: None,
+                    )
+                finally:
+                    done_evt.set()
+
+        QThreadPool.globalInstance().start(_PoolJob())
+        assert done_evt.wait(timeout=5.0)
+        for _ in range(25):
+            qapp.processEvents()
+            if reloaded_hits and win.toast_overlay.active_toast_count() >= 1:
+                break
+            time.sleep(0.01)
+        assert reloaded_hits == [True], f"Expected GUI-thread reload from QThreadPool worker, got {reloaded_hits}"
+        assert win.toast_overlay.active_toast_count() >= 1
+
+        # Trigger live THROTTLED state via telemetry snapshot
+        hw_tab = win.tab_hardware
+        settings_tab = win.tab_settings
+        hw_tab.chk_thermal_guard.setChecked(True)
+        hw_tab.spin_thermal_pause.setValue(85)
+        hot = HardwareTelemetry(timestamp=1.0, cpu_util=80.0, cpu_temp_c=89.0)
+        win._apply_telemetry_snapshot(hot)
+        assert win._thermal_guard_paused is True
+        assert "THROTTL" in hw_tab.badge_thermal_policy.text().upper()
+
+        # _apply_saved_settings() must NOT clobber live THROTTLED badge to NORMAL
+        win._apply_saved_settings()
+        assert "THROTTL" in hw_tab.badge_thermal_policy.text().upper()
+
+        # Unsaved TabSettings edits must survive TabHardware thermal threshold/toggle changes
+        orig_conc = settings_tab.spin_concurrency.value()
+        settings_tab.spin_concurrency.setValue(min(8, orig_conc + 2))
+        settings_tab.edit_def_output.setText(str(tmp_path / "unsaved_dir"))
+        settings_tab.chk_minimize_to_tray.setChecked(True)
+
+        hw_tab.spin_thermal_pause.setValue(84)
+        # Badge stays THROTTLED and thermal field on TabSettings syncs
+        assert "THROTTL" in hw_tab.badge_thermal_policy.text().upper()
+        assert settings_tab.spin_thermal_temp.value() == 84
+        # Unsaved non-thermal edits remain untouched!
+        assert settings_tab.spin_concurrency.value() == min(8, orig_conc + 2)
+        assert settings_tab.edit_def_output.text() == str(tmp_path / "unsaved_dir")
+        assert settings_tab.chk_minimize_to_tray.isChecked() is True
+    finally:
+        win.close()
+        qapp.processEvents()

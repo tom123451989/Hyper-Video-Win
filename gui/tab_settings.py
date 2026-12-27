@@ -318,13 +318,12 @@ class TabSettings(QWidget):
             return default
         return str(raw).strip().lower() in ("1", "true", "yes", "on")
 
-    def _load_tray_thermal_fields(self) -> None:
-        self.chk_minimize_to_tray.setChecked(
-            self._parse_bool_setting(self.db.get_setting("minimize_to_tray", "0"), False)
-        )
+    def _load_thermal_guard_fields(self) -> None:
+        self.chk_thermal_guard.blockSignals(True)
         self.chk_thermal_guard.setChecked(
             self._parse_bool_setting(self.db.get_setting("thermal_guard_enabled", "0"), False)
         )
+        self.chk_thermal_guard.blockSignals(False)
         raw_temp = (
             self.db.get_setting("thermal_pause_temp_c", None)
             or self.db.get_setting("thermal_guard_temp_c", None)
@@ -334,7 +333,19 @@ class TabSettings(QWidget):
             temp_val = int(float(raw_temp))
         except (TypeError, ValueError):
             temp_val = 85
+        self.spin_thermal_temp.blockSignals(True)
         self.spin_thermal_temp.setValue(max(65, min(105, temp_val)))
+        self.spin_thermal_temp.blockSignals(False)
+
+    def reload_thermal_fields(self) -> None:
+        """Refresh only Thermal Guard controls from SQLite without touching other unsaved edits."""
+        self._load_thermal_guard_fields()
+
+    def _load_tray_thermal_fields(self) -> None:
+        self.chk_minimize_to_tray.setChecked(
+            self._parse_bool_setting(self.db.get_setting("minimize_to_tray", "0"), False)
+        )
+        self._load_thermal_guard_fields()
 
     def _load_visual_prefs_fields(self) -> None:
         mica_on = self._parse_bool_setting(self.db.get_setting("app_mica_backdrop", "0"), False)

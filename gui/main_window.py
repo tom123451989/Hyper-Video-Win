@@ -165,6 +165,10 @@ class CommandPaletteDialog(QDialog):
 class MainWindow(QMainWindow):
     """Aurora Studio lazy-loading shell hosting all 11 workspaces inside `WorkspaceTabHost`."""
 
+    _workflow_workspace_reload = Signal(str)
+    _workflow_toast_requested = Signal(str, str)
+    _workflow_log_requested = Signal(str)
+
     def __init__(self, db_path: Optional[str] = None):
         super().__init__()
         self.setWindowTitle("Hyper Set Tools - Production Edition")
@@ -272,6 +276,9 @@ class MainWindow(QMainWindow):
 
         self._wire_shell_signals()
         self._wire_scheduler_callbacks()
+        self._workflow_workspace_reload.connect(self._reload_mounted_workspace)
+        self._workflow_toast_requested.connect(self._show_workflow_toast)
+        self._workflow_log_requested.connect(self._append_workflow_activity_log)
 
         # Global Shortcuts (Ctrl+K Palette, Ctrl+B Dock Toggle, F11 Focus Mode)
         self.shortcut_palette = QShortcut(QKeySequence("Ctrl+K"), self)
@@ -1258,9 +1265,9 @@ class MainWindow(QMainWindow):
         ):
             self._hv_tab_queue.output_edit.setText(def_out)
 
-        self._sync_thermal_guard_from_db()
         if self._hypervideo_mounted and self._hv_tab_hardware is not None:
             self._hv_tab_hardware.reload_thermal_guard_from_db()
+        self._sync_thermal_guard_from_db()
 
         mica_on = self._get_bool_setting("app_mica_backdrop", False)
         set_reduced_motion(self._get_bool_setting("app_reduce_motion", False))
@@ -1659,20 +1666,30 @@ class MainWindow(QMainWindow):
         dlg = self.build_cloud_backup_dialog()
         dlg.exec()
 
+    def _reload_mounted_workspace(self, app_key: str) -> None:
+        if getattr(self, "_closing", False):
+            return
+        ws = self.tab_host.get_mounted(app_key)
+        if ws is not None and hasattr(ws, "reload_from_db"):
+            ws.reload_from_db()
+
+    def _show_workflow_toast(self, title: str, msg: str) -> None:
+        if getattr(self, "_closing", False):
+            return
+        self.toast_overlay.show_toast(title, msg, level="info", duration_ms=4000)
+
+    def _append_workflow_activity_log(self, msg: str) -> None:
+        if getattr(self, "_closing", False):
+            return
+        self.activity_drawer.add_notification("Workflow", msg, level="info")
+
     def _build_workflow_handlers(self) -> Dict[str, Any]:
         import tempfile
         from core.cloud_backup import CloudBackupManager, load_cloud_config, resolve_target_from_config
         from core.workflow_pipeline import build_default_db_handlers
 
         def _schedule_workspace_reload(app_key: str) -> None:
-            def _reload() -> None:
-                if getattr(self, "_closing", False):
-                    return
-                ws = self.tab_host.get_mounted(app_key)
-                if ws is not None and hasattr(ws, "reload_from_db"):
-                    ws.reload_from_db()
-
-            QTimer.singleShot(0, _reload)
+            self._workflow_workspace_reload.emit(app_key)
 
         def _handle_cloud_backup(step, emit_log):
             cfg = load_cloud_config(self.db)
@@ -1785,12 +1802,7 @@ class MainWindow(QMainWindow):
             title = str(step.params.get("title") or "Workflow Step")
             msg = str(step.params.get("message") or "Step completed.")
             emit_log(f"{title}: {msg}")
-            QTimer.singleShot(
-                0,
-                lambda t=title, m=msg: self.toast_overlay.show_toast(t, m, level="info", duration_ms=4000)
-                if not getattr(self, "_closing", False)
-                else None,
-            )
+            self._workflow_toast_requested.emit(title, msg)
             return {"notified": True}
 
         db_handlers = build_default_db_handlers(self.db)
@@ -1822,12 +1834,7 @@ class MainWindow(QMainWindow):
             db=self.db,
             handlers=self._build_workflow_handlers(),
             worker_runner=self.worker_runner,
-            on_log=lambda ln: QTimer.singleShot(
-                0,
-                lambda msg=ln: self.activity_drawer.add_notification("Workflow", msg, level="info")
-                if not getattr(self, "_closing", False)
-                else None,
-            ),
+            on_log=lambda ln: self._workflow_log_requested.emit(ln),
             context_provider=lambda: {"job_count": len(self.db.get_all_jobs())},
             parent=self,
         )
@@ -2345,7 +2352,7 @@ class MainWindow(QMainWindow):
         if self._hypervideo_mounted and self._hv_tab_hardware is not None:
             self._hv_tab_hardware.update_thermal_policy_status(status)
         if self._hypervideo_mounted and self._hv_tab_settings is not None:
-            self._hv_tab_settings.reload_from_db()
+            self._hv_tab_settings.reload_thermal_fields()
         if not enabled:
             self._update_active_jobs_ui()
 
