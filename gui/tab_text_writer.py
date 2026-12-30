@@ -268,6 +268,9 @@ class TextWriterWorkspace(QWidget):
         self._custom_paste_key_label: str = ""
         self._capturing_paste_key: bool = False
         self._last_hold_paste_ts: float = 0.0
+        self._last_copied_text: str = ""
+        self._ignore_clipboard_capture: bool = False
+        self._clipboard_connected: bool = False
 
         self._note_tabs: List[Dict[str, Any]] = []
         self._active_note_idx: int = 0
@@ -297,11 +300,23 @@ class TextWriterWorkspace(QWidget):
         self._outline_timer.setInterval(250)
         self._outline_timer.timeout.connect(self._refresh_outline_navigator)
 
+        self._auto_paste_timer = QTimer(self)
+        self._auto_paste_timer.setSingleShot(False)
+        self._auto_paste_timer.setTimerType(Qt.PreciseTimer)
+        self._auto_paste_timer.timeout.connect(self._on_auto_paste_tick)
+
         self._build_ui()
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
         self._load_saved_settings()
+        cb = QApplication.clipboard()
+        if cb is not None and hasattr(cb, "dataChanged"):
+            try:
+                cb.dataChanged.connect(self._on_clipboard_data_changed)
+                self._clipboard_connected = True
+            except Exception:
+                self._clipboard_connected = False
         self._initialized = True
         self._enforce_rolling_limit()
         self._update_stats()
@@ -387,6 +402,118 @@ class TextWriterWorkspace(QWidget):
             return f" [{datetime.now().strftime('%H:%M:%S')}]\n"
         return ""
 
+    def _refresh_copy_last_ui(self) -> None:
+        if not hasattr(self, "btn_copy_last"):
+            return
+        has_saved = bool(self._last_copied_text)
+        self.btn_copy_last.setEnabled(has_saved)
+        if has_saved:
+            preview = self._last_copied_text.replace("\n", " ").strip()[:50]
+            ellipsis = "..." if len(self._last_copied_text) > 50 else ""
+            self.btn_copy_last.setToolTip(
+                f"Copy your last saved text ({len(self._last_copied_text):,} chars) back to clipboard: \"{preview}{ellipsis}\""
+            )
+        else:
+            self.btn_copy_last.setToolTip(
+                "No copied/pasted text saved yet — copies or pastes are remembered across PC restarts."
+            )
+
+    def _record_last_copied_text(self, text: str) -> None:
+        raw = str(text or "")
+        if not raw or self._ignore_clipboard_capture:
+            return
+        if self._is_active_tab_locked() or is_vault_locked_payload(raw):
+            return
+        if len(raw) > 100_000:
+            raw = raw[:100_000]
+        if raw == self._last_copied_text:
+            return
+        self._last_copied_text = raw
+        self._refresh_copy_last_ui()
+        if self.db and getattr(self, "_initialized", False):
+            self.db.set_setting("textwriter_last_copied_text", self._last_copied_text)
+            self.db.flush_pending_settings()
+
+    def _on_clipboard_data_changed(self) -> None:
+        if self._ignore_clipboard_capture:
+            return
+        cb = QApplication.clipboard()
+        if cb is not None:
+            self._record_last_copied_text(cb.text())
+
+    def _copy_last_used_text(self) -> None:
+        if not self._last_copied_text:
+            self.lbl_status.setText("No previously saved copied text yet.")
+            return
+        cb = QApplication.clipboard()
+        if cb is None:
+            return
+        self._ignore_clipboard_capture = True
+        try:
+            cb.setText(self._last_copied_text)
+        finally:
+            self._ignore_clipboard_capture = False
+        if not self._is_active_tab_locked():
+            self.editor.setFocus()
+        self.lbl_status.setText(
+            f"Copied last saved text ({len(self._last_copied_text):,} chars) to clipboard — ready to paste."
+        )
+
+    def _set_auto_paste_btn_style(self, active: bool) -> None:
+        if not hasattr(self, "btn_auto_paste"):
+            return
+        self.btn_auto_paste.blockSignals(True)
+        self.btn_auto_paste.setChecked(bool(active))
+        self.btn_auto_paste.blockSignals(False)
+        self.btn_auto_paste.setText("⏹ Stop Auto Paste" if active else "⚡ Auto Paste")
+        self.btn_auto_paste.setObjectName("PrimaryBtn" if active else "")
+        self.btn_auto_paste.style().unpolish(self.btn_auto_paste)
+        self.btn_auto_paste.style().polish(self.btn_auto_paste)
+
+    def _stop_auto_paste(self, status_msg: Optional[str] = None) -> None:
+        was_active = self._auto_paste_timer.isActive()
+        self._auto_paste_timer.stop()
+        self._set_auto_paste_btn_style(False)
+        if status_msg and hasattr(self, "lbl_status"):
+            self.lbl_status.setText(status_msg)
+        elif was_active and hasattr(self, "lbl_status"):
+            self.lbl_status.setText("Auto Paste stopped.")
+
+    def _on_paste_delay_changed(self) -> None:
+        if self._auto_paste_timer.isActive() and hasattr(self, "combo_paste_delay"):
+            delay_ms = int(self.combo_paste_delay.currentData() or 0)
+            self._auto_paste_timer.setInterval(max(1, delay_ms))
+        self._save_settings()
+
+    def _on_auto_paste_toggled(self, checked: bool) -> None:
+        if not checked:
+            self._stop_auto_paste("Auto Paste stopped.")
+            return
+        if self._is_active_tab_locked():
+            self._stop_auto_paste("Unlock the note vault before auto-pasting.")
+            return
+        cb = QApplication.clipboard()
+        clip_txt = cb.text() if cb is not None else ""
+        if not clip_txt:
+            self._stop_auto_paste("Clipboard is empty — copy text or click '📋 Copy Last' first.")
+            return
+        self._set_auto_paste_btn_style(True)
+        self.editor.setFocus()
+        self._paste_clipboard_fast(is_repeat=False)
+        delay_ms = int(self.combo_paste_delay.currentData() or 0) if hasattr(self, "combo_paste_delay") else 0
+        self._auto_paste_timer.start(max(1, delay_ms))
+        speed_desc = "full speed" if delay_ms == 0 else f"every {delay_ms}ms"
+        self.lbl_status.setText(
+            f"⚡ Auto Paste active ({speed_desc}) — click '⏹ Stop Auto Paste' or press Esc to stop."
+        )
+
+    def _on_auto_paste_tick(self) -> None:
+        if not self.isVisible() or self._is_active_tab_locked() or QApplication.activeModalWidget() is not None:
+            self._stop_auto_paste()
+            return
+        if not self._paste_clipboard_fast(is_repeat=True):
+            self._stop_auto_paste("Auto Paste stopped — clipboard is empty.")
+
     def _paste_clipboard_fast(self, is_repeat: bool = False) -> bool:
         """Insert clipboard text at cursor immediately at full speed (supports continuous key-hold)."""
         if self._is_active_tab_locked():
@@ -395,6 +522,8 @@ class TextWriterWorkspace(QWidget):
         clip_text = clip.text() if clip is not None else ""
         if not clip_text:
             return False
+        if not is_repeat:
+            self._record_last_copied_text(clip_text)
         payload = clip_text + self._formatted_paste_suffix()
         doc = self.editor.document()
         doc_len = max(0, doc.characterCount() - 1)
@@ -454,6 +583,27 @@ class TextWriterWorkspace(QWidget):
                 self.editor.setFocus()
                 self.lbl_status.setText(f"Mapped '{label}' to full-speed Paste inside editor (hold to repeat).")
                 return True
+
+        # Stop Auto Paste cleanly on Esc anywhere inside the workspace
+        if (
+            self._auto_paste_timer.isActive()
+            and event.type() == QEvent.KeyPress
+            and int(event.key()) == int(Qt.Key_Escape)
+        ):
+            self._stop_auto_paste("Auto Paste stopped (Esc).")
+            event.accept()
+            return True
+
+        # Capture standard Ctrl+V paste into last-copied persistence before letting Qt paste
+        if (
+            event.type() == QEvent.KeyPress
+            and not event.isAutoRepeat()
+            and QApplication.focusWidget() is self.editor
+            and event.matches(QKeySequence.Paste)
+        ):
+            cb = QApplication.clipboard()
+            if cb is not None:
+                self._record_last_copied_text(cb.text())
 
         # Continuous Paste: explicitly allow both initial KeyPress AND KeyPress auto-repeat!
         if self._custom_paste_key_code is not None and event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress):
@@ -519,6 +669,8 @@ class TextWriterWorkspace(QWidget):
     def hideEvent(self, event) -> None:
         if self._capturing_paste_key:
             self._stop_capture_paste_key()
+        if self._auto_paste_timer.isActive():
+            self._stop_auto_paste("Auto Paste stopped (switched workspace).")
         super().hideEvent(event)
 
     def _build_ui(self) -> None:
@@ -734,8 +886,27 @@ class TextWriterWorkspace(QWidget):
         self.combo_paste_delay.setFocusPolicy(Qt.NoFocus)
         for ms_val, lbl_ms in ((0, "Speed: Full"), (25, "25ms"), (50, "50ms"), (100, "100ms"), (200, "200ms"), (250, "250ms")):
             self.combo_paste_delay.addItem(lbl_ms, ms_val)
-        self.combo_paste_delay.currentIndexChanged.connect(lambda _i: self._save_settings())
+        self.combo_paste_delay.currentIndexChanged.connect(lambda _i: self._on_paste_delay_changed())
         paste_key_row.addWidget(self.combo_paste_delay)
+
+        self.btn_copy_last = QPushButton("📋 Copy Last")
+        self.btn_copy_last.setFocusPolicy(Qt.NoFocus)
+        self.btn_copy_last.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_last.setStyleSheet("padding: 3px 10px; font-size: 12px;")
+        self.btn_copy_last.setEnabled(False)
+        self.btn_copy_last.clicked.connect(self._copy_last_used_text)
+        paste_key_row.addWidget(self.btn_copy_last)
+
+        self.btn_auto_paste = QPushButton("⚡ Auto Paste")
+        self.btn_auto_paste.setCheckable(True)
+        self.btn_auto_paste.setFocusPolicy(Qt.NoFocus)
+        self.btn_auto_paste.setCursor(Qt.PointingHandCursor)
+        self.btn_auto_paste.setStyleSheet("padding: 3px 10px; font-size: 12px;")
+        self.btn_auto_paste.setToolTip(
+            "Automatically paste clipboard text continuously at selected speed until clicked again (or Esc)"
+        )
+        self.btn_auto_paste.toggled.connect(self._on_auto_paste_toggled)
+        paste_key_row.addWidget(self.btn_auto_paste)
 
         paste_key_row.addStretch()
         ctrl_col.addLayout(paste_key_row)
@@ -1504,6 +1675,8 @@ class TextWriterWorkspace(QWidget):
             self._custom_paste_key_code = None
             self._custom_paste_key_label = ""
         self._refresh_custom_paste_ui()
+        self._last_copied_text = self.db.get_setting("textwriter_last_copied_text", "") or ""
+        self._refresh_copy_last_ui()
 
         if hasattr(self, "spin_word_goal"):
             try:
@@ -1718,6 +1891,7 @@ class TextWriterWorkspace(QWidget):
 
     def lock_active_note(self, passphrase: str) -> bool:
         """Encrypt active tab content with PBKDF2-SHA256 + HMAC-SHA256 and enable locked shield."""
+        self._stop_auto_paste()
         self._sync_active_tab_from_editor()
         if not self._note_tabs:
             return False
@@ -1842,6 +2016,8 @@ class TextWriterWorkspace(QWidget):
 
         locked = self._is_tab_locked(tab)
         tab["is_locked"] = locked
+        if locked and self._auto_paste_timer.isActive():
+            self._stop_auto_paste()
         self.editor.blockSignals(True)
         self.editor.setPlainText("" if locked else str(tab.get("content") or ""))
         self.editor.document().clearUndoRedoStacks()
@@ -2066,6 +2242,8 @@ class TextWriterWorkspace(QWidget):
             str(self._custom_paste_key_code) if self._custom_paste_key_code is not None else "",
         )
         self.db.set_setting("textwriter_custom_paste_key_label", self._custom_paste_key_label or "")
+        if self._last_copied_text:
+            self.db.set_setting("textwriter_last_copied_text", self._last_copied_text)
         if hasattr(self, "spin_word_goal"):
             self.db.set_setting("textwriter_daily_word_goal", str(self.spin_word_goal.value()))
         if hasattr(self, "btn_zen_mode"):
@@ -2397,7 +2575,11 @@ class TextWriterWorkspace(QWidget):
     def _copy_all(self) -> None:
         if not self._guard_unlocked_action():
             return
-        QApplication.clipboard().setText(self.editor.toPlainText())
+        self._ignore_clipboard_capture = True
+        try:
+            QApplication.clipboard().setText(self.editor.toPlainText())
+        finally:
+            self._ignore_clipboard_capture = False
         self.lbl_status.setText("Copied entire active note to clipboard.")
 
     def toggle_nav_rail(self) -> None:
@@ -2504,6 +2686,7 @@ class TextWriterWorkspace(QWidget):
         self._save_settings()
 
     def dispose_workspace(self) -> None:
+        self._auto_paste_timer.stop()
         self._preview_timer.stop()
         self._save_timer.stop()
         self._word_count_timer.stop()
@@ -2511,11 +2694,20 @@ class TextWriterWorkspace(QWidget):
         self.shutdown()
 
     def shutdown(self) -> None:
+        self._stop_auto_paste()
         self._preview_timer.stop()
         self._save_timer.stop()
         self._word_count_timer.stop()
         self._outline_timer.stop()
         self._stop_capture_paste_key()
+        if self._clipboard_connected:
+            cb = QApplication.clipboard()
+            if cb is not None and hasattr(cb, "dataChanged"):
+                try:
+                    cb.dataChanged.disconnect(self._on_clipboard_data_changed)
+                except Exception:
+                    pass
+            self._clipboard_connected = False
         app = QApplication.instance()
         if app is not None:
             try:

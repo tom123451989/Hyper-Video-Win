@@ -872,3 +872,106 @@ def test_v7_heading_outline_navigator_and_auto_snippet(qapp, tmp_path):
         assert tw.outline_list.isEnabled() is False
     finally:
         win.close()
+
+
+def test_text_writer_copy_last_and_auto_paste(qapp, tmp_path, monkeypatch):
+    from core.database import JobDatabase
+    from gui.tab_text_writer import TextWriterWorkspace
+
+    clip_box = {"text": ""}
+
+    class _FakeClip:
+        def __init__(self) -> None:
+            self._cb_list: list = []
+
+        def text(self, *_a, **_k) -> str:
+            return clip_box["text"]
+
+        def setText(self, val: str, *_a, **_k) -> None:
+            clip_box["text"] = str(val or "")
+
+    fake_clip = _FakeClip()
+    monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: fake_clip))
+
+    db_path = str(tmp_path / "tw_copy_last_autopaste.db")
+    db1 = JobDatabase(db_path)
+    tw1 = TextWriterWorkspace(db=db1)
+    try:
+        tw1.resize(1100, 720)
+        tw1.show()
+        qapp.processEvents()
+
+        # Initially empty
+        assert hasattr(tw1, "btn_copy_last")
+        assert hasattr(tw1, "btn_auto_paste")
+        assert tw1.btn_auto_paste.isCheckable() is True
+        assert tw1.btn_copy_last.isEnabled() is False
+
+        # User pastes mantra text while clipboard has content -> persisted cleanly in SQLite
+        mantra = "Om Namo Bhagavate Vasudevaya"
+        clip_box["text"] = mantra
+        tw1.editor.clear()
+        tw1.combo_paste_sep.setCurrentIndex(tw1.combo_paste_sep.findData("space"))
+        tw1.combo_paste_delay.setCurrentIndex(tw1.combo_paste_delay.findData(0))  # Speed: Full
+        assert tw1._paste_clipboard_fast(is_repeat=False) is True
+        assert db1.get_setting("textwriter_last_copied_text") == mantra
+        assert tw1.btn_copy_last.isEnabled() is True
+
+        # Clicking Copy All copies full buffer WITHOUT overwriting last copied snippet
+        tw1.editor.setPlainText("Full document body line 1\nLine 2")
+        tw1._copy_all()
+        assert db1.get_setting("textwriter_last_copied_text") == mantra
+    finally:
+        tw1.dispose_workspace()
+        db1.close()
+
+    # Simulate PC reboot / fresh session with empty system clipboard -> Copy Last restores snippet!
+    clip_box["text"] = ""
+    db2 = JobDatabase(db_path)
+    tw2 = TextWriterWorkspace(db=db2)
+    try:
+        tw2.resize(1100, 720)
+        tw2.show()
+        qapp.processEvents()
+
+        assert tw2.btn_copy_last.isEnabled() is True
+        tw2.btn_copy_last.click()
+        qapp.processEvents()
+        assert clip_box["text"] == "Om Namo Bhagavate Vasudevaya"
+
+        # Toggle Auto Paste ON -> pastes continuously at Full Speed until toggled OFF
+        tw2.editor.clear()
+        tw2.combo_paste_sep.setCurrentIndex(tw2.combo_paste_sep.findData("space"))
+        tw2.combo_paste_delay.setCurrentIndex(tw2.combo_paste_delay.findData(0))
+        tw2.btn_auto_paste.click()
+        qapp.processEvents()
+        assert tw2.btn_auto_paste.isChecked() is True
+        assert tw2._auto_paste_timer.isActive() is True
+
+        deadline = time.monotonic() + 1.5
+        while tw2.editor.toPlainText().count("Om Namo Bhagavate Vasudevaya") < 5 and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
+
+        count_before_stop = tw2.editor.toPlainText().count("Om Namo Bhagavate Vasudevaya")
+        assert count_before_stop >= 5
+
+        # Click Auto Paste again -> stops immediately and stays stopped
+        tw2.btn_auto_paste.click()
+        qapp.processEvents()
+        assert tw2.btn_auto_paste.isChecked() is False
+        assert tw2._auto_paste_timer.isActive() is False
+        count_at_stop = tw2.editor.toPlainText().count("Om Namo Bhagavate Vasudevaya")
+        time.sleep(0.05)
+        qapp.processEvents()
+        assert tw2.editor.toPlainText().count("Om Namo Bhagavate Vasudevaya") == count_at_stop
+
+        # Empty clipboard + Auto Paste refusal cleanly unchecks without starting timer
+        clip_box["text"] = ""
+        tw2.btn_auto_paste.click()
+        qapp.processEvents()
+        assert tw2.btn_auto_paste.isChecked() is False
+        assert tw2._auto_paste_timer.isActive() is False
+    finally:
+        tw2.dispose_workspace()
+        db2.close()
